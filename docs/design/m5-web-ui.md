@@ -47,7 +47,9 @@
   next step relies on, refused without the operator's lock, and the map's relock that takes no first lock fixed by
   #1045's plan (§28.13, 2026-12-16); what a recipe needs of a stand, said before its first step (four needs, a
   press that stamps nothing on a stand that lacks one, the tool's card, `smc recipes check`, a step skipped whole)
-  fixed by #868's plan (§35, 2026-12-17).
+  fixed by #868's plan (§35, 2026-12-17); the fields looked at and edited at the 40x in the tool (a mode of the
+  choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
+  first keys) fixed by #1074's plan (§36, 2026-12-18).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -15825,7 +15827,7 @@ review confirms them: *a list saved from a choice other than the one shown*, *a 
 ### 34.7 What this does not do
 
 - No other parameter of the algorithm on the tool (`exclude_centre_um`, `fields_per_well`, the selector's own),
-  no choice of a field by a click, no edit of the route by hand.
+  no choice of a field by a click, no edit of the route by hand (until §36, #1074).
 - No faster re-choice: the survey of a well does not read the band (34.1), and keeping it across runs of `route`
   is the selector's (#997, of the analysis track); nor a progress bar inside the selector, nor a STOP inside it.
 - No history of the choices made before the saved one; no mosaic of the 40x.
@@ -16062,3 +16064,506 @@ refusal written into the record it refuses, which fixes the choice the refusal a
   plugin run from the bench.
 - No recipe made to run at a one-shot autofocus (#1067), no plate position for a stand whose XY restarts (#1038).
 - No change of a plugin, of a step's actions or order, or of the recipe's version.
+
+## 36. The fields looked at and edited at the 40x, in the tool (#1074)
+
+Fixed by #1074's plan (design session, 2026-12-18). The owner, 2026-12-16 (#1054's brief, translated): "an immediate
+thing to do for January is that the user can edit the positions from smc and not from NIS. It must be fast [...] He
+must easily go from one position to another, move / recentre the FOV, see whether there is no overlap with another
+FOV, delete a FOV that does not suit him", and "the editing of the FOVs is to be done at the 40x indeed: the user has
+a very simple, fast and functional tool to look at and edit the positions at the 40x very quickly"; and "2 s a field
+for the user, even 1 s if all is fine, is a good start". Until this section the list was looked at and edited in
+NIS-Elements (60 of 184 fields moved and 6 deleted on one plate, `docs/algorithms/low-mag-survey.md`) and §34.7 said
+"no choice of a field by a click, no edit of the route by hand". This section adds **an editor to the `choice`
+screen**, **one record of the user's edits** in the run document, **one offline plugin** (`fields-edit`) that turns
+the proposal and the edits into the list, and **the tool's first keys**. It changes no selector (ADR-0010: the
+selector's fields are a proposal the user edits) and no step's question. **Merging this section decides it**; the
+keys (D9) and what an edit writes (D2, D3) are the choices the owner was asked to read first.
+
+### 36.1 What is known (2026-12-18, planning #1074)
+
+On `main` `1bd530a`, in the worktree's `.venv` (Python 3.13, Panel 1.11.2, Bokeh 3.10.2) on an Apple laptop, with
+throwaway scripts outside the repository and one throwaway test deleted after its run.
+
+- **At the question `choice` on `demo-sample`** (the walk of `tests/test_tool_choice_demo.py`, the 40x shifted by
+  the profile's `objective_shift_um`, 32 s to reach the question): the `route` record held 14 stops in B2 and B3,
+  every stop with `z_um = None` and `pfs_offset = None` (the fields are chosen on the 10x scan for the 40x, so the
+  list carries no Z, §28 D56); its matrix was `((0.25, 0.0), (-0.000195, -0.249805))` for a `(512, 512)` frame (the
+  10x calibration scaled by the profile's pixel sizes, its rotation and mirror measured); `offset_for(route, scan,
+  shift)` gave `(+80.26, -89.98)` um, measured by `objective-shift` on B2 and B3; the turret at the 40x, the camera
+  at 0.25 um a pixel and `(512, 512)`, the autofocus **not engaged**, Z at 0.0, the channel `DAPI`, the shutter
+  reading closed. The route record's `params` hold `exclude_centre_um = 0.0` and `wall_margin_um = 800.0`.
+- **A field's move and frame on the demo stand.** Ten visits of the stops plus the shift, by `XYStage.move_to_um`
+  then `Camera.snap`, at that question: the move 11 to 13 ms, the frame 17 to 20 ms, each readback within 0.01 um
+  of the target. On a fresh `demo-sample` at the 40x (stage at its default speed): a 300 um move and a frame 46 to
+  119 ms, a 20 um relative move and a frame 29 to 32 ms. The Ti2-E's figures are the documented ones, not this
+  section's: an XY move 133 ms + 66.9 ms a mm, a frame 167 to 292 ms (`docs/hardware/nikon-ti2.md`), and
+  `Microscope.state()` 133 ms median, up to 464 ms while another thread snaps. **Estimated** for a 300 um step at the
+  Ti2-E, before the page: about 0.15 s + 0.17 to 0.29 s.
+- **The jog limit** refuses a relative move whose larger axis exceeds `[safety] max_jog_um` (5000 um on
+  `demo-sample` and the Ti2-E), with the words `jog (6000.0, 0.0) um exceeds the jog limit of 5000.0 um - pass
+  force=True` (measured); an absolute move has the soft limits and no jog limit.
+- **The light.** The demo's shutter reads open after connection and closed after the first frame, with the auto
+  shutter on; a frame opens it only for its exposure (measured). No snap of the session, no live and no plugin but
+  `timelapse` selects a channel; on the Ti2-E `setConfig("Channel", "BF")` takes 7.1 s and the current channel then
+  reads `""` (`profiles/nikon-ti2.toml`), so a channel switched per field would cost 7 s a field.
+- **Keys reach the server.** A `panel.custom.JSComponent` whose ESM adds a `keydown` listener on `document` and
+  calls `model.send_msg(...)`, received by `_handle_msg`, served by `pn.serve` and driven by Playwright's Chromium at
+  1280 x 800: seven key presses (arrows, `n`, `d`, `Delete`, `Space`, `Shift`+arrow) reached Python 1.4 to 3.2 ms
+  after the browser's `Date.now()`; with the focus in a `FloatInput`, `n` and `ArrowLeft` were not sent, the
+  listener reading `event.composedPath()[0].tagName == "INPUT"` (Bokeh's widgets live in shadow roots, so
+  `event.target` is their host). A lone `Shift` is sent as a key of its own. Panel 1.11.2 only; the project allows
+  `panel>=1.9`, where `JSComponent` exists (since 1.5).
+- **Geometry.** `stage_of_pixel(0, 0, col, row, matrix=M, image_shape_px=S)` is the stage offset of a pixel from a
+  frame's centre: a click 100 px right of the centre of a demo 40x frame gave `(+25.0, -0.02)` um, and the old
+  centre then lies at pixel 155.5 (prototype, `ruff` and `mypy --strict` clean). `route.algorithm.first_overlap`
+  reads two fields as overlapping when `|d_col| < W - 1e-6` and `|d_row| < H - 1e-6` in the frame's pixels, so a
+  turned or mirrored camera is read right and touching is no overlap; it returns the first pair only.
+- **What reads the list.** `nis-export` reads the slot `route` (`ctx.upstream("route")`), which
+  `RunDocument.provider` gives as the record of the latest start among those that provide it, whatever the plugin's
+  name; `plate-orientation` already reads and provides one slot (`plate`), reading the latest *other* provider (m3 §24
+  D8). `smc.data.draw.route_of`, the recipe's `done_notes` and `wells_left_out`, and `report` read the provider too.
+  `RunContext.document` is the run document as the runner read it.
+- **What focus holds from one field to the next at the 40x** (Ti2-E, `docs/hardware/nikon-ti2-pfs.md`, m2 §12.14):
+  no lock at the 40x in water was ever seen (sessions 5 to 7; #539, #621); the recipe's 40x runs at the plane the
+  operator focused by eye at `focus-scan`, the autofocus off; a fixed Z at the plane of a well's centre leaves 25 to
+  76 % of a well's 40x fields within 2 um of the 10x map's planes (m3 §21.12.1), and the 40x's depth of field of about 1 um
+  is **assumed** (stated, never derived). So a fixed Z gives **many frames that are not sharp**: the editor shows them
+  as they are (D11). The 40x of the rough stand is sharp only near the plane (#1070).
+
+### 36.2 Decisions
+
+- **D1. The editor is a mode of the `choice` screen.** No step, no question and no recipe version for the walk
+  itself: the question `choice` waits, as today, until *Save the list for NIS-Elements*. The `choice` screen's left
+  column gains the button `WALK_LABEL` (`Look at the fields at the 40x`); pressed, the view enters the editor
+  (`ToolView._editing`, per view, FM-151) and visits the field the well select names first (D5). *Back to the band*
+  (`BACK_LABEL`, key `Escape`) leaves it with nothing lost. In the editor the left column is `edit_column` (shown in
+  place of `choice_column` by the visibility switch, §34 D9's rule) and the right half shows the **40x frame**, large,
+  in the tool's `image_view`; the well's picture, with every field, is a second `ImageView` at the column's top
+  (`edit_map`, `EDIT_MAP_PX = 340` high). Under it: the field's line, the buttons, the problems' line, the time line,
+  the light's line and *Save*. The editor is offered only at the question `choice` of `plate-to-nis`, not in a dry
+  run (never reached there, §28's `dry_run_ends_after = "map"`), and not while the latest `route` is unusable.
+- **D2. The proposal stays, the edits are their own record.** The `route` record is the selector's proposal and is
+  never rewritten by an edit. The user's edits are `RunDocument.field_edits: FieldEdits | None` (36.3), written by the
+  session at each edit, read fresh, atomically, as `write_marks` writes the marks (the stages and the timeline written
+  meanwhile survive), and omitted from the file when `None` (a document with none is byte for byte as before; FM-107).
+  `FieldEdits` names the proposal it edits by the `route` record's `(plugin, attempt)` (`proposal: ReadRecord`),
+  holds the edits in the order made (`done`) and the ones undone (`undone`, the next to redo last), and the largest
+  number given to an added field per well (`added_given`). An edit is one of three kinds:
+  - `delete`: `name`, `well`, `from_um` (the field's centre before);
+  - `move`: `name`, `well`, `from_um`, `to_um`;
+  - `add`: `name` (`<well>_a<NNN>`, `NNN` from 1 and never given twice in a document, as a mark's), `well`, `to_um`,
+    and `after`, the field it follows in the list (`None`: the end of the list).
+  Every point is in **the stops' frame**: the 10x scan's stage frame in which the selector placed the fields (FM-207,
+  §34 D8). The list adds the shift to them at the export, as today. Each edit carries its `utc`. So a reloaded page
+  shows the edited list, and what was deleted, moved from where to where and added can be read later.
+- **D3. The list is a function of the proposal and the edits.** `edited_route(proposal, edits, cells=...)` (pure,
+  `smc.plugins.fields_edit.algorithm`) applies `edits` in order to the proposal's stops: a deleted field leaves the
+  list; a moved one keeps its name, its place in the order and its well, at `to_um`, with `z_um`, `pfs_offset` and
+  `offset_from_focus` set to `None` (a Z read at the old point is not the new point's); an added one is inserted
+  right after `after` when that field is in the list, else at the end, with no Z. `order` is then `0..n-1` in that
+  order. With no edit the proposal's stops, counts and `uncovered` are returned as they are; with one or more, each
+  well's counts are held again with `route.algorithm.held_counts` over the cells of the proposal's
+  `labels` (a move may take a cell from a neighbour), `uncovered` is the well's wanted cells less the held ones,
+  `distance_um` is `path_length_um` over the new order, `travel_s` is `None`, `selector` and `orderer` are the
+  proposal's, and `assumed` is the proposal's plus one line, `EDITED_LINE` (`Edited by hand: {deleted} deleted,
+  {moved} moved, {added} added; moved and added fields carry no Z`); `fields-edit` adds D7's problems. An edit that names a field
+  not in the list at its turn, an `add` whose name is taken, and edits that leave no field are a `ValueError` naming
+  it. **The tool draws, and `fields-edit` writes, this one function's result**: the list shown is the list saved.
+- **D4. `fields-edit` turns the edits into the slot `route`.** An offline plugin (`provides = "route"`, `reads =
+  ("route", "cells")`, no parameter of its own), registered as `fields-edit`. It reads the proposal as the latest
+  *other* provider of `route` (D8 of m3 §24, as `plate-orientation`), the cells file of `cells`, and the edits from
+  `ctx.document.field_edits`; it refuses (`PluginRunError`, nothing written) edits whose `proposal` is not the
+  `(plugin, attempt)` it read (`EDITS_OF_ANOTHER_CHOICE`: `The edits were made on another choice of the fields:
+  choose again, or undo them`) and a `ValueError` of D3, and otherwise returns `edited_route(...)`. With no edit it
+  returns the proposal's stops unchanged (the same names, order, centres and counts: one path, tested), and its
+  `assumed` says `Not edited: the list is the selector's proposal`. plate-to-nis's step `export` becomes
+  `(Run("fields-edit"), Run("nis-export"))`, so `nis-export` reads the edited list as the latest provider of `route`
+  and is not changed; the recipe's `version` is the live version plus one (§28.12 D36). A later run of `route`
+  (*Choose again*) is the latest provider again, and the `fields-edit` record is stale by the runner's own rule.
+- **D5. A visit: the stage goes to a field, its 40x frame is taken.** `StandSession.visit_field(name, *, page)` is
+  one activity, `FIELD_ACTIVITY = "field"`, refused (`RuntimeError`, said on the line) while another activity runs or
+  Live goes (`END_LIVE_FIRST`: `End Live first (L): the stage does not move under Live`), off the question `choice`,
+  in a dry run, and for a name not in the list (`say`). It reads the document and the list on the server (FM-169),
+  then on the worker: an engaged autofocus is switched off and read back first, as `_jog_xy_across_walls` does, and
+  a switch-off that fails or does not hold moves nothing and says so (the editor never lets PFS drive Z, D11); then
+  **one absolute move** `XYStage.move_to_um(stop + shift)` (the shift of `offset_for(route, scan, shift)`, the list's
+  own rule; with none, the stop itself and the light line says the list adds none), then **one frame** by
+  `_take_frame(xy_um=readback)`, which takes the stage position from the move's readback and the pixel size from
+  `Camera.pixel_size_um()` instead of `Microscope.state()` (133 to 464 ms at the Ti2-E). Its result is the session's
+  `field_visit()`, a `FieldVisit` (36.3) with the name, the target, the readback, the frame's number, the move's and
+  the frame's seconds, the channel (`Channels.current()`, `None` without one) and the problem in words, if any.
+  `visit_point(well, x_um, y_um)` is the same for a point of the well's picture off every field (D8), refused outside
+  the well (`WellGeometry.contains`, margin 0: `NOT_IN_THE_WELL`). Nothing in a visit writes the document.
+- **D6. The edits move the stage too, and write only what was reached.**
+  - **Recentre** (a click in the 40x frame, D8) and **nudge** (an arrow, D9) are `recentre_field(name, dx_um, dy_um,
+    *, frame_number)`: one **relative** move `XYStage.move_by_um(dx, dy)` with no `force`, so the jog limit holds;
+    then a frame; then, only when the move reached its target, the edit `move` from the stop to the stop plus
+    `(dx, dy)` (the commanded offset, so the stops' frame needs no readback and no shift). A click is refused when
+    `frame_number` is not the visit's frame (`FRAME_CHANGED`: the click was on a frame the stage has left).
+  - **Delete** (`delete_field(name)`): the edit, then a visit of the field that followed it in the list (the one
+    before when it was the last; `NO_FIELD_LEFT` and no move when it was the only one).
+  - **Add** (`add_field_here()`): the stage's position read on the worker, less the shift, is the new field's centre,
+    in the well whose geometry holds it (`NOT_IN_THE_WELL` outside every well); `after` is the visited field when it
+    is of that well, else the last field of that well in the list, else `None`. Then a frame; the visit is the new
+    field.
+  - **Undo** and **redo** (`undo_field_edit()`, `redo_field_edit()`): the last edit of `done` goes to `undone`, or
+    back; then a visit of the field the edit names when it is in the list, else of its `after`, else none. A new edit
+    empties `undone`. An undo that reaches the first edit leaves `field_edits` with an empty `done` (never `None`:
+    the numbers given stay given).
+  Each handler names the field the view showed, and the session refuses when the visit is now another field
+  (`FIELD_CHANGED`), so a key pressed on one tab never edits the field another tab moved to.
+- **D7. Overlaps and the allowed area, always said.** `field_problems(route, geometry, *, band_um,
+  exclude_centre_um)` (pure) gives every pair of fields that overlap, by `overlapping_pairs` (new in
+  `route.algorithm`, the same comparison as `first_overlap`, which becomes its first pair), and every field with a
+  corner outside the area `route.algorithm.allowed` keeps (the band and the excluded centre are the proposal
+  record's `params`, validated with `route`'s own defaults). They are drawn **on both images at once** (D10), named on
+  the problems' line (`PROBLEMS_LEFT`: `{overlaps} overlaps and {outside} fields outside the allowed area are left:
+  {names}`, the names cut after six with `and {more} more`; `NO_PROBLEM`: `No overlap; every field inside the allowed
+  area`), and written in `fields-edit`'s `assumed`. **They do not block Save**: the user may keep a field that
+  touches the band; the line over *Save* says how many are left and is never hidden.
+- **D8. The clicks.** In the 40x frame (`image_view.on_tap`, the editor's branch): the point clicked becomes the
+  field's centre, `(dx, dy) = stage_of_pixel(0, 0, col, row, matrix, shape)` with `col = x / pixel_size_um`, `row = y
+  / pixel_size_um` of the frame shown (pixels when the size is unknown), and **one matrix for all of the editor's
+  geometry**: the proposal's `matrix_um_per_px` and `image_shape_px`, the ones the selector placed and checked the
+  fields with, so a field's outline, its overlaps and a click cannot disagree. A frame whose shape is not the
+  proposal's is shown, and its clicks are refused (`SHAPE_DIFFERS`). On the well's picture (`edit_map.on_tap`): a
+  click on a field visits it; off every field, inside the well, the stage goes there (`visit_point`) and the field's
+  line says `OFF_FIELD` (`Not a field: A adds one here`); outside the well, `NOT_IN_THE_WELL`.
+- **D9. The keys.** `smc.ui.keys.KeyListener`, a `JSComponent` (36.1's mechanism), one per view, sends a key only
+  when it is in `EDIT_KEYS`, no `Ctrl`, `Alt` or `Meta` is held, and the focus is not in an `INPUT`, `TEXTAREA`,
+  `SELECT` or an editable element (read from `composedPath()[0]`); it calls `preventDefault` for the arrows and
+  `PageUp`/`PageDown` only. A letter is read without its case (`Shift` + `z` is `Z`, undo). The server acts on a
+  key only in the editor. **No `Space` and no `Enter`**: a focused
+  button takes both, so `Space` after a click on *Delete* would delete again.
+
+  | Key | Action | Button |
+  |---|---|---|
+  | `N`, `PageDown` | next field in the list's order | *Next (N)* |
+  | `P`, `PageUp` | previous field | *Previous (P)* |
+  | `D`, `Delete` | delete this field, go to the next | *Delete (D)* |
+  | `A` | add a field where the stage is | *Add here (A)* |
+  | arrows | move this field by the step, toward that side of the image | the step select |
+  | `Shift` + arrow | the same, five steps | |
+  | `Z` | undo the last edit | *Undo (Z)* |
+  | `Y` | redo | *Redo (Y)* |
+  | `T` | take the frame again (after focusing with the stand's knob) | *Take again (T)* |
+  | `L` | Live on or off | *Live (L)* |
+  | `Escape` | back to the band | *Back to the band* |
+
+  An arrow moves the field toward that side **of the image**, not of the stage: `nudge_delta(side, step_um,
+  matrix)` is the unit vector `M (1, 0)` (right), `M (-1, 0)`, `M (0, -1)` (up: row 0 is on top) or `M (0, 1)`,
+  times the step, so the frame after the move shows what lay on that side, whatever the camera's turn or mirror.
+  (The bench's Drive pad keeps the stage's axes, the owner's choice for the pad; the editor's frame is the
+  reference here.) The step is a `Select` of `NUDGE_STEPS_UM = (2.0, 10.0, 50.0)`, default 10. A key or a click that
+  arrives while a field's activity runs is **dropped, not queued**, and the time line says `BUSY` (`Still going to
+  {name}`): a held arrow cannot pile up moves.
+- **D10. What the two images show.** The 40x frame, titled `FIELD_TITLE` (`{name}, field {k} of {n} in {well}:
+  {state}`, the state `as proposed`, `moved by ({dx:+.1f}, {dy:+.1f}) um`, `added` or `not a field`), with two
+  overlays in the frame's pixels: **Others** (`outlines`, `OVERLAP_COLOUR = "#ff1744"`): every other field's
+  footprint that reaches into this frame, each named; and **Allowed** (`path`, `BAND_COLOUR`): the allowed area's
+  edge where it crosses the frame. The well's picture, as §34 draws it (the mosaic, `MapFlips` applied), with
+  **Band** (`ring`), **Fields** (`outlines`, one colour a field: `FIELD_COLOUR`, `OVERLAP_COLOUR` for a field of an
+  overlap, `BAND_COLOUR` for one outside the allowed area, `CURRENT_COLOUR = "#ffffff"` for the field visited) with
+  each field's order, and **Stage** (`points`, `CURRENT_COLOUR`): where the stage is. `Overlay` gains `colours: tuple[
+  str, ...] = ()`, one a shape, for `outlines` only (`()`: every shape in `colour`). The frame tick (`FRAME_TICK_MS`)
+  draws the visit's frame in the editor as it does on the focus screens, when its number changes and only then
+  (FM-145).
+- **D11. Focus is the user's; Z is never written.** The editor moves no Z, offers no Z button and engages no
+  autofocus; a frame that is not sharp is shown as it is. The light line says how to refocus: `FOCUS_LINE` (`Not
+  sharp? Turn the stand's focus knob, then T takes the frame again, or L for Live`). The layer's guards hold: the jog
+  limit on every relative move, the soft limits on every move, a halted stand refused, STOP as on every screen (a
+  STOP during a visit halts the stand; the edit of a move that did not reach is not written).
+- **D12. The light.** No channel is selected and no light switched by the editor: the frame is the stand's own snap,
+  the shutter opened only for the exposure when the auto shutter is on. The light line says it, from the status and
+  the visit: `LIGHT_LINE` (`Light: the shutter opens for each frame only; channel {channel}, as set at the stand`),
+  `LIGHT_LEFT` when the auto shutter is off (`Light: the auto shutter is off, so the light stays as the stand has it;
+  channel {channel}`), `{channel}` being `(not named by the stand)` for `""` or `None`.
+- **D13. The time, measured and shown.** The session stamps `time.monotonic()` when a visit, an edit or a frame is
+  asked; the view, when it draws that visit's frame, takes the difference: **key to image, on the server**. The view
+  keeps its walk's times; the first visit after the editor opens is the **cold** one, the others are **warm**.
+  `TIME_LINE`: `Key to image: {last:.2f} s (move {move:.2f} s, frame {frame:.2f} s); {n} fields: the first
+  {first:.2f} s, then a median of {median:.2f} s. Target: 2 s, 1 s when all goes well`. The browser's share (the
+  push and the drawing) is measured by `/ui-check` (D15), not by the page.
+- **D14. Save and *Choose again*.** *Save the list for NIS-Elements* is in the editor's column too (the same
+  `on_button`); the key `_choice_route_key` it compares (§34, `CHOICE_CHANGED`) gains the edits' count and the last
+  edit's `utc`, so a list edited on another tab since this one drew is not saved from this one. The edits' problem
+  (another proposal's edits, a `ValueError` of D3) is a `route_problem` and blocks Save with its words; D7's problems
+  do not. *Choose again* with edits in the document asks first: the first press says `CHOOSE_AGAIN_DROPS` (`Choose
+  again throws away your {n} edits of the fields: press it again within 10 s to go on`) and starts nothing; a second
+  within `CONFIRM_S = 10` calls `choose_again(band, drop_edits=True)`. The session refuses `drop_edits=False` with
+  edits present (`EDITS_WOULD_BE_LOST`, read on the server), and with `True` writes `field_edits = None` before it runs
+  `route`. The `done` screen (§34 D10) draws the edited list, read only.
+- **D15. `/ui-check`.** Three states after `tool-choice`, on the same server: `tool-edit` (1280 x 800: *Look at the
+  fields at the 40x* pressed, the first field's frame drawn), `tool-edit-moved` (1280 x 800: `N`, a click 60 px
+  right of the frame's centre, `D`, `A`, then the first field again: an edited list with a field added beside one,
+  so an overlap is drawn) and `tool-edit-620` (1280 x 620: the editor, every button and the time line reachable).
+  `summary.txt` says the field's line, the problems' line, the time line, the light line, and **key to image in the
+  browser**: the time from Playwright's `keyboard.press("N")` to the frame's title naming the next field, the first
+  (cold) and the median of five more (warm).
+- **D16. Not in this section.** The cell model's classes on the 40x frame are #1075, which draws them over this
+  frame as one more overlay. The journal of gestures and the user's labels are #1077 and #1076, after the ADR on what
+  the tool keeps of its user; `field_edits` is the list's own record, not that journal.
+
+The texts, ASCII (FM-20):
+
+- `WALK_LABEL`: `Look at the fields at the 40x`; `BACK_LABEL`: `Back to the band`
+- `FIELD_LINE`: `{name}: field {k} of {n}, {well}`; `OFF_FIELD`: `Not a field: A adds one here`
+- `NOT_IN_THE_WELL`: `That point is outside the well: nothing moved`
+- `FRAME_CHANGED`: `That frame is not the field's any more: click on the new one`
+- `FIELD_CHANGED`: `The field shown here changed on another tab: this tab shows it again`
+- `SHAPE_DIFFERS`: `This frame is {h} x {w} pixels, the fields were placed for {H} x {W}: clicks are off`
+- `NO_FIELD_LEFT`: `No field is left in the list: undo (Z), or choose again`
+- `EDITS_WOULD_BE_LOST`: `Choose again would throw away {n} edits of the fields`
+
+### 36.3 Interface
+
+```python
+# smc/run/document.py (additive)
+class FieldEdit(BaseModel):  # extra="forbid", frozen, allow_inf_nan=False
+    kind: Literal["delete", "move", "add"]
+    name: str  # min_length 1
+    well: str  # min_length 1
+    utc: datetime
+    from_um: tuple[float, float] | None = None  # delete, move
+    to_um: tuple[float, float] | None = None  # move, add
+    after: str | None = None  # add only
+    # a validator refuses a shape its kind does not have
+
+
+class FieldEdits(BaseModel):  # extra="forbid", frozen
+    proposal: ReadRecord
+    done: tuple[FieldEdit, ...] = ()
+    undone: tuple[FieldEdit, ...] = ()
+    added_given: dict[str, int] = {}
+
+
+# RunDocument.field_edits: FieldEdits | None = None, omitted from the file when None
+
+
+def write_field_edits(path: Path, edits: FieldEdits | None) -> RunDocument: ...
+```
+
+```python
+# smc/plugins/route/algorithm.py (additive); first_overlap returns its first pair
+def overlapping_pairs(
+    centres: Sequence[Point], *, matrix: Matrix2, image_shape_px: tuple[int, int]
+) -> tuple[tuple[int, int], ...]: ...
+```
+
+```python
+# smc/plugins/fields_edit/algorithm.py (new, pure)
+EDITED_LINE: Final[str]
+NOT_EDITED_LINE: Final[str]
+
+
+@dataclass(frozen=True, slots=True)
+class FieldProblem:
+    name: str
+    kind: Literal["overlap", "outside"]
+    other: str | None  # the other field of an overlap
+
+
+def edited_route(
+    proposal: RouteResult, edits: Sequence[FieldEdit], *, cells: Sequence[Cell]
+) -> RouteResult: ...
+
+
+def field_problems(
+    route: RouteResult,
+    geometry: Mapping[str, WellGeometry],
+    *,
+    band_um: float,
+    exclude_centre_um: float,
+) -> tuple[FieldProblem, ...]: ...
+
+
+def added_name(well: str, given: Mapping[str, int]) -> str: ...  # "<well>_a<NNN>"
+```
+
+```python
+# smc/plugins/fields_edit/plugin.py (new); entry point fields-edit
+class FieldsEditPlugin:  # name "fields-edit", provides "route", reads ("route", "cells"), offline
+    ...
+```
+
+```python
+# smc/ui/field_editor.py (new; numpy, smc.plugins, smc.data.draw, smc.ui.well_mosaic; no Panel)
+FIELD_ACTIVITY: Final = "field"
+NUDGE_STEPS_UM: Final = (2.0, 10.0, 50.0)
+EDIT_KEYS: Final[Mapping[str, str]]  # key -> action, D9's table
+OVERLAP_COLOUR: Final = "#ff1744"
+CURRENT_COLOUR: Final = "#ffffff"
+Side = Literal["left", "right", "up", "down"]
+
+
+@dataclass(frozen=True, slots=True)
+class FieldVisit:
+    name: str | None  # None: a point off every field
+    well: str
+    target_um: tuple[float, float]  # stage
+    reached_um: tuple[float, float] | None
+    frame_number: int | None
+    asked_s: float  # time.monotonic() at the ask
+    move_s: float
+    frame_s: float
+    channel: str | None
+    problem: str = ""
+
+
+def nudge_delta(
+    side: Side, step_um: float, *, matrix: Matrix2
+) -> tuple[float, float]: ...
+
+
+def click_delta(
+    col_px: float, row_px: float, *, matrix: Matrix2, image_shape_px: tuple[int, int]
+) -> tuple[float, float]: ...
+
+
+def frame_layers(
+    route: RouteResult,
+    visit: FieldVisit,
+    shift_um: tuple[float, float] | None,
+    allowed_edge_um: Sequence[tuple[float, float]],
+    *,
+    pixel_size_um: float,
+) -> tuple[Overlay, ...]: ...  # Others, Allowed: in the frame's pixels
+
+
+def map_layers(
+    canvas: Canvas,
+    flips: MapFlips,
+    geometry: WellGeometry,
+    route: RouteResult,
+    problems: Sequence[FieldProblem],
+    *,
+    well: str,
+    band_um: float,
+    current: str | None,
+    stage_um: tuple[float, float] | None,
+) -> tuple[Overlay, ...]: ...  # Band, Fields, Stage: in the picture's pixels
+```
+
+```python
+# smc/ui/keys.py (new)
+@dataclass(frozen=True, slots=True)
+class KeyPress:
+    key: str
+    shift: bool
+
+
+class KeyListener(JSComponent):
+    keys = param.List(default=[])  # the keys it sends: EDIT_KEYS' keys
+
+    def on_key(self, callback: Callable[[KeyPress], None]) -> None: ...
+```
+
+```python
+# smc/ui/image_view.py (additive): Overlay gains, last,
+# outlines only, one a shape; () draws every shape in `colour`
+colours: tuple[str, ...] = ()
+```
+
+```python
+# smc/ui/session.py (additive), every one refused as D5 says
+def field_edits(self) -> tuple[FieldEdits | None, str | None]: ...
+def field_visit(self) -> FieldVisit | None: ...
+def visit_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None: ...
+def visit_point(
+    self, well: str, x_um: float, y_um: float, *, page: PageHooks = NO_PAGE
+) -> None: ...
+def recentre_field(
+    self,
+    name: str,
+    dx_um: float,
+    dy_um: float,
+    *,
+    frame_number: int | None,
+    page: PageHooks = NO_PAGE,
+) -> None: ...
+def delete_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None: ...
+def add_field_here(self, *, page: PageHooks = NO_PAGE) -> None: ...
+def undo_field_edit(self, *, page: PageHooks = NO_PAGE) -> None: ...
+def redo_field_edit(self, *, page: PageHooks = NO_PAGE) -> None: ...
+def retake_field(self, *, page: PageHooks = NO_PAGE) -> None: ...
+
+
+# choose_again gains drop_edits: bool = False, after wall_margin_um
+# _take_frame gains xy_um: tuple[float, float] | None = None, keyword only
+```
+
+`PlatePage` forwards each, as it forwards `choose_again`. `ToolView` gains `walk_button`, `back_button`,
+`edit_column`, `edit_map`, `field_line`, `problems_line`, `time_line`, `light_line`, `nudge_step`, the buttons of
+D9's table, `keys` (the `KeyListener`), `_editing`, and the handlers `on_walk()`, `on_back()`, `on_key(press)`,
+`on_frame_tap(x, y)`, `on_map_tap(x, y)`.
+
+### 36.4 Tests
+
+- `tests/unit/test_field_edits.py` (new): D3's rules one by one (a delete, a move that keeps its place and drops its
+  Z, an add after a field and at the end, the order `0..n-1`, a cell held again by the field moved over it, the
+  counts and `uncovered` of an untouched list equal to the proposal's, the unknown name, the taken name, no field
+  left); `added_name` never gives a number twice, an undone add included; `field_problems` names every pair (three
+  fields in a row give two pairs, not one) and each field with a corner out, with a turned and a mirrored matrix;
+  `nudge_delta` under the four sides and a mirrored matrix; `click_delta` brings the clicked pixel to the centre.
+- `tests/unit/test_route.py`: `overlapping_pairs` agrees with `first_overlap` on lists drawn at random (its first
+  pair), and touching is no overlap.
+- `tests/unit/test_run_document.py`: a document with no edits is written byte for byte as before; `write_field_edits`
+  keeps the stages, the timeline and the marks written meanwhile; a `FieldEdit` of a shape its kind does not have is
+  refused.
+- `tests/unit/test_fields_edit_plugin.py` (new, a seeded document): `fields-edit` provides `route` and `nis-export`
+  writes its stops (read back by `nis_export.format.decode`: each edited centre plus the measured shift); edits of
+  another attempt refused, nothing written; no edit gives the proposal; a `route` run after it is the provider again.
+- `tests/unit/test_recipe_plate_to_nis.py`: the step `export` runs `fields-edit`, then `nis-export`; the version.
+- `tests/unit/test_field_editor_session.py` (new, over the session tests' fake stand): every refusal of D5 and D6;
+  an engaged autofocus switched off before the move, and none read in a dry run; **no Z move and no channel or light
+  call** in any of the nine (a spy on `ZStage`, `Channels`, `Shutter` and `LightSource`); a recentre is one
+  `move_by_um` (the jog limit's refusal said, no edit written); a move that did not reach writes no edit; `undo` and
+  `redo` and the field visited after each; `choose_again` refused with edits unless `drop_edits`, which empties them.
+- `tests/unit/test_keys.py` (new): `KeyListener` passes a key of its list to its callbacks and drops a key not in it
+  and a message that is not `{key: str, shift: bool}` (FM-125).
+- `tests/unit/test_image_view.py`: `colours` drawn one a shape; refused off `outlines` or not one a shape.
+- `tests/unit/test_tool_page.py`: the editor's mode and columns; each key of D9 reaches its handler, and none off
+  the editor; a key while a field goes is dropped with `BUSY`; a click on a frame the stage left refused; the
+  problems' line counts and names; Save's key changes with an edit (`CHOICE_CHANGED`); *Choose again*'s two presses;
+  a reload draws the edited list.
+- `tests/test_tool_field_editor_demo.py` (new, `demo-sample`, dark cells, as `tests/test_tool_choice_demo.py`): the
+  walk end to end (the first field's readback is the stop plus the measured shift; `N`, `P`; a click recentres by
+  the clicked offset; `D`, `A`, `Z`; Save; the file read back gives the edited list plus the shift, the `route`
+  record unchanged and a `fields-edit` record); a STOP during a visit writes no edit; a page opened again at the
+  question shows the edits. A separate `@pytest.mark.wallclock` test: ten warm visits on the demo stand under 2 s
+  each, key to image on the server.
+- `tests/test_dev_ui_snap.py`: the three states.
+
+### 36.5 Docs
+
+`docs/ui/tool.md`: *Looking at the fields at the 40x* (the two images, the keys' table, the clicks, what an edit
+writes, the time line, the light line, the problems before Save, *Choose again*'s question). `docs/plugins/fields-edit.md`
+(new). `.claude/skills/ui-check/SKILL.md`: the three states. §34.7's "no choice of a field by a click, no edit of the
+route by hand" reads "until §36".
+
+### 36.6 Failure modes
+
+FM-12 (no Z moved by the editor, an engaged autofocus switched off before a move), FM-14 (no turn: the question names
+none), FM-20 (ASCII texts), FM-62 (the worker logs nothing per field), FM-70 (no lock held across a device call),
+FM-74 (a click's pixel and a point's are bounded before they are a move), FM-98 (a device's failure is text), FM-107
+(nothing new in the file without an edit), FM-125 (a record and a browser's message read as data), FM-145 (the frame
+drawn when its number changes, the map when the list or the visit does), FM-151 and FM-169 (the mode per view; every
+handler reads the state on the server and names the field it showed), FM-207 (edits in the stops' frame, the shift
+added once, at the export), FM-236 (`fields-edit` writes its own record; the proposal is never rewritten), FM-326
+(the time line from the visit's own stamps), FM-345 (no control disabled by a value the server has not received: the
+step select's value is read at the key). New ones, named by their text and written by the build when the adversarial
+review confirms them: *a key pressed on one tab that edits the field another tab moved to*; *a click on a frame the
+stage has left*; *a list saved with edits made on another choice of the fields*.
+
+### 36.7 What this does not do
+
+- No Z in the list, no Z per field, no autofocus at the 40x (#539, #621): a field's focus is the user's, by eye.
+- No channel, light or exposure chosen by the editor; no thumbnails of every field (an idea of #1072).
+- No reorder of the list by hand, and no orderer run over the edited list: an added field follows its neighbour.
+- No edit of a list after it is saved, and no edit at the bench.
+- No classes on the frame (#1075), no journal of gestures (#1077), no labels kept for training (#1076).
+
+**Not verified (for the owner, at the Ti2-E)**: whether the 40x stays in focus from one field to the next at the
+plane focused at `focus-scan`; the time a field from the key to the image on the stand's PC; whether the list then
+needs no edit in NIS-Elements (#1054's measure, Refs #198).
