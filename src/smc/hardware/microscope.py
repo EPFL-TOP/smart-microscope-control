@@ -361,21 +361,38 @@ def _enter_stand_in(profile: Profile) -> ExitStack | None:
     close, or ``open``'s when the open fails: nothing it holds refers to a
     facade (FM-92).
 
+    A profile with a ``[rough]`` table over its ``[fake_mtb]`` is the rough
+    demo-zeiss stand (m1 §8, "The rough demo-zeiss stand", D16): the fake is
+    ``smc.testing.rough_stand.rough_mtb_session``'s, which switches the Zeiss's
+    behaviours that are knobs on (a login that hangs on a counted open, the
+    frame of Z in doubt), and releases a hung login when the stack is closed.
+    Imported inside the branch, so that a ``[fake_mtb]`` stand with no
+    ``[rough]`` never loads it.
+
     Raises:
         CoreError: Another MTB session (a fake stand already open, which the
             message names, or a Zeiss login, or a test's block) holds the
             process; nothing was entered, nothing was loaded.
+        ProfileError: ``[rough] off`` names no entry of the Zeiss's catalogue,
+            or one that is a key of the file, or ``plate`` is above 1; nothing
+            was entered.
     """
     global _stand_in_holder
     if profile.fake_mtb is None:
         return None
     from smc.hardware.backends.zeiss_mtb.api import MTBSessionError
-    from smc.testing.fake_mtb import fake_mtb_session
 
     name = profile.microscope.name
     stack = ExitStack()
     try:
-        stack.enter_context(fake_mtb_session(profile.fake_mtb))
+        if profile.rough is not None:
+            from smc.testing.rough_stand import rough_mtb_session
+
+            stack.enter_context(rough_mtb_session(profile))
+        else:
+            from smc.testing.fake_mtb import fake_mtb_session
+
+            stack.enter_context(fake_mtb_session(profile.fake_mtb))
     except MTBSessionError as exc:
         # `smc` prints a HardwareError as its own line; a bare MTBSessionError read
         # "unexpected ... file an issue" (#902). The original is the cause.
@@ -645,8 +662,8 @@ class Microscope:
         demo stand"); an open that fails leaves it, after the core is closed when
         the facade is what failed.
 
-        A profile with a ``[rough]`` table is the demo-sample stand that
-        misbehaves like the Ti2-E (m1 §8, "The rough demo-sample stand"): no
+        A profile with a ``[rough]`` table and no ``[fake_mtb]`` is the demo-sample
+        stand that misbehaves like the Ti2-E (m1 §8, "The rough demo-sample stand"): no
         device adapter is loaded, the core is a ``FakeCore`` copy of the demo's
         with the catalogue's misbehaviours on (``smc.testing.rough_stand``,
         imported inside the branch), a new one at each open, and ``from_core``
@@ -655,10 +672,18 @@ class Microscope:
         :attr:`profile` states the sample the camera renders. A failure of that
         merge or of ``from_core`` closes the core as any core.
 
+        A profile with a ``[rough]`` table over a ``[fake_mtb]`` is the rough
+        demo-zeiss stand (m1 §8, "The rough demo-zeiss stand", D16): the
+        ``.cfg`` loads as for every ``[fake_mtb]`` stand, over a ``FakeMTB`` that
+        ``rough_mtb_session`` made misbehave (``_enter_stand_in``), and the
+        stand's profile is the one loaded, as written: its two entries that are
+        keys of the file are what the page and the facade both read.
+
         Raises:
             ProfileError: The profile cannot be found or does not validate, or a
                 ``[rough] off`` names a misbehaviour the catalogue does not
-                have, or ``[rough] plate`` is beyond the catalogue's plates.
+                have (or one the Zeiss's catalogue has as a key of the file), or
+                ``[rough] plate`` is beyond the catalogue's plates.
             CoreError: The configuration cannot be loaded; or the process's one
                 MTB session is held and this open would share it wrongly:
                 the profile has a ``[fake_mtb]`` table and another stand (or a
@@ -672,10 +697,12 @@ class Microscope:
         _hand_over_mtb_settings(loaded)
         stand_in = _enter_stand_in(loaded)
         try:
-            # What the stand has: the profile as written, except on a rough stand, whose
-            # ``[sample]`` gains the keys the catalogue sets (m1 §8 D10).
+            # What the stand has: the profile as written, except on the Ti2's rough stand,
+            # whose ``[sample]`` gains the keys the catalogue sets (m1 §8 D10). The Zeiss's
+            # rough stand (a ``[rough]`` over a ``[fake_mtb]``) loads its ``.cfg`` as every
+            # ``[fake_mtb]`` stand does, over the fake ``_enter_stand_in`` served.
             stand = loaded
-            if loaded.rough is not None:
+            if loaded.rough is not None and loaded.fake_mtb is None:
                 core, stand = cls._rough_stand(loaded, loaded.rough)
             else:
                 try:
@@ -814,7 +841,8 @@ class Microscope:
         with the profile whose ``[sample]`` the catalogue completed (m1 §8, "The
         rough demo-sample stand", D10), so a test that passes a core of its own
         gets that core and the profile's ``[sample]`` as written, as for every
-        stand.
+        stand. The Zeiss's rough stand (a ``[rough]`` over a ``[fake_mtb]``) is
+        the same: its fake MTB is ``open``'s, and the core the caller's.
 
         Raises:
             ProfileError: The profile has a ``[sample]`` or a ``[replay]`` and the
