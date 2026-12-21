@@ -24,13 +24,19 @@ Version 9 (m5 §30.14, #988) asks the focus at the scan objective, in the first 
 check of its kept calibration and the shift. Stand-ins run under the collaborator's names here (``recipe_stand_ins``): these walks are about
 the stand's steps; ``tests/test_recipe_ten_x_end_demo.py`` runs the algorithms themselves.
 
-The rough stand (#1066, m1 §8 *The rough demo-sample stand*) is walked too: ``demo-sample-rough``
-is ``demo-sample`` over a ``FakeCore`` that misbehaves as the Ti2-E's do, every misbehaviour that
-has a fake switched on at once (a late Z read one move in 8, a stale one in 31, a turn that reads
-500 µm, an offset set by a turn, a stop that is refused...). The end-to-end walk and the two walks
-that stop and rescan the map run on it as on the kind stand, with the page's own calls and every
-assertion unchanged. A walk that breaks there and passes on ``demo-sample`` is a break the recipe
-has at the Ti2-E: its step is a strict ``xfail`` that names the issue, never a skip.
+The rough stand (#1066, #1070, m1 §8 *The rough demo-sample stand*) is walked too:
+``demo-sample-rough`` is ``demo-sample`` over a ``FakeCore`` that misbehaves as the Ti2-E's do,
+every misbehaviour that has a fake switched on at once (a late Z read one move in 8, a stale one
+in 31, a turn that reads 500 µm, an offset set by a turn, a stop that is refused, a 40x sharp only
+near the plane, an offset constant that changes with the plate, a first lock that does not
+come...). The end-to-end walk and the two walks that stop and rescan the map run on it as on the
+kind stand, with the page's own calls and every assertion unchanged, except where the stand's
+operator does something the kind stand's does not need: presses *Lock the autofocus* a second time
+when the page says the first did not lock (``_lock_by_hand``), reads B3's plane in a sentence whose
+difference from B2's is about 10 µm and not ``+0.0`` (``_to_b3s_plane``), and focuses the 40x by
+eye with the Z buttons before answering its question (``_focus_by_eye``). A walk that breaks there
+and passes on ``demo-sample`` is a break the recipe has at the Ti2-E: its step is a strict
+``xfail`` that names the issue, never a skip.
 """
 
 from __future__ import annotations
@@ -85,6 +91,7 @@ from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     CHECK_ON_THE_BENCH,
     CONFIRM_PLANE,
+    FOCUS_NOT_LOCKED,
     MAP_AGAIN,
 )
 from smc.run import AskText, RecipeEvent, RunDocument, StageStatus
@@ -167,6 +174,8 @@ class Walk:
     map_objective: str
     scan_objective: str
     chosen: tuple[str, ...]
+    #: Whether the profile has a ``[rough]`` table: the walk meets the Ti2-E's misbehaviours (#1070).
+    rough: bool = False
 
     @classmethod
     def of(cls, path: Path, chosen: tuple[str, ...]) -> Walk:
@@ -180,6 +189,7 @@ class Walk:
             loaded.recipe.map_objective,
             loaded.recipe.scan_objective,
             chosen,
+            rough=loaded.rough is not None,
         )
 
     @property
@@ -326,20 +336,110 @@ def _events(page: PlatePage) -> list[RecipeEvent]:
     return list(timeline.events)
 
 
-def _lock_by_hand(page: PlatePage) -> None:
-    """The operator's lock at the 10x's focus, as the drive bar's *Autofocus on* makes it (m5 §28.8 D12)."""
+#: What the page's outcome says when *Autofocus on* did not lock (``drive.engage_autofocus``).
+LOCK_DID_NOT_COME = "autofocus did not lock"
+#: How far from the plane the operator's focus by eye may end, µm: the 40x of the rough stand is
+#: sharp within its stated depth of field (3 µm, m1 §8 D7), and a knob turned by eye is not exact.
+FOCUS_BY_EYE_WITHIN_UM = 1.5
+#: Two reads of Z that agree this closely are the stage's position and not a read that came late (m1 §8 D4).
+SETTLED_WITHIN_UM = 0.5
+#: The difference B3's plane has from B2's on the rough stand, µm: the lock at B2 ends about 10 µm
+#: under the plane (``below_um``), B3's sweep finds it, and the walk measured +9.4 and +9.7 (#1070).
+ROUGH_PLANE_DIFFERENCE_UM = (5.0, 15.0)
+
+
+def _lock_by_hand(page: PlatePage) -> int:
+    """The operator's lock at the 10x's focus, as the drive bar's *Autofocus on* makes it (m5 §28.8 D12); how many presses it took.
+
+    The Ti2-E's first lock after a connection does not come (#1045 F19, m1 §8 D9): the page
+    says the autofocus did not lock and that it is off, and the operator presses the button
+    once more, which is what this does where the page says so. On ``demo-sample`` the one press
+    locks and the count is 1; a second press that does not lock is the test's failure here,
+    never a third press.
+    """
     page.autofocus(True)
     assert page.join(WAIT_S), "the engage did not end"
+    presses = 1
+    if LOCK_DID_NOT_COME in (page.status().outcome or ""):
+        page.autofocus(True)
+        assert page.join(WAIT_S), "the second engage did not end"
+        presses = 2
+        assert LOCK_DID_NOT_COME not in (page.status().outcome or ""), page.status()
+    assert page.status().autofocus_locked is True, page.status()
+    return presses
 
 
-def _to_b3s_plane(page: PlatePage, asks: dict[str, str] = ASKS) -> None:
-    """The click after the lock at the map objective: it measures B3's plane and asks to confirm it (#926)."""
-    assert _click(page) == f"Run the recipe: {asks['well-plane']}"
+def _to_b3s_plane(
+    page: PlatePage, asks: dict[str, str] = ASKS, *, rough: bool = False
+) -> None:
+    """The click after the lock at the map objective: it measures B3's plane and asks to confirm it (#926).
+
+    On the rough stand the lock at B2 is the layer's, from the offset law, and ends about
+    ``below_um`` under the cells' plane (m1 §8 D9); B3's sweep finds the plane itself, so its
+    sentence names a difference of about that size where the kind stand's says ``+0.0``.
+    """
+    outcome = _click(page)
+    if not rough:
+        assert outcome == f"Run the recipe: {asks['well-plane']}"
+        return
+    found = _plane_difference_um(outcome, asks["well-plane"])
+    assert found is not None, outcome
+    low, high = ROUGH_PLANE_DIFFERENCE_UM
+    assert low <= found <= high, outcome
+
+
+def _plane_difference_um(outcome: str, kind_sentence: str) -> float | None:
+    """The signed difference in B3's sentence of the outcome, or ``None`` if the outcome is not that sentence.
+
+    ``kind_sentence`` is the sentence the kind stand's walk reads, ``+0.0`` in it; the same
+    words with any difference read to one decimal are the rough stand's.
+    """
+    pattern = re.escape(f"Run the recipe: {kind_sentence}").replace(
+        re.escape("+0.0"), r"([+-]\d+\.\d)"
+    )
+    matched = re.fullmatch(pattern, outcome)
+    return None if matched is None else float(matched.group(1))
+
+
+def _z_settled(page: PlatePage) -> float:
+    """Z as the page reads it once two reads in a row agree: a read that came late is not the stage's position (m1 §8 D4)."""
+    last: float | None = None
+    for _ in range(8):
+        z = page.status().z_um
+        assert z is not None, "the page reads no Z"
+        if last is not None and abs(z - last) <= SETTLED_WITHIN_UM:
+            return z
+        last = z
+    raise AssertionError("Z never read the same twice in a row")
+
+
+def _focus_by_eye(page: PlatePage, plane_um: float = 0.0) -> float | None:
+    """The operator's focus at the 40x, with the Z buttons: the jog that brings Z to ``plane_um``; ``None`` if it was there already.
+
+    The 40x of the rough stand is sharp only near the plane (m1 §8 D7), and the turn leaves
+    Z where the 10x's lock left it, about 10 µm under: the operator reads Z, jogs by the
+    difference and looks again, as the question says (*focus up from below to the first sharp
+    plane*). The kind stand's 40x is sharp at the plane it turns in, so nothing is pressed
+    there.
+    """
+    z = _z_settled(page)
+    if abs(plane_um - z) <= FOCUS_BY_EYE_WITHIN_UM:
+        return None
+    page.jog_z(plane_um - z)
+    assert page.join(WAIT_S), "the jog did not end"
+    after = _z_settled(page)
+    assert abs(after - plane_um) <= FOCUS_BY_EYE_WITHIN_UM, (z, after, plane_um)
+    return plane_um - z
 
 
 def _save_the_choice(page: PlatePage, asks: dict[str, str] = ASKS) -> str:
-    """The three clicks that end the recipe after B3's plane: the one that confirms it (or, after a stop in the map, runs it again) and reaches the question of the focus at the scan objective, the one that answers that and reaches the question of the fields' choice, and the one that answers that by saving the list; the last outcome (#947, #988)."""
+    """The three clicks that end the recipe after B3's plane: the one that confirms it (or, after a stop in the map, runs it again) and reaches the question of the focus at the scan objective, the one that answers that and reaches the question of the fields' choice, and the one that answers that by saving the list; the last outcome (#947, #988).
+
+    The answer to the focus question is the focus: the operator brings the 40x to the plane
+    with the Z buttons first where it is not sharp there (``_focus_by_eye``).
+    """
     assert _click(page) == f"Run the recipe: {asks['focus-scan']}"
+    _focus_by_eye(page)
     assert _click(page) == f"Run the recipe: {asks['choice']}"
     return _click(page)
 
@@ -353,10 +453,10 @@ def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {asks['focus-map']}"
     _lock_by_hand(page)
-    outcome = _click(page)
-    assert outcome == f"Run the recipe: {asks['well-plane']}", outcome
+    _to_b3s_plane(page, asks, rough=walk.rough)
     outcome = _click(page)
     assert outcome == f"Run the recipe: {asks['focus-scan']}", outcome
+    _focus_by_eye(page)
     outcome = _click(page)
     assert outcome == f"Run the recipe: {asks['choice']}", outcome
     return _click(page)
@@ -572,6 +672,10 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
             1 for line in _fake_core(stand).log if line.startswith("setPosition('Z'")
         )
         assert z_sets >= 31, z_sets
+        # The lock of the layer at B2 reads the offset the first plate's constant gives: the
+        # law is Z = -1179.7 µm - 66.0 µm + 0.1575 µm per unit x offset, and the lock ends
+        # about 10 µm under the plane, so (-10.1 + 1179.7 + 66.0) / 0.1575 = 7845 (#1047).
+        assert planes.planes[0].pfs_offset == pytest.approx(7845, abs=10)
 
 
 def _nothing_stamped(run_doc: Path) -> bool:
@@ -912,7 +1016,7 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
     monkeypatch.setattr(session_module, "write_atomically", refused)
     page = make_page(profile=walk.profile)
     _to_the_lock_at_the_ten(page)
-    _to_b3s_plane(page)
+    _to_b3s_plane(page, rough=walk.rough)
 
     outcome = _click(page)
 
@@ -1002,7 +1106,7 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
     monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
     page = make_page(profile=walk.profile)
     _to_the_lock_at_the_ten(page)
-    _to_b3s_plane(page)
+    _to_b3s_plane(page, rough=walk.rough)
     pressed["page"] = page
 
     outcome = _click(page)
@@ -1051,6 +1155,131 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
         if e.step == "map" and e.action == "scan" and e.kind == "ended"
     ]
     assert [how for how, _text in scans] == ["stopped", "done"]
+
+
+#: The rough stand only: its walks are the operator's answers to what is rough there (#1070).
+ROUGH_ONLY = pytest.mark.parametrize(
+    "walk", [ROUGH_WALK], ids=["demo-sample-rough"], indirect=True
+)
+
+
+@ROUGH_ONLY
+def test_the_rough_stand_refuses_go_on_after_a_refused_lock_until_the_second_press(
+    walk: Walk, make_page: Callable[..., PlatePage], opened: list[Microscope]
+) -> None:
+    # m1 §8 D9, D14 (#1045 F19): the layer's first lock does not come on the Ti2-E; the page
+    # says so, the autofocus is off, and the recipe's *go on* refuses with its own words until
+    # the operator presses *Lock the autofocus* again (what the stand's operator did).
+    asks = walk.asks
+    page = make_page(profile=walk.profile)
+    assert _click(page) == f"Run the recipe: {asks['plate-on']}"
+    page.choose_plate(walk.plate)
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {asks['focus-map']}"
+
+    page.autofocus(True)
+    assert page.join(WAIT_S), "the engage did not end"
+
+    refused_lock = page.status().outcome or ""
+    assert LOCK_DID_NOT_COME in refused_lock, refused_lock
+    assert page.status().autofocus_locked is False
+    [stand] = opened
+    assert stand.require(Autofocus).is_engaged() is False
+    # *Go on* with no lock read: the recipe says what is missing and does not map.
+    outcome = _click(page)
+    assert outcome == "Run the recipe: " + FOCUS_NOT_LOCKED.format(
+        why="the autofocus does not read locked", well="B2", map=walk.map_objective
+    )
+    assert not page.focus_map_path.exists()
+
+    page.autofocus(True)
+    assert page.join(WAIT_S), "the second engage did not end"
+
+    assert LOCK_DID_NOT_COME not in (page.status().outcome or "")
+    assert page.status().autofocus_locked is True
+    # The second press is the lock the recipe went on from: B3's plane is asked.
+    _to_b3s_plane(page, asks, rough=True)
+
+
+@ROUGH_ONLY
+def test_the_walk_on_the_second_plate_reaches_the_nis_file(
+    walk: Walk,
+    make_page: Callable[..., PlatePage],
+    tmp_path: Path,
+) -> None:
+    # m1 §8 D10, D12 (#1047): the plate on the stage moves the Ti2-E's offset constant by -66
+    # or +57 µm, so the same lock reads another offset; the layer's two locks follow it from
+    # the profile's law and the recipe reaches the list on either plate. The copy of the
+    # profile takes the second (+57 µm) with the plate and everything else the same.
+    text = ROUGH.read_text(encoding="utf-8")
+    second = text.replace("\nplate = 1\n", "\nplate = 2\n")
+    assert second.count("\nplate = 2\n") == 1
+    copy = tmp_path / "demo-sample-rough-plate-2.toml"
+    copy.write_text(second, encoding="utf-8")
+    page = make_page(profile=copy)
+
+    outcome = _to_the_list(page, Walk.of(copy, walk.chosen))
+
+    assert outcome.startswith(DONE), outcome
+    doc = RunDocument.load(page.run_doc)
+    planes = WellPlanesResult.model_validate(doc.stages["well-planes"].result)
+    [b2, b3] = planes.planes
+    assert (b2.well, b2.source) == ("B2", "reference")
+    # The lock of the layer ends about 10 µm under the plane (below_um): the law is Z =
+    # -1179.7 µm + shift + 0.1575 µm per unit x offset, so at Z -10.1 µm the offset is
+    # (-10.1 + 1179.7 - 57.0) / 0.1575 = 7064 on this plate, and 7845 on the first (-66 µm).
+    assert b2.pfs_offset == pytest.approx(7064, abs=10), b2.pfs_offset
+    assert b3.pfs_offset == pytest.approx(7064 + 9.5 / 0.1575, abs=40), b3.pfs_offset
+
+
+@ROUGH_ONLY
+def test_the_walk_that_does_not_focus_the_40x_stops_at_calibrate_scan_and_goes_on_after_the_focus(
+    walk: Walk, make_page: Callable[..., PlatePage]
+) -> None:
+    # m1 §8 D7, D14 (#1049 F11, F15): the rough stand's 40x is sharp only near the plane, so an
+    # operator who answers its question without focusing leaves the camera check an image it
+    # cannot take for the focus (the plugin's own words, which the recipe says), and the
+    # answer after the focus goes on.
+    asks = walk.asks
+    page = make_page(profile=walk.profile)
+    _to_the_lock_at_the_ten(page)
+    _to_b3s_plane(page, asks, rough=True)
+    assert _click(page) == f"Run the recipe: {asks['focus-scan']}"
+    # Left where the 10x's lock left it, about 10 µm under the plane: blurred at the 40x.
+    assert _z_settled(page) < -FOCUS_BY_EYE_WITHIN_UM
+
+    outcome = _click(page)
+
+    title = f"The camera at {walk.scan_objective}"
+    assert outcome.startswith(f"Run the recipe stopped at {title}: "), outcome
+    assert "the check could not read this field" in outcome
+    assert outcome.endswith(
+        "; on this tool, ask an expert to do that on the bench, then press Try again"
+    )
+    assert [e.action for e in _events(page) if e.kind == "asked"] == [
+        "ask plate-on",
+        "ask focus-map",
+        "ask well-plane B3",
+        "ask focus-scan",
+    ]
+    # The operator focuses, as the question said, and the next click runs the check again,
+    # in the plane, and goes on to the fields' choice with no ask again.
+    assert _focus_by_eye(page) is not None
+    assert _click(page) == f"Run the recipe: {asks['choice']}"
+    assert _click(page).startswith(DONE)
+
+    calibrated = [
+        (e.kind, e.how)
+        for e in _events(page)
+        if e.step == "calibrate-scan" and e.action is None
+    ]
+    assert calibrated == [
+        ("started", None),
+        ("ended", "failed"),
+        ("started", None),
+        ("ended", "done"),
+    ]
+    assert sum(1 for e in _events(page) if e.kind == "asked") == 5
 
 
 # --- the registration at a lower objective (m5 §28.12, #846) --------------------------------
