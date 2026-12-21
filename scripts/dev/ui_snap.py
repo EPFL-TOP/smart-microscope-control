@@ -19,8 +19,10 @@ one (m1 §8, #867): the Zeiss's Python devices over a fake MTB, a one-shot autof
 plate where ``demo-sample`` has 96 wells, so the states register and scan that plate (``SAMPLES``)
 and the few it cannot give are named (``STAND_CANNOT``, and the tool's ended screen).
 ``demo-sample-rough`` is ``demo-sample`` over a ``FakeCore`` that misbehaves as the Ti2-E's do, every
-misbehaviour that has a fake switched on at once (m1 §8, #1066): the same plate, the same dark copy for
-the scan server, and the states it reaches are ``demo-sample``'s; a browser walk meets the misbehaviours
+misbehaviour that has a fake switched on at once (m1 §8, #1066, #1070): the same plate, the same dark copy for
+the scan server, and the states it reaches are ``demo-sample``'s but those named not reached (below); its first
+lock does not come, so the walk presses *Lock the autofocus* once more where the strip still reads
+``autofocus off`` (``FIRST_LOCK_REFUSED_STANDS``); a browser walk meets the misbehaviours
 as a person does, and the page's 1 s tick may consume a read that a misbehaviour owes, so a run can
 differ from the one before it (``FakeCore`` is not thread-safe beyond the GIL). The page is always
 served with ``--dry-run``. The chain of tools that fills the run document runs
@@ -68,7 +70,9 @@ presses no *Lock the autofocus* and confirms no plane there (``ONE_SHOT_STANDS``
 by eye being the question, and ``tool-marks`` and ``tool-mark-driven`` are reached on it. On
 ``demo-sample-rough`` (#1066) the six states that go on from the STOP in the map's scan are named
 not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
-STOP reaches it). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
+STOP reaches it), and so is ``tool-dry-end`` (#1070, ``DRY_RUN_STOPS_AT_THE_MAP``, #1132: the stand
+declares the Ti2-E's ``engage_drives_z_to_offset``, and a dry run, which locks nothing by hand, stops
+at the map's engage). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
@@ -329,7 +333,21 @@ ONE_SHOT_NO_TIME_LINE = (
 #: The states a stand cannot give, by stand and state (never silent: ``plan_states`` names them).
 #: The tool's states that go on past the focus question are not here: the page says why itself, on
 #: its ended screen (``_wait_dry``, ``_act_tool_going_scan``).
-STAND_CANNOT = {"demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE}}
+#: Why ``tool-dry-end`` is not reached on ``demo-sample-rough`` (measured 2026-12-21, #1070; the
+#: break is #1132): a dry run moves nothing, so no lock is made by hand there, and the stand
+#: declares ``engage_drives_z_to_offset`` as the Ti2-E does, so the map's engage, which only repeats
+#: a lock, is refused at the offset's floor and the recipe stops at the map. Every entry of
+#: ``[rough]`` off gives the same refusal: it is the declaration and not a misbehaviour.
+DRY_RUN_STOPS_AT_THE_MAP = (
+    "a dry run moves nothing, so no lock is made by hand, and the stand declares "
+    "engage_drives_z_to_offset, as the Ti2-E does: the map's engage that only repeats a lock "
+    "is refused at the offset's floor and the dry run ends there, not at its own end "
+    "(measured: #1132)"
+)
+STAND_CANNOT = {
+    "demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE},
+    "demo-sample-rough": {"tool-dry-end": DRY_RUN_STOPS_AT_THE_MAP},
+}
 #: The stands whose autofocus holds focus one shot at a time and is never locked (m4 §11.9): the
 #: tool's walk does not wait for the strip to read the lock there (``_wait_for_the_lock``).
 ONE_SHOT_STANDS = frozenset({"demo-zeiss"})
@@ -338,6 +356,11 @@ ONE_SHOT_STANDS = frozenset({"demo-zeiss"})
 #: before ``tool-going-scan``'s STOP reaches it. A test pins the fact (``FakeCore``'s XY moves at
 #: once), so that a stand that gains a travel time turns this red.
 INSTANT_XY_STANDS = frozenset({"demo-sample-rough"})
+#: The stands whose first lock after a connection does not come (m1 §8 D9, #1045 F19, #1070): the
+#: autofocus reads on and not locked for ``lock_timeout_s``, then the layer switches it off. The
+#: operator presses *Lock the autofocus* once more, and the walk does (``_wait_for_the_lock``). A
+#: test pins the fact, so that a stand whose first lock comes turns this red.
+FIRST_LOCK_REFUSED_STANDS = frozenset({"demo-sample-rough"})
 #: The tool's states that go on from the STOP in the map's scan: ``tool-well-mosaic`` presses the
 #: *Resume* it leaves, and the five after it go on from that press.
 TOOL_STOP_STATES = (
@@ -574,6 +597,16 @@ TOOL_LOCK = "Lock the autofocus"
 #: The strip's autofocus part once the lock took (``microscope.describe_autofocus``):
 #: ``_wait_for_the_lock`` waits for it before *In focus: go on*.
 TOOL_LOCKED = "autofocus locked"
+#: The strip's autofocus part once the autofocus is off (``describe_autofocus``): what the tool's
+#: focus screen shows of a press that did not lock, and the only thing it shows (it draws no
+#: outcome line there), so ``_wait_for_the_lock`` reads it to press again on
+#: ``FIRST_LOCK_REFUSED_STANDS`` (#1070).
+TOOL_AUTOFOCUS_OFF = "autofocus off"
+#: How long after the press the strip must still read off, never locked, before the walk takes the
+#: first lock of ``FIRST_LOCK_REFUSED_STANDS`` for refused: the rough profile waits
+#: ``lock_timeout_s`` = 2 s for a lock that does not come, and this leaves the live worker, the
+#: page's tick and a slow machine three times that.
+TOOL_LOCK_REFUSED_AFTER_S = 6.0
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
 #: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by
@@ -1525,6 +1558,8 @@ class Stand:
     sample: StandSample = DEMO_SAMPLE
     #: Whether the stand's autofocus can read locked (not in ``ONE_SHOT_STANDS``).
     holds_a_lock: bool = True
+    #: Whether its first lock does not come and the operator presses again (``FIRST_LOCK_REFUSED_STANDS``).
+    first_lock_refused: bool = False
     #: The image figure's box before *Enlarge*, which ``enlarged`` gives back after *Reduce*
     #: (m5 §24.6); ``None`` when the browser gave none.
     image_box: dict[str, float] | None = None
@@ -3287,10 +3322,18 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
     read ``autofocus off`` for the whole bound). The walk goes on there, and the recipe ends at the
     focus map as before (``tool-going-scan`` says it in the ended screen's words). A poll of the
     page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+
+    On a stand in ``FIRST_LOCK_REFUSED_STANDS`` the first press does not lock (m1 §8 D9, #1070):
+    the layer waits ``lock_timeout_s`` and switches the autofocus off, and the tool draws no line
+    of it on the focus screen, only the strip reading ``autofocus off`` again. A strip that
+    still reads off ``TOOL_LOCK_REFUSED_AFTER_S`` after the press is that refusal: the walk
+    presses *Lock the autofocus* once more, as the operator does, and never a third time.
     """
     if not stand.holds_a_lock:
         return
-    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    started = time.monotonic()
+    deadline = started + TOOL_SCAN_TIMEOUT_S
+    pressed_again = not stand.first_lock_refused
     while True:
         panes = _panes(page)
         strip = panes[0] if panes else ""
@@ -3298,11 +3341,19 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
             return
         if _is_visible(page, TOOL_TRY_AGAIN):
             return
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             raise ChainFailedError(
                 f"the strip did not read {TOOL_LOCKED!r} within {TOOL_SCAN_TIMEOUT_S} s "
                 f"after {TOOL_LOCK} (the strip: {strip!r})"
             )
+        if (
+            not pressed_again
+            and TOOL_AUTOFOCUS_OFF in strip
+            and now - started >= TOOL_LOCK_REFUSED_AFTER_S
+        ):
+            _tool_button(page, TOOL_LOCK).click(timeout=_tool_timeout_ms())
+            pressed_again = True
         page.wait_for_timeout(TOOL_DRY_POLL_MS)
 
 
@@ -5070,6 +5121,7 @@ def _serve_and_drive(
         images_sample=args.stand in SAMPLES,
         sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
         holds_a_lock=args.stand not in ONE_SHOT_STANDS,
+        first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS,
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
     # The bench's states on the dry-run server; the tool's on servers of their own after it: the
@@ -5265,6 +5317,7 @@ def _serve_tool(
         images_sample=sample,
         sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
         holds_a_lock=args.stand not in ONE_SHOT_STANDS,
+        first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS,
     )
     if sample:
         try:

@@ -44,6 +44,7 @@ else:  # pragma: no cover - exercised on the 3.10 CI job
 
 __all__ = [
     "FAKE_MTB_FOCUS_RANGE_UM",
+    "MAX_DEPTH_OF_FIELD_UM",
     "MAX_HOLDER_CENTRE_UM",
     "MAX_SAMPLE_CELLS",
     "MAX_WELL_PLANE_UM",
@@ -144,6 +145,10 @@ MAX_WELL_PLANE_UM = 200.0
 #: How fast a ``[sample] drift_um_per_s`` may move the sample on each axis, in µm per second
 #: (timelapse §2.5 D10). Chosen: a demo's drift, never a measurement.
 MAX_SAMPLE_DRIFT_UM_PER_S = 100.0
+#: How deep an objective's field may be in ``[sample] depth_of_field_um``, in µm (m1 §8 D9):
+#: a 4x's is a few hundred µm, and a value past this is a unit mistake, not an objective.
+#: Chosen, not measured.
+MAX_DEPTH_OF_FIELD_UM = 1000.0
 #: How far outside its band a turn's Z step may lie before it is checked
 #: (m2 §16 D7). Chosen: the band is the spread of steps read on turns that were
 #: not missed (0.3 µm for the 10x to the 40x), and the end read's own tolerance
@@ -1481,6 +1486,12 @@ class SampleSection(_Section):
     #: an object of the plate is imaged at its position plus ``v * t``, ``t`` the camera's
     #: clock, as an embryo creeps on the stage between two time points. ``[0, 0]``: no drift.
     drift_um_per_s: tuple[float, float] = (0.0, 0.0)
+    #: Turret label -> the Z distance from the well's plane, in µm, at which a frame under
+    #: that objective is blurred by two pixels (m1 §8 D9): each finite, above 0 and at most
+    #: ``MAX_DEPTH_OF_FIELD_UM``. An objective with no entry keeps the 10 µm per pixel of
+    #: blur every frame had. Empty: the camera reads no turret for it. Never in
+    #: ``demo-sample.toml``: ``demo-sample-rough``'s catalogue sets it (#1070).
+    depth_of_field_um: dict[str, float] = Field(default_factory=dict)
 
     @field_validator(
         "a1_center_xy_um",
@@ -1736,6 +1747,43 @@ class SampleSection(_Section):
                 )
             planes[name] = float(plane)
         return planes
+
+    @field_validator("depth_of_field_um", mode="before")
+    @classmethod
+    def _depths_are_numbers(cls, value: Any) -> Any:
+        # Anything that is not a table is left to pydantic, which names the type. pydantic
+        # reads `true` as 1.0 µm, a plausible depth (FM-104), and a text as a number.
+        if not isinstance(value, dict):
+            return value
+        for label, depth in value.items():
+            what = f"depth_of_field_um[{label!r}]"
+            _no_boolean(what, depth)
+            if not isinstance(depth, (int, float)):
+                raise ValueError(
+                    f"{what} must be a number of µm, the Z distance at which a frame "
+                    f"is blurred by two pixels; got {depth!r}"
+                )
+        return value
+
+    @field_validator("depth_of_field_um")
+    @classmethod
+    def _depths_are_finite_and_bounded(
+        cls, value: dict[str, float]
+    ) -> dict[str, float]:
+        # A label that is not on the turret is not checked: the profile cannot know
+        # the turret's labels, and such an entry has no effect (as objective_shift_um).
+        for label, depth in value.items():
+            if not label.strip():
+                raise ValueError(
+                    "depth_of_field_um must name a turret label: give "
+                    '{ "<label>" = <µm> }, not an empty one'
+                )
+            if not (math.isfinite(depth) and 0.0 < depth <= MAX_DEPTH_OF_FIELD_UM):
+                raise ValueError(
+                    f"depth_of_field_um[{label!r}] must be a finite number of µm "
+                    f"above 0 and at most {MAX_DEPTH_OF_FIELD_UM:g}, got {depth}"
+                )
+        return {label: float(depth) for label, depth in value.items()}
 
     @field_validator("drift_um_per_s")
     @classmethod
@@ -1998,6 +2046,28 @@ class RoughSection(_Section):
     like: Literal["nikon-ti2"]
     #: Entries of the catalogue left off, by name; each name at most once.
     off: tuple[str, ...] = ()
+    #: Which of the catalogue's plates is on the stage, counted from 1 (m1 §8 D11): the
+    #: offset law's constant is the kept one moved by that plate's shift, as it moved
+    #: from plate to plate at the Ti2-E (#1047). A whole number (a boolean refused); one
+    #: above the catalogue's plates is refused when the stand opens, with the plates listed,
+    #: since this pure module cannot import the catalogue. The plate is per open: two
+    #: plates are two opens.
+    plate: int = 1
+
+    @field_validator("plate", mode="before")
+    @classmethod
+    def _plate_is_not_boolean(cls, value: Any) -> Any:
+        # pydantic reads `true` as 1: a plate that is "true" would load as the first.
+        return _no_boolean("plate", value)
+
+    @field_validator("plate")
+    @classmethod
+    def _plate_counts_from_one(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError(
+                f"plate counts from 1 (the catalogue's first plate), got {value}"
+            )
+        return value
 
     @field_validator("off")
     @classmethod

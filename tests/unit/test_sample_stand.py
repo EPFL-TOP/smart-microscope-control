@@ -37,6 +37,7 @@ from smc.testing.sample_stand import (
     CELL_INTENSITY,
     CELL_REACH,
     DOUBLET_OFFSET,
+    SHARP_BLUR_PX,
     StandSampleCamera,
     centred_a1_um,
     install_sample,
@@ -683,6 +684,188 @@ def test_the_stand_camera_reads_z_from_the_stage(fake_microscope: Microscope) ->
     fake_microscope.require(ZStage).move_to_um(30.0)
 
     assert int(camera.snap().max()) < 0.5 * int(sharp.max())
+
+
+# -- a depth of field per objective (m1 section 8 D9, #1070) ---------------------------
+
+TEN = "Nikon 10X S Fluor"
+FORTY = "Nikon 40X Plan Fluor ELWD"
+
+
+def _blob_sample() -> PlateSample:
+    return PlateSample(blobs=[Blob(0.0, 0.0, 5.0, 3000.0)], **DARK)
+
+
+def _frame_at(
+    sample: PlateSample, z_um: float, **options: float
+) -> npt.NDArray[np.uint16]:
+    """What the sample renders at the origin at ``z_um``, 1 um per pixel, as a camera would."""
+    return sample.render(0.0, 0.0, z_um, shape=(60, 80), pixel_size_um=1.0, **options)
+
+
+def test_a_frame_under_a_named_objective_is_blurred_two_px_at_its_depth_and_more_beyond(
+    fake_microscope: Microscope,
+) -> None:
+    sample = _blob_sample()
+    camera = _stand_camera(
+        fake_microscope, _Inner(shape=(60, 80)), sample, depth_of_field_um={TEN: 3.0}
+    )
+    z = fake_microscope.require(ZStage)
+
+    peaks = {}
+    for z_um in (0.0, 3.0, 6.0, 12.0):
+        z.move_to_um(z_um)
+        frame = camera.snap()
+        peaks[z_um] = int(frame.max())
+        if z_um == 3.0:
+            # Two pixels of blur at the stated distance: what 20 um is by default.
+            assert np.array_equal(frame, _frame_at(sample, 20.0))
+            assert np.array_equal(frame, _frame_at(sample, 3.0, um_per_blur_px=1.5))
+    assert peaks[0.0] > peaks[3.0] > peaks[6.0] > peaks[12.0]
+    # Sharp at the plane, as a sample with no blur.
+    z.move_to_um(0.0)
+    assert np.array_equal(camera.snap(), _frame_at(sample, 0.0))
+
+
+def test_an_objective_with_no_entry_keeps_ten_um_per_pixel_of_blur(
+    fake_microscope: Microscope, fake_core: FakeCore
+) -> None:
+    sample = _blob_sample()
+    # The table names the 40x only; the 10x is in place.
+    camera = _stand_camera(
+        fake_microscope, _Inner(shape=(60, 80)), sample, depth_of_field_um={FORTY: 3.0}
+    )
+    fake_microscope.require(ZStage).move_to_um(20.0)
+
+    assert fake_core.getStateLabel("Objective") == TEN
+    assert np.array_equal(camera.snap(), _frame_at(sample, 20.0))
+    # And under the one it names, the same Z is a good deal blurrier.
+    fake_core.setStateLabel("Objective", FORTY)
+    fake_microscope.require(ZStage).move_to_um(20.0)
+    assert int(camera.snap().max()) < int(_frame_at(sample, 20.0).max())
+
+
+def test_an_empty_depth_table_never_reads_the_turret(
+    fake_microscope: Microscope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The camera of every stand that has no depth of field and no shift: a turret read it
+    # does not need is one more way for a snap to fail (as the shift's own test).
+    turret = fake_microscope.require(ObjectiveTurret)
+
+    def read() -> str:
+        raise AssertionError("the turret was read")
+
+    monkeypatch.setattr(turret, "current", read)
+    for depths in (None, {}):
+        camera = _stand_camera(fake_microscope, _Inner(), depth_of_field_um=depths)
+        camera.snap()
+
+
+def test_a_turret_read_for_a_shift_and_a_depth_is_one_read_per_frame(
+    fake_microscope: Microscope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turret = fake_microscope.require(ObjectiveTurret)
+    reads: list[str] = []
+    real = turret.current
+
+    def read() -> str:
+        reads.append("read")
+        return real()
+
+    monkeypatch.setattr(turret, "current", read)
+    camera = _stand_camera(
+        fake_microscope,
+        _Inner(),
+        objective_shift_um={TEN: (1.0, 0.0)},
+        depth_of_field_um={TEN: 3.0},
+    )
+    camera.snap()
+    assert reads == ["read"]
+
+
+def test_a_turret_that_cannot_be_read_is_a_hardware_error_not_a_default_blur(
+    fake_microscope: Microscope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turret = fake_microscope.require(ObjectiveTurret)
+
+    def read() -> str:
+        raise HardwareError("the turret does not answer")
+
+    monkeypatch.setattr(turret, "current", read)
+    camera = _stand_camera(fake_microscope, _Inner(), depth_of_field_um={TEN: 3.0})
+
+    with pytest.raises(HardwareError, match="the turret does not answer"):
+        camera.snap()
+
+
+def test_the_blur_counts_from_the_wells_plane(fake_microscope: Microscope) -> None:
+    # The stage stands in A1 (the sample's default plate puts A1 at the origin): its cells
+    # lie at +15 um, so a frame at Z 15 is sharp and one at 18 is 3 um out of focus.
+    sample = _blob_sample()
+    camera = _stand_camera(
+        fake_microscope,
+        _Inner(shape=(60, 80)),
+        sample,
+        depth_of_field_um={TEN: 3.0},
+        well_plane_um={"A1": 15.0},
+    )
+    z = fake_microscope.require(ZStage)
+
+    z.move_to_um(15.0)
+    assert np.array_equal(camera.snap(), _frame_at(sample, 0.0))
+    z.move_to_um(18.0)
+    assert np.array_equal(camera.snap(), _frame_at(sample, 3.0, um_per_blur_px=1.5))
+    z.move_to_um(12.0)
+    assert np.array_equal(camera.snap(), _frame_at(sample, 3.0, um_per_blur_px=1.5))
+
+
+def test_the_depths_a_camera_was_given_are_its_own_copy(
+    fake_microscope: Microscope,
+) -> None:
+    depths = {TEN: 3.0}
+    sample = _blob_sample()
+    camera = _stand_camera(
+        fake_microscope, _Inner(shape=(60, 80)), sample, depth_of_field_um=depths
+    )
+    depths.clear()
+    fake_microscope.require(ZStage).move_to_um(3.0)
+
+    assert np.array_equal(camera.snap(), _frame_at(sample, 20.0))
+
+
+def test_sharp_blur_px_is_two() -> None:
+    # D9: the blur at the stated depth. The number the walks' 3 um was chosen against.
+    assert SHARP_BLUR_PX == 2.0
+
+
+def test_sample_lines_state_the_depth_of_field() -> None:
+    lines = sample_lines(SampleSection(depth_of_field_um={FORTY: 3.0}))
+
+    assert len(lines) == 4
+    assert lines[:3] == sample_lines(SampleSection())
+    assert f"'{FORTY}' 3 µm" in lines[3]
+    assert "depth of field" in lines[3]
+    assert "2 px" in lines[3]
+    lines[3].encode("cp1252")
+
+
+def test_sample_lines_stay_three_without_a_depth_of_field() -> None:
+    assert len(sample_lines(SampleSection(depth_of_field_um={}))) == 3
+
+
+def test_install_sample_gives_the_camera_the_sections_depths(
+    fake_core: FakeCore,
+) -> None:
+    profile = _sample_profile(depth_of_field_um={TEN: 3.0})
+    microscope = Microscope.from_core(cast("CMMCorePlus", fake_core), profile)
+    try:
+        camera = microscope.require(Camera)
+        assert isinstance(camera, StandSampleCamera)
+        # Not the profile's dict itself, and read at the camera's own turret.
+        assert camera._depth_um == {TEN: 3.0}
+        assert camera._depth_um is not profile.sample.depth_of_field_um  # type: ignore[union-attr]
+    finally:
+        microscope.close()
 
 
 def test_the_stand_camera_warns_once_above_the_textures_tile(

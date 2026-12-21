@@ -185,3 +185,29 @@ def test_magnification_factor_is_the_product_of_the_magnifiers(
         )
         seen.append(demo_core.getMagnificationFactor())
     assert seen == [pytest.approx(1.6), pytest.approx(2.56)]
+
+
+def test_the_rough_stands_pixel_size_equals_the_real_demos_at_every_turret_position(
+    demo_core: Any,
+) -> None:
+    # m1 §8 D8, measured 2026-12-21 (#1070): the demo reads 0.25 µm per pixel at the
+    # 40x, 1.0 at the 10x, 0.5 at the 20x and 0.0 at the other three positions, where
+    # demo_like() reads 1.0 at all six. The rough stand's core follows the turret.
+    from smc.hardware.profile import RoughSection
+    from smc.testing.rough_stand import rough_core
+
+    rough = rough_core(RoughSection(like="nikon-ti2"))
+    plain = FakeCore.demo_like()
+    labels = tuple(demo_core.getStateLabels("Objective"))
+    assert len(labels) == 6
+    demo_reads: list[float] = []
+    for label in labels:
+        demo_core.setStateLabel("Objective", label)
+        rough.setStateLabel("Objective", label)
+        plain.setStateLabel("Objective", label)
+        demo_reads.append(float(demo_core.getPixelSizeUm()))
+        assert rough.getPixelSizeUm() == pytest.approx(demo_reads[-1]), label
+        # The plain copy is the one that is wrong, and stays so: tests read its 1.0.
+        assert plain.getPixelSizeUm() == 1.0
+    # The loop compared real scales, not six zeros.
+    assert sorted(demo_reads) == [0.0, 0.0, 0.0, 0.25, 0.5, 1.0]
