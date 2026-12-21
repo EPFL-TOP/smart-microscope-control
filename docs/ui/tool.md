@@ -100,12 +100,27 @@ run document follows <title>: start a new plate to choose another`, and the scre
 `plate-to-timelapse` shares the first steps with `plate-to-nis` (the map's objective, the focus
 map, the camera calibration, the registration, the map's scan: the same steps, so a plate's
 calibrations and focus answers are the same), then asks for **marks** and runs the `timelapse` tool
-on them: eleven steps, four of your actions (the plate, the focus map, the plane of a well at
-another height, the marks). It never turns to the scan objective (the time-lapse runs at the map
-objective) and writes no list for NIS-Elements. What the `timelapse` tool takes besides the marks
-(the channels, the stack, the time points, the interval, the tracker) is the stand's
-`[suggest.timelapse]`, which a preset of the bench can change. A **dry run** ends after the map, as
-`plate-to-nis`'s does: it takes no frame, so there is no mosaic to mark an object on.
+on them: thirteen steps. Where the autofocus holds focus, four of your actions (the plate, the focus
+map, the plane of a well at another height, the marks). It never turns to the scan objective (the
+time-lapse runs at the map objective) and writes no list for NIS-Elements. What the `timelapse`
+tool takes besides the marks (the channels, the stack, the time points, the interval, the tracker)
+is the stand's `[suggest.timelapse]`, which a preset of the bench can change. A **dry run** ends
+after the map, as `plate-to-nis`'s does: it takes no frame, so there is no mosaic to mark an object
+on.
+
+**Where the autofocus cannot hold focus** (the Zeiss's Definite Focus 2 corrects one shot at a
+time and has no lock to engage, timelapse §4.3 D37 to D44, #1067), the recipe does not ask for a
+lock it cannot take, and it does not refuse: it has three actions of yours, the plate, *focus on
+the cells by eye*, the marks. The focus question comes in the first well at the map's objective,
+with *Live* and the Z buttons and no *Lock the autofocus* beside them; *In focus: go on* is the
+answer, and the wells are then scanned **at that focus**, with the autofocus off (the step is
+called `map-eye` in the run document, and the steps of the lock, `focus-map` and `map`, are
+skipped with `not needed: this stand's autofocus does not hold focus: the wells are scanned at the
+operator's focus`). Where the autofocus does hold focus the two steps of the eye are the ones
+skipped (`this stand's autofocus holds focus: the wells are mapped under its lock`), and nothing
+changes for you. Whether one focus is sharp enough across two wells of the plate on the Zeiss is
+not yet known (it is on the list for the next visit, `docs/hardware/zeiss-observer7.md`). A click
+on a mark with **Drive** armed goes to it there as on any stand.
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
@@ -686,10 +701,14 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   whole). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo). A third
   server, not in dry run, serves `tool-marks`: the time-lapse recipe chosen, walked to its marks
-  screen with a mark clicked in each of B2 and B3. On `demo-zeiss` and on the plain demo every
-  state that goes on from a press is named not reached (`the recipe is refused before its first
-  step on this stand (#868)`): both recipes are refused there, and the page has no button to go
-  on with.
+  screen with a mark clicked in each of B2 and B3, and `tool-mark-driven` (timelapse §4.3 D44,
+  #1067): *Drive* pressed and a click on B2's mark, which sends the stage there, the line the
+  page says when the drive ended. On the plain demo every state that goes on from a press is
+  named not reached (`the recipe is refused before its first step on this stand (#868)`,
+  or no sample to register from): the page has no button to go on with. On `demo-zeiss` the
+  first recipe is refused so, but the time-lapse recipe is not (the operator focuses by eye): the
+  third server is served and both states are reached, the walk of `tool-marks` pressing no
+  *Lock the autofocus* there.
 - The done screen's notes are `done_notes(document, map_objective=, scan_objective=)` of
   `smc.recipes.plate_to_nis` (pure, m5 §30.12 D57), read when the view reads the document and
   drawn by `ToolView._draw_done` in one `TextPane` line under the time (FM-139: a well's or an

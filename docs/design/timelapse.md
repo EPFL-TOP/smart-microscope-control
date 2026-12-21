@@ -847,6 +847,12 @@ for a stand whose XY restarts (#1038); no rows toward +Y in the demo (#1069).
 - **#861** `tests/unit/test_recipe_plate_to_timelapse.py`, `tests/unit/test_recipe_choice.py`,
   `tests/test_recipe_timelapse_demo.py` (the walk from Connect to the files, a STOP in the time-lapse and *Try
   again*), `tests/test_tool_demo.py` (the choice, the marks screen in the walk).
+- **#1067** `tests/unit/test_recipe_plate_to_timelapse.py` (version 2: the shared steps, the two skips, the eye
+  question, its refusal, the scan's pairs, the `map-eye` check), `tests/test_recipe_timelapse_demo.py` (`demo-zeiss`
+  from Connect to two whole wells, a mark each and a drive to one; a STOP in the wells' scan; a scan from before
+  the step not taken; a dry run), `tests/test_cli_recipes.py` (`recipes check` on `demo-zeiss` and
+  `zeiss-observer7`), `tests/test_dev_recipe_times.py` (`map-eye`'s scan line), `tests/test_dev_ui_snap.py`
+  (`tool-marks` without a lock, `tool-mark-driven`).
 
 ## 6. Failure modes
 

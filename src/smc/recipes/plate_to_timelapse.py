@@ -24,6 +24,16 @@ why those two are not shared:
   plugin takes (channels, the stack, the time points, the interval, the tracker) is the stand's
   ``[suggest.timelapse]``.
 
+**Version 2** (timelapse §4.3, #1067) is thirteen steps and runs on a stand whose autofocus does
+not hold focus (Definite Focus 2 focuses one shot at a time, and a stand may have none): the two
+shared steps that lock the autofocus, ``focus-map`` and ``map``, are skipped there (``SKIP_LOCK``),
+and two of the recipe's own take their place. At ``focus-eye`` the operator focuses by eye in the
+first well, with no lock; at ``map-eye`` the wells are scanned at the map objective with the
+autofocus off, at that focus (D37). The recipe calls no autofocus of its own at the Zeiss, not one
+shot (D37). Where the autofocus holds focus, ``focus-eye`` and ``map-eye`` are the ones skipped
+(``SKIP_EYE``) and the steps, turns and asks are version 1's, in the same order; the capability
+chooses the path, ``Autofocus.can_engage()`` and never a vendor (D38).
+
 A dry run ends after the map: it takes no frame, so no mosaic and no mark exist to follow (D14).
 Pure: nothing here runs, moves or reads a file. The plugin's names are strings, never an import
 (a recipe imports no backend of ``smc.hardware`` and no plugin).
@@ -32,12 +42,13 @@ Pure: nothing here runs, moves or reads a file. The plugin's names are strings, 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Final
 
 from pydantic import ValidationError
 
 from smc.plugins.slots import CameraCalibration, TimelapseResult
-from smc.recipes.needs import AUTOFOCUS_HOLDS, HOLDER_CENTRE, MAP_OBJECTIVE
+from smc.recipes.needs import HOLDER_CENTRE, MAP_OBJECTIVE
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_PLATE,
@@ -49,16 +60,22 @@ from smc.recipes.shape import (
     MARKS_ASK,
     AskTemplate,
     Connect,
+    GoTo,
     Recipe,
     RecipeFacts,
     Run,
     Step,
+    Turn,
     parts_ask,
 )
 from smc.run import RunDocument, StageStatus
 
 __all__ = [
+    "ASK_FOCUS_EYE",
     "ASK_MARKS",
+    "EYE_STEPS",
+    "FOCUS_NOT_AT_THE_MAP",
+    "MAP_EYE_AGAIN",
     "NOT_AT_THE_MAP",
     "NO_MAP_OBJECTIVE",
     "NO_MARK",
@@ -66,6 +83,8 @@ __all__ = [
     "ROOT_COMPANION",
     "SHARED_STEPS",
     "SKIP_CALIBRATION",
+    "SKIP_EYE",
+    "SKIP_LOCK",
     "timelapse_companion",
     "timelapse_notes",
 ]
@@ -100,12 +119,42 @@ SKIP_CALIBRATION: Final = (
     "the run document already holds the camera calibration of {map}"
 )
 
+#: Why ``focus-map`` and ``map`` end ``done`` with nothing run at a stand whose autofocus does not
+#: hold focus (D38, #1067): their ``Engage`` would be refused, and the wells are scanned at the
+#: operator's focus instead (``focus-eye``, ``map-eye``). ASCII (FM-20).
+SKIP_LOCK: Final = "this stand's autofocus does not hold focus: the wells are scanned at the operator's focus"
+#: Why ``focus-eye`` and ``map-eye`` end ``done`` with nothing run at a stand whose autofocus
+#: holds focus (D38): the operator locks it at ``focus-map`` and ``map`` scans under that lock.
+SKIP_EYE: Final = (
+    "this stand's autofocus holds focus: the wells are mapped under its lock"
+)
+#: The question of ``focus-eye`` (D39): the focus by eye at the map objective, in the first well
+#: clicked, and no lock. The tool draws its focus screen with the hint and without *Lock the
+#: autofocus* for the key ``focus-eye`` (``shows_the_lock`` is true for ``focus-map`` and the
+#: planes' questions only). ``{well}`` is the first well, ``{map}`` the map objective.
+ASK_FOCUS_EYE: Final = AskTemplate(
+    "Focus on the cells in {well} at {map}",
+    ("find the cells with Live and the Z buttons",),
+    "smc scans the wells at this focus.",
+)
+#: Why *go on* at ``focus-eye`` is refused (D39), read at the click (FM-169): a focus made at
+#: another objective, or with no stand to read, is not the focus the wells are scanned at.
+#: ``{why}`` is ``the stand is not connected`` or ``the turret reads {now}, not {map}``.
+FOCUS_NOT_AT_THE_MAP: Final = "{why}: focus on the cells in {well} at {map}, then go on"
+#: Why ``map-eye`` is not closed (D40): the next click, *Try again* on the tool, scans the wells
+#: again (the scan is ``rerun_unless_closed``). ``{map}`` is the map objective.
+MAP_EYE_AGAIN: Final = (
+    "the wells were not scanned at {map}: press Try again to scan them again"
+)
+
 #: The file a time-lapse's folder holds beside each position's: every position's images with
 #: paths relative to the folder, for Bio-Formats (``smc.plugins.timelapse.companion``'s
 #: ``COMPANION_NAME``, which a test pins to this).
 ROOT_COMPANION: Final = "ome-tiff.companion.ome"
 
-#: The keys of ``PLATE_TO_NIS``'s steps this recipe takes as its own, in order (D29).
+#: The keys of ``PLATE_TO_NIS``'s steps this recipe takes as its own (D29): ``focus-map`` and
+#: ``map`` with their skip for a stand whose autofocus does not hold focus (D38), the five others
+#: as the very objects.
 SHARED_STEPS: Final = (
     "map-objective",
     "focus-map",
@@ -115,6 +164,9 @@ SHARED_STEPS: Final = (
     "register",
     "map",
 )
+#: The two steps of version 2 that take the place of ``focus-map`` and ``map`` where the autofocus
+#: does not hold focus (D38), in the order the recipe runs them.
+EYE_STEPS: Final = ("focus-eye", "map-eye")
 
 
 def _map(facts: RecipeFacts) -> str:
@@ -243,6 +295,96 @@ def _shared(key: str) -> Step:
     )
 
 
+def _shared_run(key: str, plugin: str) -> Run:
+    """The ``Run`` of ``plugin`` in ``PLATE_TO_NIS``'s step ``key``, the very object (D38).
+
+    ``map-eye`` plans its fields with the map's own ``scan-plan``, so that the fields are the same
+    on both paths and no second copy of the map's pairs can drift from the first. Found by the
+    plugin's name, as the step is found by its key; the import fails when it is gone.
+    """
+    for action in _shared(key).actions:
+        if isinstance(action, Run) and action.plugin == plugin:
+            return action
+    raise ValueError(
+        f"plate-to-nis has no {plugin!r} run in its step {key!r}: check the steps "
+        "plate-to-timelapse shares"
+    )
+
+
+def _one_shot(facts: RecipeFacts) -> str | None:
+    """``focus-map`` and ``map``'s skip: the stand is open and its autofocus does not hold focus (D38).
+
+    The capability, ``Autofocus.can_engage()``, never a vendor: a stand with no autofocus reads
+    ``False`` and takes the eye's path too. A stand that is not connected skips neither path: the
+    press opens the stand before any step (m5 §35 D5), and unknown is not lacking.
+    """
+    if facts.connected and not facts.autofocus_can_engage:
+        return SKIP_LOCK
+    return None
+
+
+def _holds(facts: RecipeFacts) -> str | None:
+    """``focus-eye`` and ``map-eye``'s skip: the stand is open and its autofocus holds focus (D38)."""
+    if facts.connected and facts.autofocus_can_engage:
+        return SKIP_EYE
+    return None
+
+
+def _well(facts: RecipeFacts) -> str:
+    return facts.wells[0] if facts.wells else "the first well clicked"
+
+
+def _focus_not_at_the_map(facts: RecipeFacts) -> str | None:
+    """Why *go on* at ``focus-eye`` is refused, read at the click (D39, FM-169); ``None``: the answer is taken.
+
+    The wells are scanned at the Z the operator focused at, with nothing moving it between (D37),
+    so a focus made while the turret reads another objective, or on no stand, is not the focus of
+    the map objective. A dry run focuses nothing and refuses nothing.
+    """
+    if facts.dry_run:
+        return None
+    if not facts.connected:
+        why = "the stand is not connected"
+    elif facts.map_objective is not None and facts.objective != facts.map_objective:
+        why = f"the turret reads {facts.objective or 'no objective'}, not {_map(facts)}"
+    else:
+        return None
+    return FOCUS_NOT_AT_THE_MAP.format(why=why, well=_well(facts), map=_map(facts))
+
+
+def _eye_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
+    """The wells' scan at the operator's focus: the autofocus off, in a real run and a dry run alike (D40).
+
+    On a stand whose autofocus holds one shot at a time the scan uses none in either mode
+    (measured), and a scan with ``autofocus=off`` reads Z at every field without moving it. The
+    wells and the objective are ``scan-plan``'s, which ``map-eye`` runs before it.
+    """
+    return ("autofocus=off",)
+
+
+def _scanned_at_the_map(facts: RecipeFacts) -> str | None:
+    """``map-eye``'s check: the document's last ``scan`` is usable and, in a real run, was taken at the map objective (D40).
+
+    The scan this step makes is ``rerun_unless_closed``: a ``scan`` from before the step, taken at
+    another objective, is not the wells' map, and the next click scans again rather than mark on
+    it (FM-166, FM-236). A dry run writes no frame, so it asks only that the scan is usable (D14).
+    The record is read as data (FM-125): a result that names no objective is not at the map's.
+    """
+    unusable = facts.unusable("scan")
+    if unusable is not None:
+        return unusable
+    if facts.dry_run:
+        return None
+    result = _result_of(facts.document, "scan")
+    if (
+        result is not None
+        and facts.map_objective is not None
+        and result.get("objective") == facts.map_objective
+    ):
+        return None
+    return MAP_EYE_AGAIN.format(map=_map(facts))
+
+
 def timelapse_companion(document: RunDocument) -> str | None:
     """The root companion's path, run-relative and POSIX, when the ``timelapse`` record ended ``done``; else ``None`` (D33).
 
@@ -286,9 +428,17 @@ def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
     return (f"The time-lapse is in {found.folder}", *found.assumed)
 
 
+#: ``PLATE_TO_NIS``'s ``focus-map`` and ``map`` with the skip of a stand whose autofocus does not
+#: hold focus (D38, D29 amended): ``dataclasses.replace`` keeps ``actions`` and ``closed`` by
+#: reference, so a later change of either in ``PLATE_TO_NIS`` still reaches this recipe, and the
+#: pin of ``PLATE_TO_NIS.version`` still guards it. The five other shared steps are the objects
+#: themselves.
+_FOCUS_MAP: Final = replace(_shared("focus-map"), skip_when=_one_shot)
+_MAP: Final = replace(_shared("map"), skip_when=_one_shot)
+
 PLATE_TO_TIMELAPSE = Recipe(
     name="plate-to-timelapse",
-    version=1,
+    version=2,
     title="From the plate to a tracked time-lapse",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -298,7 +448,46 @@ PLATE_TO_TIMELAPSE = Recipe(
             (parts_ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=map_turns(f))),),
             _plate_on_closed,
         ),
-        *(_shared(key) for key in SHARED_STEPS),
+        _shared("map-objective"),
+        _FOCUS_MAP,
+        # D39: where the autofocus does not hold focus, the operator's focus by eye in the first
+        # well, with no lock; the answer is the check, as ``focus-map``'s. Skipped where it holds.
+        Step(
+            "focus-eye",
+            lambda f: f"The focus at {_map(f)}",
+            (
+                GoTo(),
+                parts_ask(
+                    "focus-eye",
+                    lambda f: ASK_FOCUS_EYE.format(well=_well(f), map=_map(f)),
+                    refuse_when=_focus_not_at_the_map,
+                ),
+            ),
+            lambda f: None,
+            skip_when=_holds,
+        ),
+        _shared("calibrate-map"),
+        _shared("register-objective"),
+        _shared("calibrate-register"),
+        _shared("register"),
+        # D40: the wells at the operator's focus, the autofocus off. The turn back to the map
+        # objective first (in place it turns nothing), so that a restart after anything left
+        # another objective in place scans at the map's; the map's own ``scan-plan``, so that the
+        # fields are the same on both paths. No ``GoTo`` and no ``Engage``: nothing moves Z
+        # between the focus and the scan (D37), and the scan visits the wells itself. Before
+        # ``map`` so that a dry run ends after ``map`` on both paths (a skipped step ends done).
+        Step(
+            "map-eye",
+            lambda f: f"The wells at {_map(f)}",
+            (
+                Turn("map"),
+                _shared_run("map", "scan-plan"),
+                Run("scan", _eye_scan_pairs, rerun_unless_closed=True, mosaic=True),
+            ),
+            _scanned_at_the_map,
+            skip_when=_holds,
+        ),
+        _MAP,
         # D27: the operator's tool draws its marks screen for this question, and its button
         # waits for a first mark; the step's check is the same fact read on the server.
         Step(
@@ -328,7 +517,8 @@ PLATE_TO_TIMELAPSE = Recipe(
     ),
     # A dry-run scan writes no frame, so no mosaic exists to mark (D14).
     dry_run_ends_after="map",
-    # m5 §35 D2: it shares `focus-map` and `map`, whose Engage a one-shot autofocus refuses,
-    # and `register`'s holder; it never turns to the scan objective, so needs no scan objective.
-    needs=(MAP_OBJECTIVE, HOLDER_CENTRE, AUTOFOCUS_HOLDS),
+    # m5 §35 D2, amended by timelapse §4.3 D41: `register`'s holder; it never turns to the scan
+    # objective, so needs no scan objective, and where the autofocus does not hold focus the
+    # eye's path runs, so needs no autofocus that holds.
+    needs=(MAP_OBJECTIVE, HOLDER_CENTRE),
 )

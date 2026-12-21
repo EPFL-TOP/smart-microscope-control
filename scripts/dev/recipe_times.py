@@ -219,6 +219,22 @@ def _minutes_of(
     return min(starts), max(ends)
 
 
+def _skipped_whole(timeline: RecipeTimeline, step: str) -> bool:
+    """Whether the step's last end is its skip: ``ended done`` with ``not needed: <why>`` (``Step.skip_when``).
+
+    A skipped step is stamped started and ended at one instant and ran nothing, so the scan on
+    record is another step's (``plate-to-timelapse`` skips ``map-eye`` where the autofocus holds
+    focus, and ``map`` where it does not): its span would only make the line say that the scan
+    ended outside the step's minutes, on every ordinary run.
+    """
+    ends = [e for e in _own_events(timeline, step) if e.kind == "ended"]
+    return (
+        bool(ends)
+        and ends[-1].how == "done"
+        and ends[-1].text.startswith("not needed:")
+    )
+
+
 def _scan_line(
     record: StageRecord | None, span: tuple[datetime, datetime] | None
 ) -> tuple[str | None, str | None]:
@@ -248,13 +264,19 @@ def scan_lines(
     """The sentence of each scan step of the timeline, by step key; what could not be read is said on stderr.
 
     ``map`` is the page's kept copy of the 10x scan, ``scan`` the document's own record: the
-    40x scan replaced the 10x's there (m5 §25 D1).
+    40x scan replaced the 10x's there (m5 §25 D1). ``map-eye`` is the wells' scan of
+    ``plate-to-timelapse`` at a stand whose autofocus does not hold focus (timelapse §4.3 D40):
+    it keeps no focus map, so its scan is the document's own record too (D43).
     """
-    sources: dict[str, Path | None] = {"map": focus_map_file(run_doc), "scan": None}
+    sources: dict[str, Path | None] = {
+        "map": focus_map_file(run_doc),
+        "map-eye": None,
+        "scan": None,
+    }
     said: dict[str, str] = {}
     for step, kept in sources.items():
         span = _minutes_of(timeline, step)
-        if span is None:
+        if span is None or _skipped_whole(timeline, step):
             continue
         source = doc
         if kept is not None:
