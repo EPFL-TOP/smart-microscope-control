@@ -1,0 +1,103 @@
+"""The tool's keys: a browser listener that sends the keys of a list to the server (m5 §36.2 D9).
+
+One ``KeyListener`` per view (FM-151), placed in its layout. Its ESM adds a ``keydown``
+listener on ``document`` and removes it when the component is removed, so a closed tab's
+keys never reach a dead view. A key is sent only when it is in ``keys``, no ``Ctrl``,
+``Alt`` or ``Meta`` is held, and the focus is not in a field that takes text: Bokeh's
+widgets live in shadow roots, so the element is ``composedPath()[0]``, not
+``event.target`` (measured in Chromium, m5 §36.1). Letters are sent in lower case, so
+``Shift`` + ``z`` is ``z``. Only the arrows and ``PageUp``/``PageDown`` have their default
+action prevented: the page would scroll under the editor.
+
+The message is data from the browser and is validated before any callback sees it
+(FM-125): a malformed one, or a key not in the list, is dropped.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+import param
+from panel.custom import JSComponent
+
+__all__ = ["KeyListener", "KeyPress"]
+
+log = logging.getLogger(__name__)
+
+#: The keys whose default action the browser would take under the editor (a scroll).
+_PREVENTED = ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown")
+
+_ESM = """
+const PREVENTED = new Set(__PREVENTED__);
+const TYPED = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+export function render({ model, el }) {
+  el.style.display = "none";
+  function onKey(event) {
+    if (event.ctrlKey || event.altKey || event.metaKey) {
+      return;
+    }
+    const origin = event.composedPath()[0];
+    if (origin && (TYPED.has(origin.tagName) || origin.isContentEditable)) {
+      return;
+    }
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (!model.keys.includes(key)) {
+      return;
+    }
+    if (PREVENTED.has(key)) {
+      event.preventDefault();
+    }
+    model.send_msg({ key: key, shift: event.shiftKey });
+  }
+  document.addEventListener("keydown", onKey);
+  model.on("remove", () => document.removeEventListener("keydown", onKey));
+}
+""".replace("__PREVENTED__", json.dumps(list(_PREVENTED)))
+
+
+@dataclass(frozen=True, slots=True)
+class KeyPress:
+    """One key the browser sent: its name (letters in lower case) and whether ``Shift`` was held."""
+
+    key: str
+    shift: bool
+
+
+class KeyListener(JSComponent):  # type: ignore[misc]
+    """A hidden component that sends the keys of ``keys`` pressed on the page (m5 §36.2 D9)."""
+
+    keys = param.List(default=[], item_type=str, doc="The keys it sends.")
+
+    _esm: ClassVar[str] = _ESM
+
+    def __init__(self, **params: Any) -> None:
+        super().__init__(**params)
+        self._callbacks: list[Callable[[KeyPress], None]] = []
+
+    def on_key(self, callback: Callable[[KeyPress], None]) -> None:
+        """Call ``callback`` with each key of the list the browser sends."""
+        self._callbacks.append(callback)
+
+    def _handle_msg(self, msg: Any) -> None:
+        """A message from the browser: ``{"key": str, "shift": bool}``, a key of the list; anything else dropped (FM-125)."""
+        press = _press(msg, self.keys)
+        if press is None:
+            return
+        for callback in tuple(self._callbacks):
+            callback(press)
+
+
+def _press(msg: object, keys: list[str]) -> KeyPress | None:
+    """``msg`` as a ``KeyPress`` when it is one of ``keys``, else ``None``."""
+    if not isinstance(msg, Mapping):
+        return None
+    key = msg.get("key")
+    shift = msg.get("shift")
+    if not isinstance(key, str) or not isinstance(shift, bool) or key not in keys:
+        return None
+    return KeyPress(key=key, shift=shift)
