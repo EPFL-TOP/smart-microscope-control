@@ -348,25 +348,27 @@ SETTLED_WITHIN_UM = 0.5
 ROUGH_PLANE_DIFFERENCE_UM = (5.0, 15.0)
 
 
-def _lock_by_hand(page: PlatePage) -> int:
-    """The operator's lock at the 10x's focus, as the drive bar's *Autofocus on* makes it (m5 §28.8 D12); how many presses it took.
+def _lock_by_hand(page: PlatePage, *, rough: bool = False) -> None:
+    """The operator's lock at the 10x's focus, as the drive bar's *Autofocus on* makes it (m5 §28.8 D12).
 
-    The Ti2-E's first lock after a connection does not come (#1045 F19, m1 §8 D9): the page
-    says the autofocus did not lock and that it is off, and the operator presses the button
-    once more, which is what this does where the page says so. On ``demo-sample`` the one press
-    locks and the count is 1; a second press that does not lock is the test's failure here,
-    never a third press.
+    On ``demo-sample`` the one press locks, and a press that did not lock is the test's failure
+    here: no second press hides a layer that stopped locking at the first. The Ti2-E's first lock
+    after a connection does not come (#1045 F19, m1 §8 D9), so on the rough stand (``rough``) the
+    first press must say the autofocus did not lock and that it is off, and the operator presses
+    the button once more, which must lock; never a third press. In a dry run nothing is locked
+    (the press only says what it would do), so the page is not asked to read locked there.
     """
     page.autofocus(True)
     assert page.join(WAIT_S), "the engage did not end"
-    presses = 1
-    if LOCK_DID_NOT_COME in (page.status().outcome or ""):
+    refused = LOCK_DID_NOT_COME in (page.status().outcome or "")
+    if rough:
+        assert refused, ("the rough stand's first lock came", page.status())
         page.autofocus(True)
         assert page.join(WAIT_S), "the second engage did not end"
-        presses = 2
-        assert LOCK_DID_NOT_COME not in (page.status().outcome or ""), page.status()
-    assert page.status().autofocus_locked is True, page.status()
-    return presses
+        refused = LOCK_DID_NOT_COME in (page.status().outcome or "")
+    assert not refused, page.status()
+    if not page.status().dry_run:
+        assert page.status().autofocus_locked is True, page.status()
 
 
 def _to_b3s_plane(
@@ -452,7 +454,7 @@ def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
     page.choose_plate(walk.plate)
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {asks['focus-map']}"
-    _lock_by_hand(page)
+    _lock_by_hand(page, rough=walk.rough)
     _to_b3s_plane(page, asks, rough=walk.rough)
     outcome = _click(page)
     assert outcome == f"Run the recipe: {asks['focus-scan']}", outcome
@@ -979,13 +981,13 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     assert page.focus_map_path.is_file()
 
 
-def _to_the_lock_at_the_ten(page: PlatePage) -> None:
+def _to_the_lock_at_the_ten(page: PlatePage, *, rough: bool = False) -> None:
     """The first two clicks, then the operator's lock at the 10x: the next click registers and maps."""
     assert _click(page) == f"Run the recipe: {ASKS['plate-on']}"
     page.choose_plate("96-well")
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {ASKS['focus-map']}"
-    _lock_by_hand(page)
+    _lock_by_hand(page, rough=rough)
 
 
 #: The stands the two walks that stop and rescan the map run on: the kind one and the rough one
@@ -1015,7 +1017,7 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
 
     monkeypatch.setattr(session_module, "write_atomically", refused)
     page = make_page(profile=walk.profile)
-    _to_the_lock_at_the_ten(page)
+    _to_the_lock_at_the_ten(page, rough=walk.rough)
     _to_b3s_plane(page, rough=walk.rough)
 
     outcome = _click(page)
@@ -1105,7 +1107,7 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
 
     monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
     page = make_page(profile=walk.profile)
-    _to_the_lock_at_the_ten(page)
+    _to_the_lock_at_the_ten(page, rough=walk.rough)
     _to_b3s_plane(page, rough=walk.rough)
     pressed["page"] = page
 
@@ -1242,7 +1244,7 @@ def test_the_walk_that_does_not_focus_the_40x_stops_at_calibrate_scan_and_goes_o
     # answer after the focus goes on.
     asks = walk.asks
     page = make_page(profile=walk.profile)
-    _to_the_lock_at_the_ten(page)
+    _to_the_lock_at_the_ten(page, rough=True)
     _to_b3s_plane(page, asks, rough=True)
     assert _click(page) == f"Run the recipe: {asks['focus-scan']}"
     # Left where the 10x's lock left it, about 10 µm under the plane: blurred at the 40x.
