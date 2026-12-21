@@ -55,7 +55,9 @@ at the map objective, taken as an autofocus offset and confirmed by the operator
 well; the scan's `well_offsets` engages each well at it), [`density`](density.md) (the cells of each
 well and class, divided by the area that was imaged), [`route`](route.md) (the
 fields that hold the most cells of the wanted classes, then the shortest route
-through them), [`report`](report.md) (one static HTML file: the plate's density
+through them), [`fields-edit`](fields-edit.md) (the route's fields with the edits made by
+hand in the tool's editor at the 40x applied: the list `nis-export` writes; it moves
+nothing), [`report`](report.md) (one static HTML file: the plate's density
 per class, the cells and fields of each well, and the route),
 [`nis-export`](nis-export.md) (the route as an XY position list that NIS-Elements
 6.20 loads; it moves nothing) and [`timing`](timing.md) (what a stage move, an autofocus lock, a channel switch and a
