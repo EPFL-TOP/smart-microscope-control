@@ -443,6 +443,11 @@ CURRENT_CARD_NAME = "smc-current"
 #: forty-eight cards do not push the page down (D53).
 CARD_WIDTH_PX = THUMB_PX + 30
 SHEET_MAX_HEIGHT_PX = 300
+#: How much shorter the picture's box is on the marks screen, so that the line over the sheet
+#: and the first row of cards (a thumbnail, a box and a button, 210 px) start inside the window
+#: at 1280 x 800 instead of under it (``ImageView.make_room_for_sheet``, D53, measured by
+#: ``/ui-check``'s ``tool-marks``, #1068).
+SHEET_ROOM_PX = 260
 
 #: The choice screen (m5 §34, #947). The left column is ``CHOICE_LEFT_PX`` wide, a column of its
 #: own shown in place of the screens' (§34.2 D9): the right half takes the rest of the window.
@@ -1323,6 +1328,7 @@ class ToolView:
             fit_window_below_px=FRAME_BELOW_PX,
             range_padding=0.0,
             room_below_px=SHIFT_ROOM_BELOW_PX,
+            sheet_room_px=SHEET_ROOM_PX,
         )
         self.image_view.clear(NO_FRAME_YET)
         # The strip is under the enlarged image, so the enlarged bar has a STOP of its own
@@ -3755,6 +3761,7 @@ class ToolView:
         self.maps.visible = halves
         self.marks_screen.visible = screen == "marks"
         self.sheet_box.visible = screen == "marks"
+        self.image_view.make_room_for_sheet(screen == "marks")
         _say(
             self.focus_line,
             FOCUS_HINT
@@ -4368,9 +4375,9 @@ class ToolView:
         tick = pn.widgets.Checkbox(
             label=CARD_TICK.format(name=mark.name), value=mark.ticked, width=THUMB_PX
         )
-        go = pn.widgets.Button(
-            label=CARD_GO.format(name=mark.name), width=THUMB_PX, color="light"
-        )
+        # The same grey as Previous and Next: a "light" button is white on the card's white and
+        # reads as a bare text (measured by /ui-check's `tool-marks`, #1068).
+        go = pn.widgets.Button(label=CARD_GO.format(name=mark.name), width=THUMB_PX)
         name = mark.name
         tick.param.watch(
             self._guarded(lambda event: self._on_card_tick(name, bool(event.new))),

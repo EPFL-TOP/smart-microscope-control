@@ -5521,7 +5521,7 @@ def test_marks_are_placed_while_live_goes_and_a_press_ends_live_then_goes_on(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Live is how the operator looks for the embryos (D27): it does not hold the marks back,
-    # and *Marked: go on* ends it and goes on at the first tick that finds nothing going.
+    # and *Chosen: go on* ends it and goes on at the first tick that finds nothing going.
     view, plan = _marks_view(page, monkeypatch)
     page.live(True)
     view.tick()
@@ -5620,6 +5620,32 @@ def test_the_sheet_has_a_card_per_mark_in_the_plates_order_with_its_ticks(
     assert view.mark_at_line.object == ""
     # The proposals' circles: cyan when ticked, amber when not.
     assert _circles(view) == {"B2_1": MARK_SPOT_COLOUR, "B2_2": MARK_UNTICKED_COLOUR}
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_screen_makes_the_picture_shorter_so_that_the_sheet_starts_in_the_window(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Measured by /ui-check at 1280 x 800 (#1068): the mosaic filled the window and the sheet
+    # started under it, so a newcomer saw no card and no line of ticks.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+
+    view.tick()
+
+    assert view.sheet_box.visible
+    assert "smc-image-sheet" in list(view.image_view.panel().css_classes)
+
+
+def test_a_screen_that_is_not_the_marks_screen_keeps_the_picture_as_high_as_the_page_says(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    view.tick()
+
+    assert not view.sheet_box.visible
+    assert "smc-image-sheet" not in list(view.image_view.panel().css_classes)
 
 
 @pytest.mark.usefixtures("a_marks_question")
