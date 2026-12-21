@@ -14,6 +14,7 @@ import statistics
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -43,12 +44,22 @@ from smc.plugins.slots import (
     load_cells,
 )
 from smc.run import RunDocument, StageStatus
-from smc.ui.field_editor import END_LIVE_FIRST, LIVE_FRAME_CLICK, click_delta
+from smc.ui.field_editor import (
+    END_LIVE_FIRST,
+    LIVE_ENDED_TITLE,
+    LIVE_FRAME_CLICK,
+    LIVE_TITLE,
+    STATE_MOVED,
+    click_delta,
+)
 from smc.ui.tool_page import ToolView
 
 pytestmark = pytest.mark.demo
 
 __all__ = ["_a_sample_the_survey_reads", "make_view"]
+
+#: The frame's title of a field moved by a click (``STATE_MOVED``'s words before its numbers).
+TOOL_MOVED = ": " + STATE_MOVED.partition("{")[0]
 
 
 def _editor(make_view: Callable[[Path], ToolView], tmp_path: Path) -> ToolView:
@@ -116,6 +127,9 @@ def test_the_fields_walked_edited_and_saved_at_the_40x(
     )
     assert view._edit_frame is not None
     assert view._edit_frame.number == first.frame_number
+    # The choice picture's legend and zoom hint are not the 40x frame's (/ui-check's `tool-edit`).
+    assert not str(view.legend_line.object)
+    assert not str(view.zoom_hint.object)
 
     # N and P walk the list's order.
     names = [p.name for p in proposal.positions]
@@ -132,7 +146,13 @@ def test_the_fields_walked_edited_and_saved_at_the_40x(
     scale = frame.pixel_size_um or 1.0
     col, row = (width - 1) / 2.0 + 60.0, (height - 1) / 2.0
     view._on_image_tap((col + 0.5) * scale, (row + 0.5) * scale)
-    _settle(view)
+    # The frame tick (every 100 ms) draws the moved field's frame before the 1 s tick reads the
+    # list the move changed, as in a browser: the tick then draws its title and layers again
+    # (found by /ui-check's `tool-edit-moved`, which waited 30 s on `as proposed`).
+    assert view.page.join(WAIT_S), "the field's activity did not end"
+    view.frame_tick()
+    view.tick()
+    assert TOOL_MOVED in view.image_view.figure.title.text
     dx, dy = click_delta(
         col,
         row,
@@ -175,8 +195,26 @@ def test_the_fields_walked_edited_and_saved_at_the_40x(
     )
 
 
+def _live_frame_after(view: ToolView, number: int) -> int:
+    """Wait for a Live frame newer than ``number``; return its number."""
+    deadline = time.monotonic() + WAIT_S
+    latest = view.page.frame()
+    while time.monotonic() < deadline and (latest is None or latest.number <= number):
+        time.sleep(0.05)
+        latest = view.page.frame()
+    assert latest is not None
+    assert latest.number > number, "Live took no frame"
+    return latest.number
+
+
+def _title(view: ToolView) -> str:
+    return str(view.image_view.figure.title.text)
+
+
 def test_live_in_the_editor_draws_the_newest_frame_and_t_takes_the_fields_again(
-    make_view: Callable[[Path], ToolView], tmp_path: Path
+    make_view: Callable[[Path], ToolView],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The focus line offers L to focus with the stand's knob under Live: a pane held on the
     # visit's frame would show a stale picture that nothing names (#1135's review).
@@ -186,33 +224,40 @@ def test_live_in_the_editor_draws_the_newest_frame_and_t_takes_the_fields_again(
     visit = view.page.field_visit()
     assert visit is not None
     assert visit.frame_number is not None
+    assert visit.name is not None
     times = list(view._edit_times)
+    titles: list[str] = []
+    made = view._field_title
+
+    def counted(*args: Any) -> str:
+        titles.append("made")
+        return made(*args)
+
+    monkeypatch.setattr(view, "_field_title", counted)
 
     view.keys._handle_msg({"key": "l", "shift": False})
     try:
         assert view.page.is_live
-        deadline = time.monotonic() + WAIT_S
-        latest = view.page.frame()
-        while time.monotonic() < deadline and (
-            latest is None or latest.number <= visit.frame_number
-        ):
-            time.sleep(0.05)
-            latest = view.page.frame()
-        assert latest is not None
-        assert latest.number > visit.frame_number, "Live took no frame"
+        first = _live_frame_after(view, visit.frame_number)
         view.frame_tick()
-
         drawn = view._edit_frame
         assert drawn is not None
-        assert drawn.number == latest.number
-        assert "Live" in view.image_view.figure.title.text
-        assert view.image_view.figure.title.text.startswith(visit.name or "")
+        # Live's thread may have taken one more frame between the two reads.
+        assert drawn.number >= first
+        assert _title(view).startswith(visit.name)
+        assert LIVE_TITLE.format(title="") in _title(view)
         # The field's layers are drawn over Live's frames too, and no key-to-image time is
         # counted for a frame no key asked for.
         assert view.image_view.overlay_names == {"Others", "Allowed"}, (
             "Live's frame lost the field's layers"
         )
         assert view._edit_times == times
+        # A second Live frame of the same visit reads no document for its title (FM-145).
+        _live_frame_after(view, drawn.number)
+        view.frame_tick()
+        assert view._edit_frame is not None
+        assert view._edit_frame.number > drawn.number
+        assert titles == ["made"]
 
         # A click in Live's frame edits nothing: the editor says so in its words.
         view._on_image_tap(1.0, 1.0)
@@ -221,13 +266,17 @@ def test_live_in_the_editor_draws_the_newest_frame_and_t_takes_the_fields_again(
         view.keys._handle_msg({"key": "l", "shift": False})
     assert view.page.join(WAIT_S), "Live did not end"
     assert not view.page.is_live
+    # Live's last frame stays, and its title says that Live ended: L would start it again.
     view.frame_tick()
+    assert LIVE_ENDED_TITLE.format(title="") in _title(view)
+    assert LIVE_TITLE.format(title="") not in _title(view)
     view._on_image_tap(1.0, 1.0)
     assert view.message.object == LIVE_FRAME_CLICK
     edits, _ = view.page.field_edits()
     assert edits is None or not edits.done
 
-    # T takes the field's frame again, and that frame is the one drawn, without Live.
+    # T takes the field's frame again, and that frame is the one drawn, without Live; a click
+    # in it is the field's edit again.
     _key(view, "t")
     again = view.page.field_visit()
     assert again is not None
@@ -235,7 +284,32 @@ def test_live_in_the_editor_draws_the_newest_frame_and_t_takes_the_fields_again(
     assert again.frame_number > visit.frame_number
     assert view._edit_frame is not None
     assert view._edit_frame.number == again.frame_number
-    assert "Live" not in view.image_view.figure.title.text
+    assert "Live" not in _title(view)
+    frame = view._edit_frame
+    scale = frame.pixel_size_um or 1.0
+    height, width = frame.image.shape
+    view._on_image_tap((width / 2.0 + 20.0) * scale, (height / 2.0) * scale)
+    _settle(view)
+    assert view.message.object != LIVE_FRAME_CLICK
+    edits, _ = view.page.field_edits()
+    assert edits is not None
+    assert [e.kind for e in edits.done] == ["move"]
+
+    # Live under the next field names that field, with its own layers, not the first one's.
+    _key(view, "n")
+    second = view.page.field_visit()
+    assert second is not None
+    assert second.name not in (None, visit.name)
+    assert second.frame_number is not None
+    view.keys._handle_msg({"key": "l", "shift": False})
+    try:
+        _live_frame_after(view, second.frame_number)
+        view.frame_tick()
+        assert _title(view).startswith(f"{second.name},")
+        assert LIVE_TITLE.format(title="") in _title(view)
+    finally:
+        view.keys._handle_msg({"key": "l", "shift": False})
+    assert view.page.join(WAIT_S), "Live did not end"
 
 
 @pytest.mark.wallclock

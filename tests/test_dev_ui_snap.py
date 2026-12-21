@@ -6886,13 +6886,25 @@ class _EditorPage:
 
     Field ``k`` of ``n`` is shown; ``n`` and ``p`` change it, ``d`` deletes the field shown (the
     next one is shown, the list one shorter), ``a`` adds one after it, and a click moves it.
+    ``lag`` is how many rests a key's frame takes to reach the title (a browser's is never at
+    once), and ``extent`` the frame's ``(dw, dh, sent_width)`` as BokehJS reads them.
     """
 
-    def __init__(self, *, n: int = 14) -> None:
+    def __init__(
+        self,
+        *,
+        n: int = 14,
+        lag: int = 0,
+        extent: tuple[float, float, float] = (512.0, 512.0, 512.0),
+    ) -> None:
         self.k = 0
         self.n = n
+        self.lag = lag
+        self.extent = extent
         self.state = "as proposed"
         self.order: list[str] = []
+        self.rests = 0
+        self.due: tuple[int, Any] | None = None
         self.viewport_size = {"width": 1280, "height": 800}
         self.keyboard = SimpleNamespace(press=self._press)
         self.mouse = SimpleNamespace(
@@ -6908,6 +6920,12 @@ class _EditorPage:
 
     def _press(self, key: str) -> None:
         self.order.append(f"key:{key}")
+        if self.lag:
+            self.due = (self.rests + self.lag, lambda: self._apply(key))
+        else:
+            self._apply(key)
+
+    def _apply(self, key: str) -> None:
         self.state = "as proposed"
         if key == "n":
             self.k += 1
@@ -6943,15 +6961,19 @@ class _EditorPage:
         return found
 
     def evaluate(self, script: str, arg: list[Any]) -> Any:
-        if (
-            len(arg) == 3
-        ):  # ``_IMAGE_POINT_JS``: the figure's name and a point in its units
+        # ``_IMAGE_POINT_JS`` takes the figure's name and a point in its units.
+        if len(arg) == 3:
             self.order.append(f"point:{arg[1]:g},{arg[2]:g}")
             return [700.0, 400.0]
-        return {"title": self._title(), "dw": 512.0, "dh": 512.0, "sent_width": 512.0}
+        dw, dh, sent = self.extent
+        return {"title": self._title(), "dw": dw, "dh": dh, "sent_width": sent}
 
     def wait_for_timeout(self, milliseconds: float) -> None:
-        pass
+        self.rests += 1
+        if self.due is not None and self.rests >= self.due[0]:
+            apply = self.due[1]
+            self.due = None
+            apply()
 
     def set_viewport_size(self, size: dict[str, int]) -> None:
         self.order.append(f"viewport:{size['width']}x{size['height']}")
@@ -6981,15 +7003,83 @@ def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_w
     assert readings["field line"] == "B2_r000: field 1 of 14, B2"
 
 
+def test_the_edit_state_presses_the_fields_first_when_the_shift_view_is_up(
+    snap,
+) -> None:
+    # `tool-shift-620` leaves the second view up: the walk's button is the choice's, so the
+    # fields' view comes back first.
+    page = _EditorPage(n=4)
+    plain = page.locator
+
+    def locator(selector: str) -> MagicMock:
+        found = plain(selector)
+        group = MagicMock()
+        group.count.return_value = 1
+        group.first.is_visible.return_value = True
+        group.first.click.side_effect = lambda **kw: page.order.append(
+            f"click:{selector}"
+        )
+        found.get_by_role.return_value = group
+        return found
+
+    page.locator = locator  # type: ignore[method-assign]
+    snap._act_tool_edit(page, _fake_stand())
+    assert page.order[:2] == [
+        f"click:.{snap.TOOL_SHIFT_SWITCH_CLASS}",
+        f"click:{snap.TOOL_WALK}",
+    ]
+
+
+def test_a_key_is_timed_to_the_title_that_names_the_next_field_not_to_the_press(
+    snap,
+) -> None:
+    # A browser draws the frame some rests after the press: the wait is for the new title.
+    page = _EditorPage(n=4, lag=3)
+    page.k = 1
+    title, _took = snap._edit_press(page, "n")
+    assert title.startswith("B2_r001, field 2 of 4")
+    # A title that never changes is a failure said with the title, never a 0 s figure.
+    stuck = _EditorPage(n=4, lag=10**9)
+    stuck.k = 1
+    clock = iter(range(0, 10**6, 5))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(snap.time, "monotonic", lambda: float(next(clock)))
+        with pytest.raises(snap.ChainFailedError, match="field 1 of 4"):
+            snap._edit_press(stuck, "n")
+
+
+def test_the_edit_620_state_reads_the_editor_at_the_stands_height_and_puts_the_viewport_back_on_failure(
+    snap,
+) -> None:
+    page = _EditorPage(n=4)
+    page.k = 1
+    readings = dict(snap._act_tool_edit_620(page, _fake_stand()))
+    assert page.order == ["viewport:1280x620"]
+    assert readings["frame title"].startswith("B2_r000, field 1 of 4")
+    assert snap.TOOL_AFTER_ACTIONS["tool-edit-620"](page, _fake_stand()) == []
+    assert page.order[-1] == "viewport:1280x800"
+
+    failing = _EditorPage(n=4)
+
+    def boom(page: Any) -> list[tuple[str, str]]:
+        raise snap.ChainFailedError("the panes could not be read")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(snap, "_edit_readings", boom)
+        with pytest.raises(snap.ChainFailedError):
+            snap._act_tool_edit_620(failing, _fake_stand())
+    assert failing.order == ["viewport:1280x620", "viewport:1280x800"]
+
+
 def test_the_edit_moved_state_clicks_right_of_the_centre_deletes_adds_and_walks_back_to_the_first(
     snap,
 ) -> None:
-    page = _EditorPage(n=6)
+    # A frame 128 um wide and 96 um high, sent 512 px wide: a camera pixel is 0.25 um, so 60 px
+    # right of the centre is x = 64 + 15 and the centre's height is y = 48.
+    page = _EditorPage(n=6, extent=(128.0, 96.0, 512.0))
     page.k = 1
     readings = snap._act_tool_edit_moved(page, _fake_stand())
-    # The click is 60 camera pixels right of the frame's centre, in the figure's units (a frame
-    # sent whole, 512 px over 512 um here), at the centre's height.
-    assert page.order[:3] == ["key:n", "point:316,256", "tap:700,400"]
+    assert page.order[:3] == ["key:n", "point:79,48", "tap:700,400"]
     assert page.order[3:5] == ["key:d", "key:a"]
     # Back to field 1 by P, one press per field: the added one was field 3.
     assert page.order[5:] == ["key:p", "key:p"]

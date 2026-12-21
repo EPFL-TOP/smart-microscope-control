@@ -61,6 +61,7 @@ __all__ = [
     "FRAME_CHANGED",
     "LIGHT_LEFT",
     "LIGHT_LINE",
+    "LIVE_ENDED_TITLE",
     "LIVE_FRAME_CLICK",
     "LIVE_LABEL",
     "LIVE_TITLE",
@@ -206,6 +207,8 @@ STATE_NOT_A_FIELD: Final = "not a field"
 FOCUS_LINE: Final = "Not sharp? Turn the stand's focus knob, then T takes the frame again, or L for Live"
 #: The 40x frame's title while Live goes: the newest frame is drawn, not the visit's (D11).
 LIVE_TITLE: Final = "{title}; Live: L ends it, then T takes the field's frame"
+#: Live's last frame once Live has ended: still not the field's.
+LIVE_ENDED_TITLE: Final = "{title}; Live ended: T takes the field's frame"
 #: A click in a Live frame, once Live has ended: the edit is made on the visit's frame only.
 LIVE_FRAME_CLICK: Final = (
     "That frame is Live's: press T to take the field's frame, then click in it"

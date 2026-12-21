@@ -109,6 +109,7 @@ from smc.ui.field_editor import (
     FIELD_LINE,
     FIELD_TITLE,
     FOCUS_LINE,
+    LIVE_ENDED_TITLE,
     LIVE_FRAME_CLICK,
     LIVE_LABEL,
     LIVE_TITLE,
@@ -2655,6 +2656,9 @@ class ToolView:
         #: map's key and what it was drawn with (for its clicks), and *Choose again* armed.
         self._edit_frame: Frame | None = None
         self._edit_frame_is_live = False
+        self._edit_live_ended = False
+        #: The list's key (``_RouteRecord.key``) the frame shown was drawn with.
+        self._edit_drawn_key: tuple[Any, ...] | None = None
         #: Live's title and layers, kept for the visit and the list they were made for.
         self._edit_live_of: (
             tuple[FieldVisit, RouteResult | None, str, list[Overlay]] | None
@@ -2928,14 +2932,20 @@ class ToolView:
         While Live goes, the newest frame is drawn instead, with the visit's layers: the
         operator turns the stand's focus knob under it (D11), and on the rough stand the 40x
         is sharp only near the plane (#1070), so a pane held on the visit's frame would be a
-        stale picture that nothing names as such. Once Live has ended, its last frame stays
-        until T takes the field's frame again.
+        stale picture that nothing names as such. Once Live has ended, its last frame stays,
+        titled so (``LIVE_ENDED_TITLE``), until T takes the field's frame again.
         """
         visit = self.page.field_visit()
         frame = self.page.frame()
         if visit is None or frame is None:
             return
         if self._edit_frame is not None and self._edit_frame.number == frame.number:
+            if (
+                self._edit_frame_is_live
+                and not self._edit_live_ended
+                and not self.page.is_live
+            ):
+                self._draw_edit_frame(visit, frame, live=True, ended=True)
             return
         if self.page.is_live:
             self._draw_edit_frame(visit, frame, live=True)
@@ -2945,35 +2955,48 @@ class ToolView:
         self._draw_edit_frame(visit, frame)
 
     def _draw_edit_frame(
-        self, visit: FieldVisit, frame: Frame, *, live: bool = False
+        self,
+        visit: FieldVisit,
+        frame: Frame,
+        *,
+        live: bool = False,
+        ended: bool = False,
     ) -> None:
         """The 40x frame with *Others* and *Allowed*, titled with the field and its state (D10), and the time (D13).
 
-        A Live frame (``live``) is drawn with the same layers, its title says Live, and it
-        adds no key-to-image time: no key asked for it. Live keeps its stride unless the view
-        is enlarged, as on the focus screen (D15), and the layers the operator hid stay hidden.
-        Its title and layers are made once per visit and list, not at each frame: the title
-        reads the document (``_proposal_positions``), which the frame tick must not do ten
-        times a second (FM-145).
+        The title and the layers are the list's as the last refresh read it, which the frame
+        tick can run before: ``_draw_editor`` draws the frame again when the list changed since
+        (``_edit_drawn_key``), so that a field just moved does not stay *as proposed*.
+
+        A Live frame (``live``) is drawn with the same layers, its title says Live (``ended``:
+        that Live has ended), and it adds no key-to-image time: no key asked for it. Live keeps
+        its stride unless the view is enlarged, as on the focus screen (D15). Its title and
+        layers are made once per visit and list, not at each frame: the title reads the
+        document (``_proposal_positions``), which the frame tick must not do ten times a second
+        (FM-145).
         """
         self._edit_frame = frame
         self._edit_frame_is_live = live
         route = self._edit_route()
+        good = self._route_good
+        self._edit_drawn_key = None if good is None else good.key
         if live:
+            self._edit_live_ended = ended
             kept = self._edit_live_of
             if kept is None or kept[0] is not visit or kept[1] is not route:
                 kept = (
                     visit,
                     route,
-                    LIVE_TITLE.format(title=self._field_title(route, visit)),
+                    self._field_title(route, visit),
                     self._edit_layers(route, visit, frame),
                 )
                 self._edit_live_of = kept
+            words = LIVE_ENDED_TITLE if ended else LIVE_TITLE
             self.image_view.show(
                 frame.image,
                 bit_depth=frame.bit_depth,
                 pixel_size_um=frame.pixel_size_um,
-                title=kept[2],
+                title=words.format(title=kept[2]),
                 max_side_px=STILL_MAX_SIDE_PX
                 if self.image_view.enlarge_toggle.value
                 else LIVE_MAX_SIDE_PX,
@@ -3081,9 +3104,7 @@ class ToolView:
         problems = field_problems(
             route,
             {w: g for w, g in scan.geometry.items()},
-            # Both bounds as ``fields-edit`` reads them (``proposal_bounds``), so that the line
-            # and the plugin's verdict at Save cannot disagree on a record with no band.
-            band_um=self._edit_bounds[0],
+            band_um=good.band_um if good is not None else 0.0,
             exclude_centre_um=self._edit_bounds[1],
         )
         _say(self.edit_problems_line, problems_line(problems))
@@ -3110,6 +3131,18 @@ class ToolView:
             )
         if not self._edit_times:
             _say(self.time_line, TIME_TARGET)
+        # The frame tick may have drawn the visit's frame before this refresh read the list its
+        # visit changed (a move, a delete, an add): its title and layers are drawn again with it.
+        shown = self._edit_frame
+        if (
+            shown is not None
+            and visit is not None
+            and not self._edit_frame_is_live
+            and shown.number == visit.frame_number
+            and good is not None
+            and good.key != self._edit_drawn_key
+        ):
+            self._draw_edit_frame(visit, shown)
         self._draw_edit_map(scan, route, problems, visit, flips, good)
 
     def _draw_edit_map(
@@ -3492,6 +3525,10 @@ class ToolView:
                 self.shift_applied,
             ):
                 widget.visible = False
+            # The choice picture's legend and zoom hint name its colours and its pixels, none of
+            # which the 40x frame has (found by /ui-check's `tool-edit`); drawn again on the way back.
+            for line in (self.legend_line, self.zoom_hint, self.shift_words):
+                _say(line, "")
             self._choice_drawn = None
             self._draw_editor(status, scan, good, flips)
             return
