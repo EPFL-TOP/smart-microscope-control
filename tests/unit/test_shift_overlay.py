@@ -606,6 +606,88 @@ def test_a_frame_that_cannot_be_read_says_the_systems_words_without_a_path(
         assert "B2_" not in drawn.words  # not even the file's name
 
 
+def test_a_frame_that_another_program_holds_for_a_moment_is_read_on_a_later_try(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-24: antivirus or an indexer refuses a read, on Windows, for a moment: four refusals and
+    # the fifth try reads the frame; five refusals are the edge's words, with no path.
+    real = tifffile.imread
+    refusals = {"left": 4, "tried": 0}
+
+    def held(path: Any, *args: Any, **kwargs: Any) -> Any:
+        refusals["tried"] += 1
+        if refusals["left"] > 0:
+            refusals["left"] -= 1
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(tifffile, "imread", held)
+    frame = _frame("+Y", (0.0, 0.0), "B2_+Y.tif")
+
+    pixels = read_edge_frame(run_dir, FOLDER, "origin", frame)
+
+    assert pixels.ndim == 2
+    assert refusals["tried"] == 5
+
+    refusals.update(left=5, tried=0)
+    record = _record((_well("B2", (_edge("+Y"),)),))
+    drawn = draw_edge(
+        record, run_dir, "B2", "+Y", applied=True, flips=NOFLIP, list_adds_xy_um=None
+    )
+    assert refusals["tried"] == 5
+    assert drawn.image is None
+    assert drawn.words.startswith("The frames of this edge could not be read: ")
+    assert str(run_dir) not in drawn.words
+
+
+def test_a_record_the_overlay_refuses_is_the_edges_words_and_never_an_exception(
+    run_dir: Path,
+) -> None:
+    # FM-125: a record is data. A singular matrix and a frame with a value that is not a number
+    # make `edge_overlay` raise `ValueError`; `draw_edge` says it as the edge's words (D6), without
+    # a path of this PC, and the page's draw does not end in "the choice view failed".
+    record = _record((_well("B2", (_edge("+Y"), _edge("-X"))),))
+    singular = record.model_copy(
+        update={"origin_matrix_um_per_px": ((1.0, 2.0), (2.0, 4.0))}
+    )
+    holes = np.full((64, 64), 1000.0, dtype=np.float32)
+    holes[3, 3] = np.nan
+    _write(run_dir, "target", "B2_-X.tif", holes)
+
+    for drawn, what in (
+        (
+            draw_edge(
+                singular,
+                run_dir,
+                "B2",
+                "+Y",
+                applied=True,
+                flips=NOFLIP,
+                list_adds_xy_um=None,
+            ),
+            "cannot be inverted",
+        ),
+        (
+            draw_edge(
+                record,
+                run_dir,
+                "B2",
+                "-X",
+                applied=True,
+                flips=NOFLIP,
+                list_adds_xy_um=None,
+            ),
+            "not a finite number",
+        ),
+    ):
+        assert drawn.image is None
+        assert drawn.title.endswith(": nothing to overlay")
+        assert drawn.words.startswith("The frames of this edge could not be read: ")
+        assert what in drawn.words
+        assert str(run_dir) not in drawn.words
+        assert str(run_dir.resolve()) not in drawn.words
+
+
 def test_a_frame_that_is_not_a_2d_picture_is_refused_with_its_shape(
     run_dir: Path,
 ) -> None:

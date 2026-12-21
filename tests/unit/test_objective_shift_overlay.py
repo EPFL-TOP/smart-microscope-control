@@ -335,6 +335,39 @@ def test_a_frame_a_matrix_a_readback_or_a_shift_that_cannot_be_used_is_a_value_e
     assert edge_overlay(*good).origin.shape == (115, 115)
 
 
+def test_the_finer_frame_is_smoothed_before_it_is_sampled_coarser_as_the_measure_does() -> (
+    None
+):
+    # 0.25 µm pixels read on a 1 µm grid: the measure blurs a frame by half a step first, so that
+    # a texture finer than the grid is not aliased into the picture, and the picture must be the
+    # measure's (m3 §34.9 D22). White noise shows it: blurred by 2 px it keeps about a seventh of
+    # its spread on the grid; sampled with no blur it keeps all of it (a mutant that dropped the
+    # blur left every other test of this module green).
+    rng = np.random.default_rng(7)
+    shape = (401, 401)
+    origin = 1000.0 + 100.0 * rng.standard_normal(shape)
+    target = 1000.0 + 100.0 * rng.standard_normal(shape)
+
+    overlay = edge_overlay(
+        origin,
+        IDENTITY,
+        (0.0, 0.0),
+        target,
+        QUARTER,
+        (0.0, 0.0),
+        shift_xy_um=(0.0, 0.0),
+    )
+
+    kept = np.isfinite(overlay.target)
+    assert int(np.count_nonzero(kept)) > 1000
+    # The origin is read at its own 1 µm pixel on a 1 µm grid: nothing to blur, its noise stays
+    # (the band-pass takes the rest: 18 counts of the 100). Measured: the target's is 4.
+    origin_spread = float(np.std(overlay.origin[kept]))
+    target_spread = float(np.std(overlay.target[kept]))
+    assert origin_spread > 10.0
+    assert target_spread < 0.5 * origin_spread
+
+
 def test_two_frames_that_overlap_wholly_have_no_nan_with_no_shift() -> None:
     # The scene's target is the 0.25 µm one: 57 steps of 1 µm each way lie inside its +-64
     # µm field and inside the origin's, so with no shift nothing is NaN.

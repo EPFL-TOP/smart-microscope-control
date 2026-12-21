@@ -6358,6 +6358,14 @@ def test_the_wait_for_the_shift_picture_ends_on_the_figure_title_of_the_state_as
         snap._wait_for_the_shift_picture(page, applied=True)
     snap._wait_for_the_shift_picture(page, applied=False)
 
+    # And the other way: the title still on screen after *Without the shift* was pressed is the
+    # applied one, which is not the state asked: one more poll before it is the unmoved picture.
+    seen.clear()
+    titles[:] = [applied, unmoved]
+    monkeypatch.setattr(snap, "TOOL_DRY_TIMEOUT_S", 30)
+    snap._wait_for_the_shift_picture(page, applied=False)
+    assert len(seen) == 2
+
 
 def test_a_shift_picture_that_could_not_be_drawn_is_a_failure_said_with_the_pages_words(
     snap, monkeypatch

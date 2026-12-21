@@ -7013,9 +7013,13 @@ def test_the_edge_select_opens_on_the_first_edge_with_a_shift_and_holds_the_oper
     # A1's first edge gave no shift: the view opens on the first that did (D7).
     assert list(view.shift_edge.options.values()) == ["A1 -X", "A1 +Y", "A2 +Y"]
     assert view.shift_edge.value == "A1 +Y"
+    # The page's own write of the default edge is not the operator's choice (FM-145): the
+    # handler of the select does nothing for a write of the tick's.
+    assert not view._shift_edge_chosen
 
     view.shift_edge.value = "A2 +Y"
 
+    assert view._shift_edge_chosen
     title = view.image_view.figure.title.text
     assert title.startswith("A2, +Y wall: ")
     assert SHIFT_STATE_APPLIED.format(dx=16.04, dy=-39.96) in title
@@ -7034,6 +7038,7 @@ def test_the_edge_select_opens_on_the_first_edge_with_a_shift_and_holds_the_oper
 
     assert view._shift_view
     assert view.shift_edge.value == "A1 +Y"
+    assert not view._shift_edge_chosen
     assert view.image_view.figure.title.text.startswith("A1, +Y wall: ")
 
 
@@ -7269,11 +7274,24 @@ def test_choosing_the_fields_again_leaves_the_shift_view_as_it_is(
     view.shift_edge.value = "A2 +Y"
     view.shift_applied.value = SHIFT_APPLIED[1]
     picture = _colour_drawn(view)
+    drawn: list[Any] = []
+    real_draw = tool_page.draw_edge
+    monkeypatch.setattr(
+        tool_page,
+        "draw_edge",
+        lambda *args, **kwargs: drawn.append(args[3]) or real_draw(*args, **kwargs),
+    )
+    update(view)
+    # A tick over the same record, edge, toggle, flips and scan draws nothing (FM-145).
+    assert drawn == []
 
     # The choice made again: a new ``route`` record over the same measure of the shift.
     _write_route(page, _route_of(seed, CHOICE_STOPS), band_um=600.0, took_s=71.0)
     update(view)
 
+    # The scan is read again with it, and the words that say what the list adds are drawn
+    # again from it, once: the key holds the scan's as well as the record's.
+    assert drawn == ["+Y"]
     assert view._shift_view
     assert view.shift_switch.value == SHIFT_SWITCH[1]
     assert view.shift_edge.value == "A2 +Y"
