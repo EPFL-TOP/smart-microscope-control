@@ -1179,6 +1179,147 @@ def test_make_landings_off_refuses_sets_below_one() -> None:
     assert core.getPosition("Z") == 5.0
 
 
+# --- how often: ``every`` on the two Z knobs (m1 §8, D4, #1066) ----------------------
+
+
+def test_landings_off_every_third_set_reads_off_and_the_sets_between_read_their_target() -> (
+    None
+):
+    # The Ti2-E's Z read off at the end of 19 moves of 163 (#838): one move in a few,
+    # not every move (kept on every move, a sweep lands on no plane at all).
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", 8.0, reads=2, every=3)
+    reads = []
+    for target in range(1, 8):
+        core.setPosition("Z", float(target))
+        reads.append([core.getPosition("Z") for _ in range(3)])
+    assert reads == [
+        [1.0, 1.0, 1.0],
+        [2.0, 2.0, 2.0],
+        [11.0, 11.0, 3.0],  # the third set owes two off reads, then the target
+        [4.0, 4.0, 4.0],
+        [5.0, 5.0, 5.0],
+        [14.0, 14.0, 6.0],  # the sixth set, again
+        [7.0, 7.0, 7.0],
+    ]
+
+
+def test_landings_off_every_set_that_does_not_owe_clears_what_the_last_one_owed() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", 8.0, reads=3, every=2)
+    core.setPosition("Z", 10.0)
+    core.setPosition("Z", 20.0)  # the second set owes three off reads
+    assert core.getPosition("Z") == 28.0
+    core.setPosition("Z", 30.0)  # the third owes none, and the two left are gone
+    assert [core.getPosition("Z") for _ in range(3)] == [30.0, 30.0, 30.0]
+
+
+def test_landings_off_every_counts_from_the_call_and_a_new_call_replaces_the_old() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.setPosition("Z", 1.0)  # before the call: not counted
+    core.setPosition("Z", 2.0)
+    core.make_landings_off("Z", 8.0, reads=1, every=2)
+    core.setPosition("Z", 3.0)
+    assert core.getPosition("Z") == 3.0
+    core.setPosition("Z", 4.0)
+    assert core.getPosition("Z") == 12.0
+    # A new call counts from itself, and one without ``every`` owes every set again.
+    core.make_landings_off("Z", 8.0, reads=1, every=2)
+    core.setPosition("Z", 5.0)
+    assert core.getPosition("Z") == 5.0
+    core.make_landings_off("Z", 8.0, reads=1)
+    core.setPosition("Z", 6.0)
+    assert core.getPosition("Z") == 14.0
+    core.setPosition("Z", 7.0)
+    assert core.getPosition("Z") == 15.0
+
+
+def test_landings_off_every_one_owes_every_set_as_no_every_does() -> None:
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", 8.0, reads=1, every=1)
+    for target in (1.0, 2.0, 3.0):
+        core.setPosition("Z", target)
+        assert [core.getPosition("Z"), core.getPosition("Z")] == [
+            target + 8.0,
+            target,
+        ]
+
+
+def test_positions_stale_every_second_set_reads_the_position_before_only_after_that_set() -> (
+    None
+):
+    # One Z read in 504 moves gave the plane before (#622, F17).
+    core = FakeCore.demo_like()
+    core.make_positions_stale("Z", reads=1, every=2)
+    core.setPosition("Z", 5.0)
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [5.0, 5.0]
+    core.setPosition("Z", 9.0)  # the second set owes one stale read
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [5.0, 9.0]
+    core.setPosition("Z", 11.0)
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [11.0, 11.0]
+    core.setPosition("Z", 13.0)  # the fourth
+    assert [core.getPosition("Z"), core.getPosition()] == [11.0, 13.0]
+
+
+def test_positions_stale_every_set_that_does_not_owe_clears_what_the_last_one_owed() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.make_positions_stale("Z", reads=3, every=2)
+    core.setPosition("Z", 5.0)
+    core.setPosition("Z", 9.0)  # owes three stale reads of 5.0
+    assert core.getPosition("Z") == 5.0
+    core.setPosition("Z", 1.0)  # owes none, and the two stale reads left are gone
+    assert [core.getPosition("Z") for _ in range(3)] == [1.0, 1.0, 1.0]
+
+
+def test_positions_stale_every_counts_a_set_that_changes_nothing() -> None:
+    core = FakeCore.demo_like()
+    core.make_positions_stale("Z", reads=1, every=2)
+    core.setPosition("Z", 0.0)  # the first set: counted, and the position is the same
+    core.setPosition("Z", 4.0)  # the second owes the plane before
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [0.0, 4.0]
+
+
+@pytest.mark.parametrize("every", [0, -1, True, False])
+@pytest.mark.parametrize("knob", ["make_landings_off", "make_positions_stale"])
+def test_every_below_one_or_a_bool_is_refused(knob: str, every: object) -> None:
+    core = FakeCore.demo_like()
+    calls: dict[str, Callable[[], None]] = {
+        "make_landings_off": lambda: core.make_landings_off(
+            "Z",
+            8.0,
+            reads=1,
+            every=every,  # type: ignore[arg-type]
+        ),
+        "make_positions_stale": lambda: core.make_positions_stale(
+            "Z",
+            reads=1,
+            every=every,  # type: ignore[arg-type]
+        ),
+    }
+    message = f"{knob}: every must be at least 1 or None, got {every!r}"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        calls[knob]()
+    # Nothing was registered: every set reads its target.
+    core.setPosition("Z", 5.0)
+    assert core.getPosition("Z") == 5.0
+
+
+def test_landings_off_refuses_every_with_sets() -> None:
+    core = FakeCore.demo_like()
+    with pytest.raises(
+        ValueError, match=re.escape("make_landings_off: every and sets both bound")
+    ):
+        core.make_landings_off("Z", 8.0, reads=1, sets=2, every=3)
+    core.setPosition("Z", 5.0)
+    assert core.getPosition("Z") == 5.0
+
+
 def _ti2_at(z_um: float) -> FakeCore:
     core = ti2_core()
     core.setPosition("ZDrive", z_um)
