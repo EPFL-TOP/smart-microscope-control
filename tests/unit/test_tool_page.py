@@ -199,6 +199,7 @@ from smc.ui.tool_page import (
     RIGHT_VIEWS,
     SHIFT_ADDED,
     SHIFT_NOT_ADDED,
+    SHIFT_ROOM_BELOW_PX,
     SHORT_WINDOW_PX,
     WELL_MAP_PX,
     WELL_VIEW,
@@ -2298,6 +2299,10 @@ def test_the_sizes_of_the_focus_and_going_screens_fit_the_stands_620_px_window()
     assert BIG_MAP_PX >= 330
     assert (PLATE_MAP_PX, WELL_MAP_PX, BIG_MAP_PX) == (205, 205, 330)
     assert FRAME_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
+    # The shift view's box is shorter by the room its three lines need (§37 D9), and the least
+    # box still fits the window.
+    assert SHIFT_ROOM_BELOW_PX > 0
+    assert FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
     # What the header row, the image's bar and the Z row take, measured on the page (§30.9
     # D28): the box may not be given more of the window than there is.
     assert FRAME_BELOW_PX >= 128
@@ -6844,6 +6849,11 @@ def _colour_drawn(view: ToolView) -> Any:
     )
 
 
+def _room(view: ToolView) -> bool:
+    """Whether the image's box has given up its room for the shift view's lines (the root's class)."""
+    return "smc-image-room" in view.image_view.panel().css_classes
+
+
 def _edge_drawn(
     page: PlatePage,
     record: ObjectiveShiftResult,
@@ -6928,8 +6938,16 @@ def test_pressing_the_shift_draws_the_overlay_and_the_fields_come_back_redrawn(
     fields_names = view.image_view.overlay_names
     assert fields_names
 
+    assert not _room(view)
+
     view.shift_switch.value = SHIFT_SWITCH[1]
 
+    # The lines under the picture are three, two of them two lines long: the box gives up
+    # SHIFT_ROOM_BELOW_PX of its height for as long as the view is on, so that the edge's words
+    # stay in the stand's 620 px window (measured by /ui-check, m5 §37 D9).
+    assert _room(view)
+    stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
+    assert f"calc(100vh - {FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX}px)" in stylesheet
     # The right half is the shift's: its own select and toggle in place of the fields' (D1).
     assert view.shift_edge.visible
     assert view.shift_applied.visible
@@ -6969,7 +6987,8 @@ def test_pressing_the_shift_draws_the_overlay_and_the_fields_come_back_redrawn(
     view.shift_switch.value = SHIFT_SWITCH[0]
 
     # The fields are drawn again as they were: their key would have found itself unchanged
-    # over the shift's picture (FM-145).
+    # over the shift's picture (FM-145), and their box is the page's own again.
+    assert not _room(view)
     assert not view.shift_edge.visible
     assert not view.shift_applied.visible
     assert view.choice_well.visible
@@ -7100,6 +7119,7 @@ def test_the_shift_view_is_forgotten_on_leaving_the_choice(
     assert view.state is not None
     assert view.state.screen == "ended"
     assert not view._shift_view
+    assert not _room(view)
     assert view._shift_edge is None
     assert not view._shift_edge_chosen
     assert not view._shift_without
@@ -7109,6 +7129,34 @@ def test_the_shift_view_is_forgotten_on_leaving_the_choice(
     assert view.shift_applied.value == SHIFT_APPLIED[0]
     assert view.shift_words.object == ""
     assert view.image_view.colour_source.data["image"] == []
+
+
+def test_a_record_that_offers_no_view_any_more_ends_the_shift_view_and_gives_the_room_back(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The measure is run again while the shift view is on, and the new record is a walls' one
+    # (or holds no edge): the screen is still the choice, so only the record says that no view
+    # is offered, and the fields' picture, its box and its lines come back.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    assert view._shift_view
+    assert _room(view)
+
+    walls = record.model_copy(update={"measured_from": None})
+    _write_shift(page, walls, started=STARTED + timedelta(minutes=5))
+    update(view)
+
+    assert view.state is not None
+    assert view.state.screen == "choice"
+    assert not view._shift_view
+    assert not _room(view)
+    for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
+        assert not widget.visible
+    assert view.shift_switch.value == SHIFT_SWITCH[0]
+    assert view.choice_well.visible
+    assert view.shift_words.object == ""
+    assert view.image_view.colour_source.data["image"] == []
+    assert len(view.image_view.source.data["image"]) == 1
 
 
 def test_a_new_document_forgets_the_shift_view_with_the_rest(

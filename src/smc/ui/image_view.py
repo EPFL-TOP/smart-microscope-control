@@ -100,6 +100,9 @@ _ENLARGED_CLASS = "smc-image-enlarged"
 _BOX_CLASS = "smc-image-box"
 #: The class the root carries when its box follows the window's height (m5 §30.8 D14).
 _FIT_CLASS = "smc-image-fit"
+#: The class the root carries while the lines under the picture need more room than the page
+#: reserved (``ImageView.make_room_below``, m5 §37 D9).
+_ROOM_CLASS = "smc-image-room"
 
 #: The enlarged view (D3): the root over the whole window, the figure's box taking what the
 #: bar above it and the controls below it leave. Measured on Panel 1.11.1 (m5 §24.1): a height
@@ -140,6 +143,21 @@ def _fit_css(below_px: int, min_px: int) -> str:
         "  flex: 0 0 auto;\n"
         f"  height: calc(100vh - {below_px}px) !important;\n"
         f"  min-height: {min_px}px;\n"
+        "}\n"
+    )
+
+
+def _room_css(below_px: int, room_px: int) -> str:
+    """The box ``room_px`` shorter while the root carries the room class, under the fit rule's own conditions (m5 §37 D9).
+
+    Another class on the root, not another stylesheet written at run time: the rule is
+    loaded once with the others and the class is what the page toggles (the way the
+    enlarged view is). It names every class of the fit rule and one more, so that it wins
+    the fit rule whatever the order of the two in the sheet; not while enlarged.
+    """
+    return (
+        f":host(.{_FIT_CLASS}.{_ROOM_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
+        f"  height: calc(100vh - {below_px + room_px}px) !important;\n"
         "}\n"
     )
 
@@ -231,6 +249,7 @@ class ImageView:
         title: str = "",
         fit_window_below_px: int | None = None,
         range_padding: float | None = None,
+        room_below_px: int = 0,
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
@@ -254,12 +273,19 @@ class ImageView:
                 the data's bounds to the frame's aspect and then pads each range on its own, so
                 a padding on one range alone draws the picture stretched (measured: a round
                 well 564 px wide and 620 px high).
+            room_below_px: With ``fit_window_below_px``, how much shorter the box is while
+                ``make_room_below(True)`` is on: the lines under a picture that are longer
+                than the page reserved for (the shift view's legend and words, m5 §37 D9).
+                ``0``: the view has no such state.
         """
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
+        self._room = False
         self._stylesheets = [_ENLARGED_CSS]
         if fit_window_below_px is not None:
             self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
+            if room_below_px > 0:
+                self._stylesheets.append(_room_css(fit_window_below_px, room_below_px))
         self._root: pn.viewable.Viewable | None = None
         self._callbacks: list[Callable[[bool], None]] = []
         self._tap_callbacks: list[Callable[[float, float], None]] = []
@@ -741,8 +767,23 @@ class ImageView:
         """
         return [
             *([_FIT_CLASS] if self._fit else []),
+            *([_ROOM_CLASS] if self._fit and self._room else []),
             *([_ENLARGED_CLASS] if enlarged else []),
         ]
+
+    def make_room_below(self, room: bool) -> None:
+        """Make the box shorter, or as high as the page says again, so that the lines under the picture stay in the window (m5 §37 D9).
+
+        Written only when it changes (FM-145): a tick that finds the view as it wants it
+        touches nothing. A view built without ``fit_window_below_px`` or ``room_below_px``
+        keeps its box and its classes.
+        """
+        if room == self._room:
+            return
+        self._room = room
+        if self._root is not None:
+            with pn.io.unlocked():
+                self._root.css_classes = self._classes(bool(self.enlarge_toggle.value))
 
     def _enlarge_changed(self, event: Any) -> None:
         """Set the class and the label, then tell the callbacks (the order D3 and the page rely on)."""

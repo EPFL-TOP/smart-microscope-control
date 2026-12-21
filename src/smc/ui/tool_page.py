@@ -247,6 +247,13 @@ PLATE_MAP_PX = 205
 WELL_MAP_PX = 205
 FRAME_BELOW_PX = 150
 FRAME_MIN_PX = 360
+#: The shift view's three lines under the picture (the legend, the zoom hint and the edge's
+#: words, two lines each but the hint) end 46 px under the window, at 1280 x 800 and at the
+#: stand's 1280 x 620, with the fields' room (measured by ``/ui-check``'s ``tool-shift`` and
+#: ``tool-shift-620``, #1056, m5 §37 D9): the box is this much shorter while the view is on,
+#: and the fields' view keeps ``FRAME_BELOW_PX`` alone. A picture of the shift is square and
+#: the frame wide, so what the box gives up is the frame's empty sides and a few rows.
+SHIFT_ROOM_BELOW_PX = 60
 #: What the left column holds above the maps on the focus screen, the tallest, at the stand's
 #: window width (measured, #911): the header row 46, the button 48 + 10, a two-line focus line
 #: 34 + 10 and the *Whole plate* row 31 + 10 make 189, and 7 px of room: ``LEFT_ABOVE_NO_CARD_PX``.
@@ -1245,6 +1252,7 @@ class ToolView:
             enlargeable=True,
             fit_window_below_px=FRAME_BELOW_PX,
             range_padding=0.0,
+            room_below_px=SHIFT_ROOM_BELOW_PX,
         )
         self.image_view.clear(NO_FRAME_YET)
         # The strip is under the enlarged image, so the enlarged bar has a STOP of its own
@@ -3101,6 +3109,7 @@ class ToolView:
                     self.shift_switch.value = SHIFT_SWITCH[0]
                 for widget in (self.shift_switch, self.shift_edge, self.shift_applied):
                     widget.visible = False
+                self.image_view.make_room_below(False)
                 return False
             keys = [(c.well, c.side) for c in choices]
             if not (self._shift_edge_chosen and self._shift_edge in keys):
@@ -3129,6 +3138,7 @@ class ToolView:
             self.shift_switch.visible = True
             self.shift_edge.visible = self._shift_view
             self.shift_applied.visible = self._shift_view and has_shift
+            self.image_view.make_room_below(self._shift_view)
             return self._shift_view
         finally:
             self._syncing_shift = False
@@ -3214,6 +3224,7 @@ class ToolView:
             self._syncing_shift = False
         for widget in (self.shift_switch, self.shift_edge, self.shift_applied):
             widget.visible = False
+        self.image_view.make_room_below(False)
         _say(self.shift_words, "")
 
     def on_shift_switch(self, value: str) -> None:

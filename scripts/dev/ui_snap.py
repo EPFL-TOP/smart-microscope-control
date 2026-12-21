@@ -43,11 +43,12 @@ so the server and every step of the chain keep it in ``<work>/stand-data`` (``SM
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
 The operator's tool, served at ``/`` beside the bench, is walked on three servers of its own after
-the bench's (#859, #888, #927, #861): its seven scan states (``tool-focus-enlarged``, ``tool-ask-plane``,
+the bench's (#859, #888, #927, #861): its nine scan states (``tool-focus-enlarged``, ``tool-ask-plane``,
 the question of B3's plane at 1280 x 620 before it is confirmed, ``tool-going-scan``,
 ``tool-well-mosaic``, the well on the right half once the map's scan ended, ``tool-going-offline``,
-the fields' going screen that says the stand does not move, and the two of the
-choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13, m5 §30.15 D108) on one that is
+the fields' going screen that says the stand does not move, the two of the
+choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13, m5 §30.15 D108, and the two
+of its second view, ``tool-shift`` and ``tool-shift-620``, m5 §37 D9) on one that is
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-recipe``, ``tool-lacks``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``,
 ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run,
@@ -61,7 +62,7 @@ condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser'
 the recipe reads, ``demo-zeiss``'s autofocus focuses one shot at a time) reaches ``tool-lacks``, the
 card that names the lack with no button, and the tool's other states are named not reached
 (``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. On
-``demo-sample-rough`` (#1066) the four states that go on from the STOP in the map's scan are named
+``demo-sample-rough`` (#1066) the six states that go on from the STOP in the map's scan are named
 not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
 STOP reaches it). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
@@ -1095,7 +1096,7 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
     opens on that card too and its closed screens have no *Connect the stand* to show
     (``LACKS_AT_THE_START``); it also has no sample, which the scan and time-lapse servers
     register the plate from. ``demo-sample`` lacks nothing: it reaches every state but
-    ``tool-lacks``. The rough stand does too, and cannot give the four states that go on from
+    ``tool-lacks``. The rough stand does too, and cannot give the six states that go on from
     the STOP in the map's scan (``INSTANT_XY_STANDS``): its XY moves at once, so the scan has
     ended before the STOP reaches it and there is no *Resume* to press.
     """

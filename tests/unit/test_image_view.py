@@ -538,6 +538,77 @@ def test_a_box_that_fits_the_window_keeps_its_class_when_enlarged_and_reduced() 
     assert ":host(.smc-image-enlarged)" in stylesheet
 
 
+def test_a_view_makes_room_below_its_box_by_a_class_that_the_fit_rule_does_not_name() -> (
+    None
+):
+    # m5 §37 D9: the shift view's lines under the picture are longer than the page reserved for,
+    # so its box is `room_below_px` shorter while the class is on, and not while enlarged.
+    view = ImageView(
+        height_px=360, enlargeable=True, fit_window_below_px=150, room_below_px=60
+    )
+    root = view.panel()
+    assert list(root.css_classes) == ["smc-image-fit"]
+
+    view.make_room_below(True)
+
+    assert list(root.css_classes) == ["smc-image-fit", "smc-image-room"]
+    view.enlarge_toggle.value = True
+    assert list(root.css_classes) == [
+        "smc-image-fit",
+        "smc-image-room",
+        "smc-image-enlarged",
+    ]
+    view.enlarge_toggle.value = False
+    view.make_room_below(False)
+    assert list(root.css_classes) == ["smc-image-fit"]
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    # It names every class of the fit rule and one more, so that it wins whatever the order.
+    assert (
+        ":host(.smc-image-fit.smc-image-room:not(.smc-image-enlarged)) .smc-image-box"
+        in stylesheet
+    )
+    assert "height: calc(100vh - 210px) !important" in stylesheet
+    # The fit rule is the one it was.
+    assert "height: calc(100vh - 150px) !important" in stylesheet
+
+
+def test_the_room_asked_before_the_root_is_built_is_there_when_it_is_and_is_written_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    view = ImageView(height_px=360, fit_window_below_px=150, room_below_px=60)
+    view.make_room_below(True)
+
+    root = view.panel()
+
+    assert list(root.css_classes) == ["smc-image-fit", "smc-image-room"]
+    # A call that changes nothing writes nothing (FM-145): the classes are not worked out and
+    # set again at every tick of the page.
+    written: list[bool] = []
+    original = view._classes
+    monkeypatch.setattr(
+        view,
+        "_classes",
+        lambda enlarged: written.append(enlarged) or original(enlarged),
+    )
+    view.make_room_below(True)
+    assert written == []
+    view.make_room_below(False)
+    assert written == [False]
+    assert list(root.css_classes) == ["smc-image-fit"]
+
+
+def test_a_view_with_no_room_to_make_or_no_fit_keeps_its_box_and_its_classes() -> None:
+    # No `room_below_px`: no rule is written, and the bench's view (no fit) has no class either.
+    plain = ImageView(height_px=360, fit_window_below_px=150)
+    plain_root = plain.panel()
+    assert "smc-image-room" not in "".join(str(s) for s in plain_root.stylesheets)
+    bench = ImageView(height_px=360, room_below_px=60)
+    bench_root = bench.panel()
+    bench.make_room_below(True)
+    assert list(bench_root.css_classes) == []
+    assert "calc(100vh" not in "".join(str(s) for s in bench_root.stylesheets)
+
+
 def test_a_view_that_does_not_fit_the_window_has_no_fit_class() -> None:
     # The bench and a notebook: the fixed box, as before.
     view = ImageView(height_px=360, enlargeable=True)
