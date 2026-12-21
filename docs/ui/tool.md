@@ -755,15 +755,19 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   class attribute `offline = True`, which `StandSession.offline_tools()` reads. Tested without a
   browser in `tests/unit/test_tool_mode.py` and `tests/unit/test_tool_page.py` (the last section),
   and walked on the demo stand in `tests/test_tool_demo.py`.
-- `/ui-check` photographs eighteen states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
+- `/ui-check` photographs twenty-five states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
   (B3's plane question as a request card at 1280 x 620, before it is answered), `tool-going-scan`,
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
   well on the right half, a click on a field, *Back to the well*), `tool-going-offline` (the going
   screen of the fields' step: the still line, the bar and the words), `tool-choice` (the recipe goes
   on by itself to the question of the fields: the counts, the band in use, the layers, the picture's
   drawn size against its frame's inner height, the shift's line) and `tool-choice-band` (1500 um
-  typed with no Enter and *Choose again* pressed with the mouse, as a hand does) on a server of the
-  demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13). That server serves
+  typed with no Enter and *Choose again* pressed with the mouse, as a hand does), then the
+  shift's two views and the field editor's three: `tool-edit` (*Look at the fields at the 40x*,
+  the first field's frame, and the key to image in the browser, `N` timed once cold and five times
+  warm), `tool-edit-moved` (`N`, a click 60 camera pixels right of the frame's centre, `D`, `A`,
+  back to the first field) and `tool-edit-620` (the editor at 1280 x 620), on a server of the
+  demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13, §36 D15). That server serves
   `scripts/dev/ui_snap_dark.py`, which gives the demo's cells the dark look the survey reads
   (`[sample] cell_intensity = -2500` and `cell_radius_um = 6` in a copy of the profile, over a
   smoother glass for the 10x's frames, and the demo's own for the 40x's, #1025) and keeps a camera

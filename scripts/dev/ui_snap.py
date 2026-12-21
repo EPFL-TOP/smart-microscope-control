@@ -91,7 +91,12 @@ objective_shift_um = {40x = [16.0, -40.0]}``, ``SHIFT_FORTY_UM``), so that the r
 its second view (m5 §37, #1056): ``tool-shift`` presses *The shift* (1280 x 800) and
 ``tool-shift-620`` *Without the shift* at 1280 x 620, each reading the switch's and the select's
 options, the picture's title, the legend, the edge's words, the picture's drawn size and where
-every control lies against the window.
+every control lies against the window. Then the field editor at the 40x (m5 §36 D15, #1074):
+``tool-edit`` presses *Look at the fields at the 40x*, waits for the first field's frame and times
+``N`` in the browser, from Playwright's press to the frame's title naming the next field (the first
+press cold, the median of five more warm); ``tool-edit-moved`` presses ``N``, clicks 60 camera pixels
+right of the frame's centre, ``D``, ``A`` and walks back to the well's first field; ``tool-edit-620``
+reads the editor at 1280 x 620. Each reads the frame's title and the lines under the buttons.
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -193,6 +198,14 @@ TOOL_CHOICE_STATES = ("tool-choice", "tool-choice-band")
 #: ``tool-shift-620`` presses *Without the shift* at 1280 x 620. The served profile gives the 40x the
 #: Ti2-E's shift (``dark_profile``), so that the recipe's measure reads one from the texture.
 TOOL_SHIFT_STATES = ("tool-shift", "tool-shift-620")
+#: The field editor at the 40x (m5 §36 D15, #1074), after the shift's states on the same server (the
+#: edits they write would change no state before them): ``tool-edit`` presses *Look at the fields at
+#: the 40x* and reads the first field's frame, then times ``N`` in the browser, once cold and
+#: ``TOOL_EDIT_WARM_PRESSES`` times warm; ``tool-edit-moved`` presses ``N``, clicks
+#: ``TOOL_EDIT_CLICK_PX`` px right of the frame's centre, ``D``, ``A`` (a field added where the stage
+#: is, beside the one ``D`` went to: an overlap) and goes back to the well's first field;
+#: ``tool-edit-620`` photographs the editor at 1280 x 620.
+TOOL_EDIT_STATES = ("tool-edit", "tool-edit-moved", "tool-edit-620")
 TOOL_SCAN_STATES = (
     "tool-focus-enlarged",
     "tool-ask-plane",
@@ -201,6 +214,7 @@ TOOL_SCAN_STATES = (
     "tool-going-offline",
     *TOOL_CHOICE_STATES,
     *TOOL_SHIFT_STATES,
+    *TOOL_EDIT_STATES,
 )
 #: The tool's five states of m5 §30.2 D11 (#859) and the focus screen at the stand's height
 #: (§30.9 D27, #911), on a third server, in dry run like the bench's, with a fresh run document of
@@ -249,6 +263,7 @@ TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 TOOL_SHORT_STATES = (
     "tool-ask-plane",
     "tool-shift-620",
+    "tool-edit-620",
     "tool-closed-short",
     "tool-focus-short",
     "tool-focus-condenser",
@@ -269,6 +284,9 @@ TOOL_NEEDS = {
     "tool-choice-band": "tool-choice",
     "tool-shift": "tool-choice",
     "tool-shift-620": "tool-choice",
+    "tool-edit": "tool-choice",
+    "tool-edit-moved": "tool-edit",
+    "tool-edit-620": "tool-edit",
     "tool-folder-refused": "tool-wells",
     "tool-folder-used": "tool-wells",
     "tool-focus": "tool-wells",
@@ -362,14 +380,15 @@ INSTANT_XY_STANDS = frozenset({"demo-sample-rough"})
 #: test pins the fact, so that a stand whose first lock comes turns this red.
 FIRST_LOCK_REFUSED_STANDS = frozenset({"demo-sample-rough"})
 #: The tool's states that go on from the STOP in the map's scan: ``tool-well-mosaic`` presses the
-#: *Resume* it leaves, and the five after it go on from that press.
+#: *Resume* it leaves, and the eight after it go on from that press.
 TOOL_STOP_STATES = (
     "tool-well-mosaic",
     "tool-going-offline",
     *TOOL_CHOICE_STATES,
     *TOOL_SHIFT_STATES,
+    *TOOL_EDIT_STATES,
 )
-#: Why those six are not reached on a stand in ``INSTANT_XY_STANDS`` (measured 2026-12-21, #1066:
+#: Why those nine are not reached on a stand in ``INSTANT_XY_STANDS`` (measured 2026-12-21, #1066:
 #: ``tool-well-mosaic`` timed out ten seconds on the *Resume* button, and the tool's log shows the
 #: STOP halting the stand at the 40x focus question after the scan was kept).
 SCAN_ENDS_BEFORE_STOP = (
@@ -515,6 +534,42 @@ TOOL_WITHOUT_THE_SHIFT = "Without the shift"
 TOOL_SHIFT_LEGEND = re.compile(r"^Magenta: ")
 TOOL_SHIFT_WORDS = re.compile(r" sees this edge \(")
 TOOL_SHIFT_HINT = re.compile(r"^Wheel: zoom in \(")
+#: The field editor at the 40x (m5 §36 D15, #1074), by what a test pins to ``smc.ui.field_editor``'s
+#: words and ``smc.ui.tool_page``'s ``EDIT_NAME`` and ``EDIT_MAP_NAME``: *Look at the fields at the
+#: 40x* opens it from the choice's column, *Back to the band* leaves it, its buttons carry the class
+#: ``TOOL_EDIT_CLASS``, the well's picture is the figure ``TOOL_EDIT_MAP_NAME``, and the 40x frame's
+#: title names the field and its place (``B2_r003, field 4 of 14 in B2: as proposed``). The lines
+#: under the buttons are found by what each begins with.
+TOOL_WALK = "Look at the fields at the 40x"
+TOOL_EDIT_BACK = "Back to the band"
+TOOL_EDIT_CLASS = "smc-tool-edit"
+TOOL_EDIT_MAP_NAME = "smc-tool-edit-map"
+TOOL_EDIT_BUTTONS = (
+    "Next (N)",
+    "Previous (P)",
+    "Delete (D)",
+    "Add here (A)",
+    "Undo (Z)",
+    "Redo (Y)",
+    "Take again (T)",
+    "Live (L)",
+)
+TOOL_EDIT_STEP = "Arrows move the field by (um)"
+TOOL_EDIT_TITLE = re.compile(r"^(\S+), field (\d+) of (\d+) in (\S+): ")
+TOOL_EDIT_FIELD_LINE = re.compile(r"^\S+: field \d+ of \d+, ")
+TOOL_EDIT_PROBLEMS = re.compile(r"^(\d+ overlaps and |No overlap)")
+TOOL_EDIT_TIME = re.compile(r"^Key to image: ")
+TOOL_EDIT_LIGHT = re.compile(r"^Light: ")
+TOOL_EDIT_FOCUS = re.compile(r"^Not sharp\? ")
+#: The frame's title of a field moved by a click, and of one added (``STATE_MOVED``, ``STATE_ADDED``).
+TOOL_EDIT_MOVED = ": moved by ("
+TOOL_EDIT_ADDED = ": added"
+#: D15's key to image in the browser: one press of ``N`` cold, then this many more for the median.
+TOOL_EDIT_WARM_PRESSES = 5
+#: ``tool-edit-moved``'s click, this many camera pixels right of the frame's centre (D15).
+TOOL_EDIT_CLICK_PX = 60.0
+#: How often the editor's walk reads the frame's title: the resolution of its key to image.
+TOOL_EDIT_POLL_MS = 50
 #: The 40x's shift in the served profile (``dark_profile``): the Ti2-E's own (m3 §34.8), at which the
 #: walk of ``demo-sample`` measured (+16.4, -40.0) um from the texture on all four edges (m5 §37.1).
 SHIFT_FORTY = "Nikon 40X Plan Fluor ELWD"
@@ -4188,6 +4243,201 @@ def _after_tool_shift_620(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return []
 
 
+#: The screen point of a point of the image figure, in its units, through BokehJS: what a click at
+#: that point of the frame hands the page (the canvas's box plus the frame's scales).
+_IMAGE_POINT_JS = """([imageName, x, y]) => {
+  for (const doc of Bokeh.documents) {
+    const image = doc.get_model_by_name(imageName);
+    if (!image) continue;
+    const view = Bokeh.index.get_one(image);
+    const rect = view.canvas_view.el.getBoundingClientRect();
+    return [rect.left + view.frame.x_scale.compute(x), rect.top + view.frame.y_scale.compute(y)];
+  }
+  return null;
+}"""
+
+
+def _edit_title(page: Any) -> str:
+    """The image figure's title now, ``?`` when BokehJS gives none."""
+    title = _tool_image(page).get("title")
+    return title if isinstance(title, str) else "?"
+
+
+def _wait_for_the_edit_title(
+    page: Any, accept: Callable[[str], bool], what: str
+) -> str:
+    """Poll until the 40x frame's title is one ``accept`` takes; return it (m5 §36 D10).
+
+    Bounded by ``TOOL_DRY_TIMEOUT_S`` (a field is a move and a frame: 2 s is the target, D13) and
+    polled every ``TOOL_EDIT_POLL_MS``, never a fixed delay (FM-162): the poll is the resolution of
+    the key to image D15 asks for. A frame that never comes is a failure said with the panes'
+    words (the warning line says why the page did nothing).
+    """
+    deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
+    while True:
+        title = _edit_title(page)
+        if TOOL_EDIT_TITLE.search(title) and accept(title):
+            return title
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the editor's frame did not show {what} within {TOOL_DRY_TIMEOUT_S} s "
+                f"(the figure's title: {title!r}; the panes: {_ended_words(_panes(page))})"
+            )
+        page.wait_for_timeout(TOOL_EDIT_POLL_MS)
+
+
+def _edit_press(page: Any, key: str) -> tuple[str, float]:
+    """Press ``key`` as a hand does and wait for the frame's title to change; return it and the seconds from the press to the title (m5 §36 D15).
+
+    The page drops a key while a field still goes (D9): a rest of ``TOOL_SHORT_SETTLE_MS`` first
+    lets the last visit's activity end, so that the press is not the one dropped.
+    """
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    before = _edit_title(page)
+    started = time.monotonic()
+    page.keyboard.press(key)
+    title = _wait_for_the_edit_title(
+        page, lambda title: title != before, f"a new title after {key!r}"
+    )
+    return title, time.monotonic() - started
+
+
+def _walk_key(title: str) -> str:
+    """``n`` while the field shown is not the list's last, ``p`` once it is: a press that changes the field either way."""
+    found = TOOL_EDIT_TITLE.search(title)
+    if found is None:
+        return "n"
+    return "n" if int(found.group(2)) < int(found.group(3)) else "p"
+
+
+def key_to_image_text(times_s: Sequence[float]) -> str:
+    """D15's figure: ``first 0.84 s (cold), then a median of 0.61 s over 5 (warm)``; ``none`` with no press timed."""
+    if not times_s:
+        return "none"
+    first = f"first {times_s[0]:.2f} s (cold)"
+    warm = sorted(times_s[1:])
+    if not warm:
+        return first
+    middle = len(warm) // 2
+    median = warm[middle] if len(warm) % 2 else (warm[middle - 1] + warm[middle]) / 2.0
+    return f"{first}, then a median of {median:.2f} s over {len(warm)} (warm)"
+
+
+def _edit_readings(page: Any) -> list[tuple[str, str]]:
+    """What the editor says now (m5 §36 D15): the frame's title, the field's line, the problems' line, the time line, the light line and the focus line, each found by what it begins with."""
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    panes = _panes(page)
+    return [
+        ("frame title", _edit_title(page)),
+        ("field line", _pane_line(panes, TOOL_EDIT_FIELD_LINE)),
+        ("problems line", _pane_line(panes, TOOL_EDIT_PROBLEMS)),
+        ("time line", _pane_line(panes, TOOL_EDIT_TIME)),
+        ("light line", _pane_line(panes, TOOL_EDIT_LIGHT)),
+        ("focus line", _pane_line(panes, TOOL_EDIT_FOCUS)),
+    ]
+
+
+def _act_tool_edit(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Press *Look at the fields at the 40x*, wait for the first field's frame, then time ``N`` in the browser, cold and warm (m5 §36 D15).
+
+    The choice's own view first (*The fields*) when the shift's states left the second one up.
+    The key to image is Playwright's ``keyboard.press`` to the frame's title naming the next
+    field: the first press (cold), then ``TOOL_EDIT_WARM_PRESSES`` more, whose median is the
+    warm figure; ``P`` at the list's last field, so that every press changes the field.
+    """
+    fields = _group_button(page, TOOL_SHIFT_SWITCH_CLASS, TOOL_THE_FIELDS)
+    if fields.count() and fields.first.is_visible():
+        fields.first.click()
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    started = time.monotonic()
+    _tool_button(page, TOOL_WALK).click()
+    first = _wait_for_the_edit_title(page, lambda title: True, "a field's frame")
+    walked_s = time.monotonic() - started
+    times: list[float] = []
+    title = first
+    for _ in range(1 + TOOL_EDIT_WARM_PRESSES):
+        title, took = _edit_press(page, _walk_key(title))
+        times.append(took)
+    _mouse_away(page)
+    return [
+        ("first field", f"{first} ({walked_s:.2f} s from the press)"),
+        ("key to image in the browser", key_to_image_text(times)),
+        ("each press", ", ".join(f"{t:.2f}" for t in times) + " s"),
+        *_edit_readings(page),
+    ]
+
+
+def _act_tool_edit_moved(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """``N``, a click ``TOOL_EDIT_CLICK_PX`` camera pixels right of the frame's centre, ``D``, ``A``, then the well's first field again (m5 §36 D15).
+
+    The click is put on the frame through BokehJS (``_IMAGE_POINT_JS``): the frame's centre in the
+    figure's units plus the offset, a camera pixel being ``dw`` over the width sent (the visit's
+    frame is sent whole). ``A`` adds a field where the stage is, which ``D`` took to the next
+    field: an overlap the picture draws in red. ``P`` then walks back until the title names field
+    1, bounded by the list's length.
+    """
+    steps: list[tuple[str, str]] = []
+    title, _took = _edit_press(page, _walk_key(_edit_title(page)))
+    steps.append(("N", title))
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    found = _tool_image(page)
+    dw, dh = _number(found.get("dw")), _number(found.get("dh"))
+    sent = _number(found.get("sent_width"))
+    if dw is None or dh is None or sent is None or sent <= 0.0:
+        raise ChainFailedError(
+            f"the editor's frame has no extent through BokehJS ({found!r})"
+        )
+    point = page.evaluate(
+        _IMAGE_POINT_JS,
+        [IMAGE_FIGURE_NAME, dw / 2.0 + TOOL_EDIT_CLICK_PX * dw / sent, dh / 2.0],
+    )
+    if not isinstance(point, list) or len(point) != 2:
+        raise ChainFailedError("the editor's frame has no screen point through BokehJS")
+    px, py = _number(point[0]), _number(point[1])
+    if px is None or py is None:
+        raise ChainFailedError("the editor's frame gave a point that is not a number")
+    page.mouse.click(px, py)
+    title = _wait_for_the_edit_title(
+        page, lambda title: TOOL_EDIT_MOVED in title, "the field moved by the click"
+    )
+    steps.append(("click", title))
+    title, _took = _edit_press(page, "d")
+    steps.append(("D", title))
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    page.keyboard.press("a")
+    title = _wait_for_the_edit_title(
+        page, lambda title: TOOL_EDIT_ADDED in title, "the field added"
+    )
+    steps.append(("A", title))
+    shown = TOOL_EDIT_TITLE.search(title)
+    bound = int(shown.group(3)) if shown is not None else 0
+    for _ in range(bound):
+        if shown is not None and shown.group(2) == "1":
+            break
+        title, _took = _edit_press(page, "p")
+        shown = TOOL_EDIT_TITLE.search(title)
+    steps.append(("P to the first", title))
+    _mouse_away(page)
+    return [*steps, *_edit_readings(page)]
+
+
+def _act_tool_edit_620(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The editor at 1280 x 620, the stand's window: every button, the step select, the time line and Save must be reachable (m5 §36 D15).
+
+    The viewport shrinks and the page is read as it is; a failure puts the viewport back at once
+    (``drive_tool`` does as well).
+    """
+    try:
+        _short_page(page)
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        _mouse_away(page)
+        return _edit_readings(page)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _after_short(page, stand)
+        raise
+
+
 def _panes(page: Any) -> list[str]:
     """The page's text panes that say something, as the page draws them (the tool's lines are ``pre`` elements), the header's state chip left out.
 
@@ -4665,6 +4915,9 @@ TOOL_ACTIONS = {
     "tool-choice-band": _act_tool_choice_band,
     "tool-shift": _act_tool_shift,
     "tool-shift-620": _act_tool_shift_620,
+    "tool-edit": _act_tool_edit,
+    "tool-edit-moved": _act_tool_edit_moved,
+    "tool-edit-620": _act_tool_edit_620,
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
     "tool-recipe": _act_tool_recipe,
@@ -4693,6 +4946,9 @@ TOOL_AFTER_ACTIONS = {
     "tool-choice-band": _after_tool_choice,
     "tool-shift": _after_tool_choice,
     "tool-shift-620": _after_tool_shift_620,
+    "tool-edit": _after_tool_choice,
+    "tool-edit-moved": _after_tool_choice,
+    "tool-edit-620": _after_tool_shift_620,
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-recipe": _after_tool_recipe,
@@ -4779,6 +5035,23 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("legend", page.locator("pre").filter(has_text=TOOL_SHIFT_LEGEND)),
             ("edge words", page.locator("pre").filter(has_text=TOOL_SHIFT_WORDS)),
             ("hint", page.locator("pre").filter(has_text=TOOL_SHIFT_HINT)),
+        ]
+    if state in TOOL_EDIT_STATES:
+        # The editor's column: the well's picture, every button, the step select, the lines under
+        # them, Save and the way back, and the 40x frame on the right (m5 §36 D1, D15).
+        lines = page.locator("pre")
+        return [
+            stop,
+            ("well picture", page.locator(".bk-Figure:visible").first),
+            *(
+                (label, _tool_button(page, label))
+                for label in (*TOOL_EDIT_BUTTONS, TOOL_SAVE_LIST, TOOL_EDIT_BACK)
+            ),
+            ("step select's label", page.get_by_text(TOOL_EDIT_STEP, exact=True)),
+            ("problems line", lines.filter(has_text=TOOL_EDIT_PROBLEMS)),
+            ("time line", lines.filter(has_text=TOOL_EDIT_TIME)),
+            ("light line", lines.filter(has_text=TOOL_EDIT_LIGHT)),
+            ("40x frame", figures.last),
         ]
     if state in TOOL_CHOICE_STATES:
         # The question's button, the band's input and *Choose again* in the narrow left
