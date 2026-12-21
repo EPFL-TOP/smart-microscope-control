@@ -98,6 +98,26 @@ WARNINGs say where the stage and the turret were left. A STOP does the same and 
 An engaged autofocus is switched off once, before anything moves, and not engaged again.
 No Z is set and no light is touched. On success the target is in place at the end.
 
+### The two matrices, and the picture the operator's tool draws from them
+
+The record keeps the pixel-to-stage matrix of each objective **as the run measured with it**
+(`origin_matrix_um_per_px` and `target_matrix_um_per_px`, m3 §34.9 D21): one for each
+objective, the `matrix_um_per_px` of the calibration the run used for it. The two calibration
+paths in the record only name documents, and a later `camera-calibration` replaces the
+run document's own, so a picture drawn from the document afterwards could be drawn with other
+numbers than the measure saw. A record written before #1056 has neither (`None`, left out of the
+file), and the tool then says it cannot draw that run's frames: run `objective-shift` again.
+
+`edge_overlay` (in `texture.py`, pure) is what the operator's tool draws on the choice screen when
+*The shift* is pressed ([the tool's page](../ui/tool.md#looking-at-the-shift-between-the-objectives)):
+for one edge, the origin's and the target's band-passed grids **on the measure's own grid**, the
+target moved by the shift, from the saved frames, the matrices and the two readbacks. It does
+the measure's own steps to the pixels (the same grid, smoothing and band-pass) and **searches
+nothing**: it is given the shift, so it cannot disagree with the record about what was found, and
+it draws no wall. The picture is the evidence that the shift coincides the texture, and the
+*Without the shift* view of the same edge is the other half of it. It needs the run's frames
+(`save_frames`, on by default).
+
 ## Parameters
 
 | Parameter | Default | |
