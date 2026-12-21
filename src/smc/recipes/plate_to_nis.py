@@ -121,6 +121,14 @@ with ``REFOCUS_PAIRS``, which asks in the first well (``ASK_FOCUS_AGAIN``, refus
 lock), and every other well is asked again from the new reference; no step, key or order
 changes, so the version stays 10.
 
+The recipe declares what it needs of a stand (``PLATE_TO_NIS.needs``, m5 §35 D2): both
+objectives, the holder's centre and an autofocus that holds focus. The page says what a stand
+lacks before the first step (``smc.recipes.needs``), so the steps below no longer meet it
+halfway. In version 10 the profile's ``[recipe] measure_objective_shift = false`` also skips
+``scan-objective``, ``focus-scan`` and ``calibrate-scan`` (``Step.skip_when``,
+``SKIP_AT_THE_SCAN``, D8), since nothing then reads them, and the first ask names no turn to
+the scan objective.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -157,6 +165,12 @@ from smc.plugins.slots import (
     signed_um,
     well_geometry,
     why_words,
+)
+from smc.recipes.needs import (
+    AUTOFOCUS_HOLDS,
+    HOLDER_CENTRE,
+    MAP_OBJECTIVE,
+    SCAN_OBJECTIVE,
 )
 from smc.recipes.shape import (
     CHOICE_ASK,
@@ -207,6 +221,7 @@ __all__ = [
     "REFOCUS_PAIRS",
     "SELECTOR",
     "SHIFT_WELLS",
+    "SKIP_AT_THE_SCAN",
     "SKIP_CALIBRATE_MAP",
     "SKIP_PLANES",
     "SKIP_SHIFT",
@@ -218,6 +233,7 @@ __all__ = [
     "asked_well",
     "done_notes",
     "fields_pairs",
+    "map_turns",
     "registration_refs",
     "wells_left_out",
     "wells_named",
@@ -375,6 +391,11 @@ SKIP_SHIFT: Final[str] = (
     "the profile's [recipe] measure_objective_shift is false, so the list is not "
     "corrected for the shift between {map} and {scan}"
 )
+#: Why the steps at the scan objective run nothing (m5 §35 D8, §30.14 D76): with the shift not
+#: measured nothing reads the turn, the focus or the calibration there.
+SKIP_AT_THE_SCAN: Final[str] = (
+    "the profile's [recipe] measure_objective_shift is false, so nothing is measured at {scan}"
+)
 
 #: The collaborator's algorithm, by its registered names (m5 §30.12 D53): the cells stage's
 #: detector and ``route``'s selector. Strings, never an import: whatever is registered under
@@ -512,6 +533,23 @@ def _registers_at_the_map(facts: RecipeFacts) -> bool:
     return facts.register_objective in (None, facts.map_objective)
 
 
+def map_turns(facts: RecipeFacts) -> str:
+    """Every turn a recipe that never turns to the scan objective makes, by name, and no other (FM-14).
+
+    The turn to the map objective; and, when the plate is registered at another objective, the
+    turn there and back. The first ask of ``plate-to-timelapse`` says these, and so does the
+    one of this recipe when the profile skips the steps at the scan objective (m5 §35 D8): an
+    operator's answer confirms the turns it reads, and one it does not name would be made
+    unconfirmed.
+    """
+    if _registers_at_the_map(facts):
+        return f"turns to {_map(facts)}"
+    return (
+        f"turns to {_map(facts)}, to {_register(facts)} to register the plate and back to "
+        f"{_map(facts)}"
+    )
+
+
 def _turns(facts: RecipeFacts) -> str:
     """Every turn the first ask confirms, by name (m5 §28.12 D31, FM-14).
 
@@ -519,14 +557,15 @@ def _turns(facts: RecipeFacts) -> str:
     to the registration objective and back are named too, so that the operator's answer
     confirms each turn the recipe makes.
     """
+    # Version 10 (m5 §35 D8): a profile that does not measure the shift skips the three steps
+    # at the scan objective, so the recipe never turns there: the words are the map's alone.
+    if not facts.measure_objective_shift:
+        return map_turns(facts)
     # Version 6 (m3 §34 D9): the shift step turns between the map and the scan objectives,
-    # once per edge, over the loaded plate; the first ask names those turns too, unless the
-    # profile skips the step.
+    # once per edge, over the loaded plate; the first ask names those turns too.
     shift = (
         f", turning between {_map(facts)} and {_scan(facts)} to measure the shift "
         "between them"
-        if facts.measure_objective_shift
-        else ""
     )
     if _registers_at_the_map(facts):
         return f"turns to {_map(facts)} and later to {_scan(facts)}{shift}"
@@ -933,6 +972,19 @@ def _shift_not_measured(facts: RecipeFacts) -> str | None:
     return SKIP_SHIFT.format(map=_map(facts), scan=_scan(facts))
 
 
+def _nothing_at_the_scan(facts: RecipeFacts) -> str | None:
+    """The skip of the three steps at the scan objective: the shift is not measured, so nothing reads them (m5 §35 D8, §30.14 D76).
+
+    ``scan-objective``, ``focus-scan`` and ``calibrate-scan`` exist for ``shift``, which
+    images the plate at the scan objective; ``route`` takes that objective's pixel size from
+    the turret or the profile, not from ``calibrate-scan``'s document. ``None``: the key is
+    true and the steps run.
+    """
+    if facts.measure_objective_shift:
+        return None
+    return SKIP_AT_THE_SCAN.format(scan=_scan(facts))
+
+
 def _shift_closed(facts: RecipeFacts) -> str | None:
     """``shift``'s check: nothing when skipped, else a usable ``objective-shift`` record.
 
@@ -1244,6 +1296,7 @@ PLATE_TO_NIS = Recipe(
             lambda f: f"{_scan(f)} in place",
             (Turn("scan"),),
             lambda f: _in_place(f.scan_objective, f),
+            skip_when=_nothing_at_the_scan,
         ),
         # Version 9 (m5 §30.14 D71): the turn lands the 40x anywhere from about 80 µm under its
         # plane of cells to 25 µm above it, over the map's last field, and the check of the
@@ -1262,6 +1315,7 @@ PLATE_TO_NIS = Recipe(
                 ),
             ),
             lambda f: None,
+            skip_when=_nothing_at_the_scan,
         ),
         Step(
             "calibrate-scan",
@@ -1276,6 +1330,7 @@ PLATE_TO_NIS = Recipe(
             ),
             lambda f: f.scan_calibration_problem,
             reuses="the stand's kept camera calibration, checked on the plate",
+            skip_when=_nothing_at_the_scan,
         ),
         # Version 6 (m3 §34 D9): the plate's shift between the map and the scan objectives,
         # from two wall edges of the first two wells clicked, at the scan objective that
@@ -1341,4 +1396,7 @@ PLATE_TO_NIS = Recipe(
     ),
     # A dry-run scan writes no frame, so no map is kept and no object can be read on it (D14).
     dry_run_ends_after="map",
+    # m5 §35 D2: both objectives, the holder's centre (the registration's pairs) and an
+    # autofocus that holds focus (the map's Engage and the focus-map question).
+    needs=(MAP_OBJECTIVE, SCAN_OBJECTIVE, HOLDER_CENTRE, AUTOFOCUS_HOLDS),
 )

@@ -21,12 +21,18 @@ from smc.hardware.profile import Profile, RecipeSection
 from smc.plugins.slots import CameraCalibration, TimelapseResult
 from smc.plugins.timelapse.companion import COMPANION_NAME
 from smc.recipes import (
+    AUTOFOCUS_HOLDS,
+    HOLDER_CENTRE,
+    MAP_OBJECTIVE,
     PLATE_TO_NIS,
     PLATE_TO_TIMELAPSE,
+    SCAN_OBJECTIVE,
     Ask,
     Connect,
     RecipeFacts,
     Run,
+    StandSide,
+    lacks,
     merge_pairs,
     next_position,
     pending_ask,
@@ -187,6 +193,26 @@ def test_the_shared_steps_are_plate_to_nis_version_10s_own_objects() -> None:
         "plate-to-timelapse",
         1,
     )
+
+
+def test_plate_to_timelapse_declares_the_map_objective_the_holder_and_an_autofocus_that_holds() -> (
+    None
+):
+    # m5 §35 D2: it shares `focus-map` and `map`, whose Engage a one-shot autofocus refuses,
+    # and `register`'s holder; it never turns to the scan objective, so it needs none (and a
+    # stand that names the map objective alone is not refused for the scan's).
+    assert PLATE_TO_TIMELAPSE.needs == (MAP_OBJECTIVE, HOLDER_CENTRE, AUTOFOCUS_HOLDS)
+    assert SCAN_OBJECTIVE not in PLATE_TO_TIMELAPSE.needs
+    # Both recipes are judged on one stand value, and only the scan objective tells them apart.
+    stand = StandSide(
+        connected=True,
+        map_objective=TEN_X,
+        scan_objective=None,
+        holder_centre_um=(0.0, 0.0),
+        autofocus_can_engage=True,
+    )
+    assert lacks(PLATE_TO_TIMELAPSE.needs, stand) == ()
+    assert lacks(PLATE_TO_NIS.needs, stand) == (SCAN_OBJECTIVE.lacking,)
 
 
 def test_the_timelapse_focus_question_refuses_an_answer_without_a_lock() -> None:
@@ -607,6 +633,7 @@ def test_the_recipe_module_imports_no_ui_no_backend_and_no_plugin() -> None:
         "typing",
         "pydantic",
         "smc.plugins.slots",
+        "smc.recipes.needs",
         "smc.recipes.plate_to_nis",
         "smc.recipes.shape",
         "smc.run",

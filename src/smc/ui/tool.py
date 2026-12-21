@@ -5,16 +5,18 @@ button are a function of where the recipe stands (its run document's timeline), 
 is open, and which activity goes. That function is here, with no Panel and no Bokeh, so that a rule
 is tested on a timeline written by hand and the view (``smc.ui.tool_page``) only draws it.
 
-Pure: it imports ``smc.recipes.shape``, ``smc.run.document`` and the activity's name in
-``smc.ui.guide`` (a test loads it with Panel and Bokeh barred).
+Pure: it imports ``smc.recipes.shape``, ``smc.recipes.needs``, ``smc.run.document`` and the
+activity's name in ``smc.ui.guide`` (a test loads it with Panel and Bokeh barred).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Final, Literal
 
+from smc.recipes.needs import LACKS_HEADLINE
 from smc.recipes.shape import (
     CHOICE_ASK,
     MARKS_ASK,
@@ -43,6 +45,8 @@ __all__ = [
     "LABEL_PLATE_ON",
     "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
+    "LACKS_WHY_CHOOSE",
+    "LACKS_WHY_STARTED",
     "LIVE_ACTIVITY",
     "MODE_WORDS",
     "NO_MARK_YET",
@@ -55,6 +59,7 @@ __all__ = [
     "ToolScreen",
     "ToolState",
     "folder_is_open",
+    "lacks_card",
     "progress_words",
     "request_card",
     "short_folder",
@@ -117,6 +122,16 @@ CHOOSE_AND_CLICK: Final = "Choose the plate and click the wells to scan."
 #: question, which names every turn the recipe makes, and the next press answers it.
 BEGIN_HEADLINE: Final = "Begin"
 BEGIN_WHY: Final = "The recipe asks for the plate and the wells first, and names every turn it will make."
+#: Why a stand that lacks something has no button (m5 §35 D6), after ``Why: `` on the card: while
+#: the run document holds no stamp the recipe is still to choose, and nothing of it has run.
+LACKS_WHY_CHOOSE: Final = (
+    "Choose another recipe in the list, or ask an expert to complete the stand: nothing "
+    "of this recipe has run."
+)
+#: The same, once a stamp fixed the recipe for this plate: choosing is no longer possible.
+LACKS_WHY_STARTED: Final = (
+    "This plate's run follows this recipe: ask an expert to complete the stand."
+)
 BENCH_LINK: Final = "Bench (experts)"
 OPEN_THE_BENCH: Final = "Open the bench"
 
@@ -156,7 +171,7 @@ def tool_state(
     dry_run: bool,
     running: str | None,
     recipe_pressed: bool = True,
-    recipe_named: bool = True,
+    lacking: bool = False,
     marked: bool = False,
     route_problem: str | None = None,
 ) -> ToolState:
@@ -189,9 +204,12 @@ def tool_state(
             ``None``). An activity's name is shared by the worker's actions and the expert's
             tools, so a process that never ran the recipe has no worker to infer from it: the
             activity that goes is the operator's (D30, FM-321).
-        recipe_named: Whether the profile names the recipe's objectives. With none, the
-            ``stand`` step ends the same way at every press, and its ended screen has no
-            button (D32).
+        lacking: Whether this stand lacks something the recipe needs
+            (``StandSession.recipe_lacks``, m5 §35 D6). Then the screens ``plate``, ``focus``,
+            ``marks``, ``choice`` and ``ended`` have no button, whatever the stand's state: a
+            press could only fail the same way (a profile does not change while the service
+            runs) or write what the operator could not undo. ``going`` and ``done`` are
+            unchanged.
         marked: Whether the run document holds a mark (``StandSession.marks``): on the
             ``marks`` screen the button waits with ``NO_MARK_YET`` until it does
             (timelapse D27).
@@ -227,6 +245,8 @@ def tool_state(
         "choice": LABEL_SAVE_LIST,
         "ended": LABEL_TRY_AGAIN,
     }
+    if lacking:
+        return ToolState(screen, step, None if ask is None else ask.key, None)
     blocked = ""
     if running is not None and not (
         running == LIVE_ACTIVITY and screen in ("focus", "marks")
@@ -239,10 +259,6 @@ def tool_state(
     label: str | None = labels[screen] if connected else LABEL_CONNECT
     if connected and screen == "plate" and ask is None and _no_stamp(timeline):
         label = LABEL_BEGIN
-    elif connected and screen == "ended" and key == STAND_STEP and not recipe_named:
-        # The stand step's check says the profile names no objectives at every press: the
-        # profile does not change while the service runs, so *Try again* is a dead end (D32).
-        label = None
     return ToolState(
         screen,
         step,
@@ -310,6 +326,25 @@ def request_card(
             f"Why: {asked.why}" if asked.why else "",
         )
     return RequestCard(text or CHOOSE_AND_CLICK, (), press, "")
+
+
+def lacks_card(title: str, lacks: Sequence[str], *, stamped: bool) -> RequestCard:
+    """The card of a stand that lacks something the recipe needs: the headline, each lack as a step, no button (m5 §35 D6).
+
+    Drawn instead of ``request_card`` on the screens ``plate``, ``focus``, ``marks`` and
+    ``choice``, from the lacks read at that tick (FM-326), never from a press's line. There is
+    no ``Press`` step: the screen has no button. The why says what the operator can do: while
+    the run document holds no stamp the recipe is still the operator's to choose, and nothing
+    of it has run; after a stamp the plate's run follows this recipe and only an expert can
+    complete the stand.
+    """
+    why = LACKS_WHY_STARTED if stamped else LACKS_WHY_CHOOSE
+    return RequestCard(
+        LACKS_HEADLINE.format(title=title),
+        tuple(lack[:1].upper() + lack[1:] for lack in lacks),
+        "",
+        f"Why: {why}",
+    )
 
 
 def still_line(running: str | None, offline: frozenset[str]) -> str:

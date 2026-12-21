@@ -209,8 +209,8 @@ them if it is not the one you run on.
 11. **An `area: ui` issue only**: look at the page you changed, with
     **`/ui-check`** (`scripts/dev/ui_snap.py`, from the worktree's `.venv`,
     `--out` your scratchpad) **on both demo stands**, `demo-sample` and then
-    `--stand demo-zeiss` (the Zeiss-like one: 33 states and 26 of them, seven
-    named with their reason, #893). Read the viewport PNGs of the states the
+    `--stand demo-zeiss` (the Zeiss-like one: 36 states and 20 of them, sixteen
+    named with their reason, #893, #868). Read the viewport PNGs of the states the
     change touches and `summary.txt` of each; a server error line or a state
     not reached that the skill does not list is a finding to fix or to put
     in the Report. The tests build the page and

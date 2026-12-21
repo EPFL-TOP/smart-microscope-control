@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+import smc.recipes.needs as needs_module
 import smc.recipes.plate_to_nis as plate_to_nis_module
 import smc.recipes.plate_to_timelapse as plate_to_timelapse_module
 import smc.recipes.shape as shape_module
@@ -30,7 +31,11 @@ from smc.plugins.slots import (
     well_geometry,
 )
 from smc.recipes import (
+    AUTOFOCUS_HOLDS,
+    HOLDER_CENTRE,
+    MAP_OBJECTIVE,
     PLATE_TO_NIS,
+    SCAN_OBJECTIVE,
     Ask,
     Connect,
     Engage,
@@ -61,6 +66,7 @@ from smc.recipes.plate_to_nis import (
     PLANES_MISSING,
     REFOCUS_PAIRS,
     SELECTOR,
+    SKIP_AT_THE_SCAN,
     SKIP_CALIBRATE_MAP,
     SKIP_PLANES,
     SKIP_SHIFT,
@@ -69,6 +75,7 @@ from smc.recipes.plate_to_nis import (
     asked_plane,
     asked_well,
     fields_pairs,
+    map_turns,
     wells_named,
 )
 from smc.recipes.shape import CHOICE_ASK, AskFor, AskTemplate, asked_for
@@ -841,6 +848,68 @@ def test_the_shift_is_skipped_when_the_profile_says_so_and_the_step_closes_witho
     assert step.closed(_facts(document=measured)) is None
     failed = _document(_record("objective-shift", status=StageStatus.failed))
     assert step.closed(_facts(document=failed)) is not None
+
+
+def test_plate_to_nis_declares_both_objectives_the_holder_and_an_autofocus_that_holds() -> (
+    None
+):
+    # m5 §35 D2: what the recipe reads of a stand, truthfully and in the order the page
+    # says it: the registration's holder, the map's engage and the focus map's question.
+    assert PLATE_TO_NIS.needs == (
+        MAP_OBJECTIVE,
+        SCAN_OBJECTIVE,
+        HOLDER_CENTRE,
+        AUTOFOCUS_HOLDS,
+    )
+    assert PLATE_TO_NIS.version == 10
+
+
+SCAN_STEPS = ("scan-objective", "focus-scan", "calibrate-scan")
+
+
+def test_the_three_steps_at_the_scan_objective_are_skipped_when_the_shift_is_not_measured() -> (
+    None
+):
+    # m5 §35 D8, §30.14 D76: with the shift not measured nothing reads the turn, the focus
+    # or the calibration at the scan objective; ``shift`` alone was skipped before.
+    skipped = _facts(measure_objective_shift=False)
+    words = SKIP_AT_THE_SCAN.format(scan=FORTY_X)
+    assert words == (
+        f"the profile's [recipe] measure_objective_shift is false, so nothing is "
+        f"measured at {FORTY_X}"
+    )
+    for key in SCAN_STEPS:
+        step = _step(key)
+        assert step.skip_when is not None, key
+        assert step.skip_when(skipped) == words, key
+        # Measured, they run.
+        assert step.skip_when(_facts()) is None, key
+    # No other step is skipped whole: the objects, the fields and the list still run.
+    others = [s.key for s in PLATE_TO_NIS.steps if s.skip_when is not None]
+    assert others == list(SCAN_STEPS)
+
+
+def test_the_first_ask_names_no_turn_to_the_scan_objective_when_the_shift_is_not_measured() -> (
+    None
+):
+    # FM-14: the ask names the turns the recipe makes and no more. With the key false the
+    # recipe never turns to the scan objective, and says what the time-lapse says, at the map
+    # objective and at another one the plate is registered at.
+    ask = _step("plate-on").actions[0]
+    assert isinstance(ask, Ask)
+    at_the_map = _facts(measure_objective_shift=False)
+    assert ask.text(at_the_map).endswith(
+        f"Going on confirms every turn the recipe makes: it turns to {TEN_X}."
+    )
+    assert map_turns(at_the_map) == f"turns to {TEN_X}"
+    elsewhere = _facts(measure_objective_shift=False, register_objective=FOUR_X)
+    assert map_turns(elsewhere) == (
+        f"turns to {TEN_X}, to {FOUR_X} to register the plate and back to {TEN_X}"
+    )
+    assert ask.text(elsewhere).endswith(f"it {map_turns(elsewhere)}.")
+    assert FORTY_X not in ask.text(elsewhere)
+    # Measured, the ask is as before: the turn to the scan objective and the shift's.
+    assert f"later to {FORTY_X}" in ask.text(_facts())
 
 
 def test_map_turns_back_to_the_map_objective_first() -> None:
@@ -1879,7 +1948,10 @@ def test_the_first_ask_names_the_turns_between_the_map_and_the_scan_objectives()
     )
     skipped = ask.text(_facts(measure_objective_shift=False))
     assert "shift" not in skipped
-    assert skipped.endswith(f"turns to {TEN_X} and later to {FORTY_X}.")
+    # The three steps at the scan objective are skipped then (m5 §35 D8): the recipe never
+    # turns there, so the ask names no turn to it (FM-14).
+    assert skipped.endswith(f"turns to {TEN_X}.")
+    assert FORTY_X not in skipped
     # The turns are the why's: a headline or a step naming one would be read as an order.
     assert ask.request is not None
     parts = ask.request(_facts())
@@ -1955,11 +2027,17 @@ def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:
         "pydantic",
         "smc.plugins.slots",
         "smc.plugins.slots.plate",
+        "smc.recipes.needs",
         "smc.recipes.plate_to_nis",
         "smc.recipes.shape",
         "smc.run",
     }
-    for module in (shape_module, plate_to_nis_module, plate_to_timelapse_module):
+    for module in (
+        needs_module,
+        shape_module,
+        plate_to_nis_module,
+        plate_to_timelapse_module,
+    ):
         tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
         found = {
             alias.name

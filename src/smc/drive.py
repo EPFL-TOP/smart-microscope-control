@@ -46,9 +46,11 @@ from smc.hardware.microscope import (
     describe_autofocus,
 )
 from smc.hardware.safety import SEGMENT_END_TOLERANCE_UM, ZFrame
+from smc.recipes.needs import StandSide
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
+    from smc.hardware.profile import Profile
     from smc.plugins.objectives import TurnCeiling
 
 __all__ = [
@@ -65,6 +67,7 @@ __all__ = [
     "read_autofocus",
     "read_autofocus_offset",
     "read_in_range",
+    "recipe_stand_side",
     "set_autofocus_offset",
     "set_condenser",
     "set_objective",
@@ -727,6 +730,26 @@ def read_autofocus(microscope: Microscope) -> AutofocusReading:
         if causes:
             text += f" ({'; '.join(dict.fromkeys(causes))})"
     return AutofocusReading(text, state.autofocus_engaged, known)
+
+
+def recipe_stand_side(profile: Profile, stand: Microscope | None) -> StandSide:
+    """The five facts a recipe's needs read, from the profile and the stand (m5 §35 D3).
+
+    The worker builds the same value from its facts (``RecipeFacts.stand_side``); the tool
+    and ``smc recipes check`` build it here, so that the three judge one value with
+    ``smc.recipes.needs.lacks``. The autofocus is read through its capability,
+    ``can_engage()``, a constant that reads no device (m4 §11.9, ADR-0003), so that this is
+    safe at every tick of the page (FM-145); a stand with no autofocus, or none open, cannot
+    engage. ``stand`` ``None`` is a closed stand: only the profile's needs are judged then.
+    """
+    autofocus = None if stand is None else stand.get(Autofocus)
+    return StandSide(
+        connected=stand is not None,
+        map_objective=profile.recipe.map_label,
+        scan_objective=profile.recipe.scan_objective,
+        holder_centre_um=profile.holder.plate_centre_xy_um,
+        autofocus_can_engage=autofocus is not None and autofocus.can_engage(),
+    )
 
 
 def read_in_range(microscope: Microscope) -> str:
