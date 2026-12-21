@@ -1,0 +1,245 @@
+"""The rough demo-sample stand: the Ti2-E's measured misbehaviours on one fake, at once (m1 §8, #1066).
+
+Each catalogue entry is observable on ``rough_core``'s core, with the value the stand
+gave, and gone when ``[rough] off`` names it. The probes below are the one place that
+says how each is seen; a new entry without a probe fails here. No Micro-Manager is
+loaded.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from smc.hardware.errors import ProfileError
+from smc.hardware.profile import RoughSection
+from smc.testing.fakes import FakeCore
+from smc.testing.rough_stand import (
+    CATALOGUES,
+    NIKON_TI2,
+    Misbehaviour,
+    rough_core,
+    rough_lines,
+)
+
+TEN = "Nikon 10X S Fluor"
+FORTY = "Nikon 40X Plan Fluor ELWD"
+NAMES = (
+    "z-move-unlocks",
+    "z-lands-off",
+    "z-read-stale",
+    "turn-reads-500",
+    "turn-sets-offset",
+    "offset-whole-units",
+    "stop-refused",
+    "property-read-stale",
+)
+
+
+def _section(*off: str) -> RoughSection:
+    return RoughSection(like="nikon-ti2", off=off)
+
+
+def _refused(call: Callable[[], object]) -> bool:
+    try:
+        call()
+    except RuntimeError:
+        return True
+    return False
+
+
+# --- how each misbehaviour is seen, on a core of its own -----------------------------
+
+
+def _z_move_unlocks(core: FakeCore) -> object:
+    core.enableContinuousFocus(True)
+    core.setPosition("Z", 1.0)
+    return core.isContinuousFocusEnabled()
+
+
+def _z_lands_off(core: FakeCore) -> object:
+    reads = []
+    for target in range(1, 9):
+        core.setPosition("Z", float(target))
+        reads.append((core.getPosition("Z"), core.getPosition("Z")))
+    return reads
+
+
+def _z_read_stale(core: FakeCore) -> object:
+    for target in range(1, 32):
+        core.setPosition("Z", float(target))
+    return (core.getPosition("Z"), core.getPosition("Z"))
+
+
+def _turn_reads_500(core: FakeCore) -> object:
+    core.setPosition("Z", 5.0)
+    core.setStateLabel("Objective", FORTY)
+    return (core.getPosition("Z"), core.getPosition("Z"))
+
+
+def _turn_sets_offset(core: FakeCore) -> object:
+    core.setStateLabel("Objective", FORTY)
+    at_the_40x = core.getAutoFocusOffset()
+    core.setStateLabel("Objective", TEN)
+    return (at_the_40x, core.getAutoFocusOffset())
+
+
+def _offset_whole_units(core: FakeCore) -> object:
+    core.setAutoFocusOffset(7927.5)
+    return core.getAutoFocusOffset()
+
+
+def _stop_refused(core: FakeCore) -> object:
+    return (_refused(lambda: core.stop("XY")), _refused(lambda: core.stop("Z")))
+
+
+def _property_read_stale(core: FakeCore) -> object:
+    core.setExposure(25.0)
+    return (core.getExposure(), core.getExposure())
+
+
+#: name -> (what is seen, the value on the rough stand, the demo's value).
+PROBES: dict[str, tuple[Callable[[FakeCore], object], Any, Any]] = {
+    "z-move-unlocks": (_z_move_unlocks, False, True),
+    "z-lands-off": (
+        _z_lands_off,
+        [(float(k), float(k)) for k in range(1, 8)] + [(16.0, 16.0)],
+        [(float(k), float(k)) for k in range(1, 9)],
+    ),
+    "z-read-stale": (_z_read_stale, (30.0, 31.0), (31.0, 31.0)),
+    "turn-reads-500": (_turn_reads_500, (500.0, 5.0), (5.0, 5.0)),
+    "turn-sets-offset": (_turn_sets_offset, (17794.0, 9370.0), (0.0, 0.0)),
+    "offset-whole-units": (_offset_whole_units, 7927.0, 7927.5),
+    "stop-refused": (_stop_refused, (True, True), (False, False)),
+    "property-read-stale": (_property_read_stale, (10.0, 25.0), (25.0, 25.0)),
+}
+
+
+def test_the_catalogue_is_the_eight_misbehaviours_the_design_lists_in_its_order() -> (
+    None
+):
+    assert tuple(entry.name for entry in NIKON_TI2) == NAMES
+    assert CATALOGUES == {"nikon-ti2": NIKON_TI2}
+    # A new entry needs a probe here, or it is switched on and never seen.
+    assert set(PROBES) == set(NAMES)
+
+
+def test_every_misbehaviour_has_a_unique_name_and_names_the_issue_that_measured_it() -> (
+    None
+):
+    names = [entry.name for entry in NIKON_TI2]
+    assert len(set(names)) == len(names)
+    for entry in NIKON_TI2:
+        assert isinstance(entry, Misbehaviour)
+        assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", entry.name), entry.name
+        assert re.search(r"#\d+", entry.measured), entry.name
+        for line in (entry.does, entry.measured, entry.assumed):
+            assert "\n" not in line
+        assert entry.does
+        assert entry.measured
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_each_misbehaviour_is_on_in_the_rough_core(name: str) -> None:
+    probe, on, _ = PROBES[name]
+
+    assert probe(rough_core(_section())) == on
+
+
+def test_the_z_misbehaviours_come_one_move_in_eight_and_one_in_thirty_one() -> None:
+    # D4: owed after every move, the late and the stale read together lose all 31
+    # planes of a sweep; at the stand they were one move in 8 and one in 504.
+    core = rough_core(_section())
+    first_reads = []
+    for target in range(1, 33):
+        core.setPosition("Z", float(target))
+        first_reads.append(core.getPosition("Z"))
+
+    late = [k for k in range(1, 33) if first_reads[k - 1] == k + 8.0]
+    stale = [k for k in range(1, 33) if first_reads[k - 1] == k - 1.0]
+    assert late == [8, 16, 24, 32]
+    assert stale == [31]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_misbehaviour_named_off_is_left_off(name: str) -> None:
+    probe, _, demo = PROBES[name]
+    core = rough_core(_section(name))
+
+    assert probe(core) == demo
+    # The others are still on: one name leaves one entry, not the stand.
+    for other in NAMES:
+        if other != name:
+            other_probe, other_on, _ = PROBES[other]
+            assert other_probe(rough_core(_section(name))) == other_on, other
+
+
+def test_with_every_misbehaviour_off_the_core_behaves_as_the_demo() -> None:
+    for name in NAMES:
+        probe, _, demo = PROBES[name]
+        assert probe(rough_core(_section(*NAMES))) == demo, name
+    core = rough_core(_section(*NAMES))
+    assert core.quirk_z_move_disables_autofocus is False
+    assert core.stop_refused == set()
+
+
+def test_each_call_builds_a_new_core_that_starts_from_the_knobs_start() -> None:
+    first = rough_core(_section())
+    for target in range(1, 8):
+        first.setPosition("Z", float(target))
+    second = rough_core(_section())
+
+    assert second is not first
+    # The first core has counted seven sets, the second none: its eighth set is the
+    # one that reads off, not its first.
+    first.setPosition("Z", 8.0)
+    assert first.getPosition("Z") == 16.0
+    second.setPosition("Z", 1.0)
+    assert second.getPosition("Z") == 1.0
+
+
+def test_an_unknown_name_in_off_is_refused_with_the_catalogues_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_: object, **__: object) -> FakeCore:
+        raise AssertionError("a core was built before the name was refused")
+
+    monkeypatch.setattr(FakeCore, "demo_like", boom)
+
+    with pytest.raises(ProfileError) as caught:
+        rough_core(_section("stop-refused", "z-lands-of"))
+
+    message = str(caught.value)
+    assert "'z-lands-of'" in message
+    assert "'stop-refused'" not in message
+    assert "[rough] off" in message
+    for name in NAMES:
+        assert name in message
+
+
+def test_rough_lines_name_each_misbehaviour_its_source_and_what_is_off() -> None:
+    lines = rough_lines(_section("stop-refused"))
+
+    assert lines[0] == (
+        "Rough: FakeCore's copy of the demo devices (no adapter is loaded), with "
+        "nikon-ti2's misbehaviours that have a fake on at once:"
+    )
+    assert len(lines) == 1 + len(NIKON_TI2) + 1
+    for entry, line in zip(NIKON_TI2, lines[1:-1], strict=True):
+        if entry.name == "stop-refused":
+            assert line == "  off  stop-refused: named in [rough] off"
+            continue
+        assert line.startswith(f"  on   {entry.name}: {entry.does} (measured: ")
+        assert entry.measured in line
+        assert ("; assumed: " + entry.assumed in line) == bool(entry.assumed)
+        assert line.endswith(")")
+    assert lines[-1].startswith("  not faked yet: ")
+    assert "#1070" in lines[-1]
+
+
+def test_rough_lines_refuse_an_unknown_name_as_the_core_does() -> None:
+    with pytest.raises(ProfileError, match="z-lands-of"):
+        rough_lines(_section("z-lands-of"))
