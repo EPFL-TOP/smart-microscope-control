@@ -16680,8 +16680,9 @@ on an Apple laptop, with throwaway scripts outside the repository and one throwa
   line for the edge (`shift_words`, a `TextPane` of the view's like the others): the shift in µm, the best match as `{ratio:.1f}
   times the next ({asked:g} asked)` (`MIN_TEXTURE_RATIO`) and the correlation `{peak:.2f}`; `SHIFT_WALKED` when the stage moved
   1 µm or more between the two frames (`ShiftEdge.moved_um`: the second objective walked, the stage's repeatability is in
-  this edge); `SHIFT_PLATE` with the distance, in µm, from the shift the list adds (`result.shift_xy_um`, the plate's), when the
-  plate has one. Where the wall lies is in the select (D7) and in the title, from the side and the flips (`wall_on_screen`).
+  this edge); `SHIFT_PLATE` with the distance, in µm, from the shift the list adds, when it adds one: the offset `offset_for` gives
+  (the list's own rule, the one `_shift_line` reads, so that the words and the list cannot disagree), none when the
+  list adds none. Where the wall lies is in the select (D7) and in the title, from the side and the flips (`wall_on_screen`).
 - **D6. When a picture is read and drawn.** On the server's loop, when the view is *The shift* and the key `(the record's
   started and finished stamps, well, side, applied, flips)` differs from the drawn one, never at a tick that finds it
   equal (FM-145). The two frames are read with `read_edge_frame` from the run folder by the record's own names:
@@ -16793,6 +16794,7 @@ def draw_edge(
     *,
     applied: bool,
     flips: MapFlips,
+    list_adds_xy_um: tuple[float, float] | None,
 ) -> EdgePicture:
     """Never raises for a record or a file: every failure is the picture's words (D4, D6)."""
 ```
