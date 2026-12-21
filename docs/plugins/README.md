@@ -53,7 +53,9 @@ a Z-stack, and the move to the sharpest plane; it switches the autofocus off for
 sweep and locks it again), [`well-planes`](well-planes.md) (each well's plane of cells
 at the map objective, taken as an autofocus offset and confirmed by the operator in the
 well; the scan's `well_offsets` engages each well at it), [`density`](density.md) (the cells of each
-well and class, divided by the area that was imaged), [`route`](route.md) (the
+well and class, divided by the area that was imaged), [`well-objects`](well-objects.md) (the
+objects of each scanned well, proposed from its stitched picture, to be visited and ticked as
+the list to image), [`route`](route.md) (the
 fields that hold the most cells of the wanted classes, then the shortest route
 through them), [`report`](report.md) (one static HTML file: the plate's density
 per class, the cells and fields of each well, and the route),
@@ -228,8 +230,8 @@ $ smc run scan-plan -p demo-sample --preset weekly --run-doc next.json   # next.
 
 `smc run NAME --offline --run-doc RUN_DOC` runs a plugin that never drives the stand on a run
 folder copied to another computer, with no Micro-Manager and no stand opened, so that a
-collaborator runs the same tools as the stand on a dataset. The five plugins that do it are
-`cells`, `density`, `route`, `report` and `nis-export` (`smc run --list` does not mark them; a
+collaborator runs the same tools as the stand on a dataset. The six plugins that do it are
+`cells`, `density`, `route`, `report`, `nis-export` and `well-objects` (`smc run --list` does not mark them; a
 plugin's class sets `offline = True`, and a third-party plugin may).
 
 ```text

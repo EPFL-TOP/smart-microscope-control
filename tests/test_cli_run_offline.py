@@ -5,7 +5,7 @@ so an operator's environment never reaches a test (FM-40). Every command here ru
 under ``no_stand``: no microscope may be opened, from a profile or from a core, and
 no Micro-Manager install is found, so a command that opened a stand and swallowed
 the ``CoreError`` would still fail. Test plugins are classes of this module, put in
-the registry through ``entry_points``; the five installed offline plugins are
+the registry through ``entry_points``; the six installed offline plugins are
 looked at through the registry as installed. The working directory is the
 repository's, where ``profiles/`` is: the recorded profile is looked up by name.
 
@@ -266,7 +266,7 @@ def _installed() -> dict[str, Plugin[Any, Any]]:
     return {name: entry.plugin for name, entry in discover().plugins.items()}
 
 
-def test_the_five_plugins_that_never_drive_the_stand_are_the_offline_ones() -> None:
+def test_the_six_plugins_that_never_drive_the_stand_are_the_offline_ones() -> None:
     # The installed registry, not this module's: the entry points of the project.
     assert importlib.metadata.entry_points(group=GROUP)
     plugins = _installed()
@@ -275,7 +275,14 @@ def test_the_five_plugins_that_never_drive_the_stand_are_the_offline_ones() -> N
         name for name, plugin in plugins.items() if getattr(plugin, "offline", False)
     )
 
-    assert offline == ["cells", "density", "nis-export", "report", "route"]
+    assert offline == [
+        "cells",
+        "density",
+        "nis-export",
+        "report",
+        "route",
+        "well-objects",
+    ]
     # The attribute is a real True, as the command reads it (`is True`).
     assert all(plugins[name].offline is True for name in offline)  # type: ignore[attr-defined]
 
