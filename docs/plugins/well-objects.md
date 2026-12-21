@@ -37,6 +37,9 @@ A stand tunes the defaults for its own sample with a `[suggest.well-objects]` ta
 profile, as it does for any tool. A stop (Ctrl-C) ends the stage between two wells; nothing
 is kept and a re-run starts over.
 
+The tool is new: a microscope PC updated with `git pull` sees it only after `pip install -e .`
+in the smc folder; until then `smc run` answers `no plugin named 'well-objects'`.
+
 ## What it does, well by well
 
 1. **The picture.** The well's frames are laid on one canvas (the arithmetic of the page's

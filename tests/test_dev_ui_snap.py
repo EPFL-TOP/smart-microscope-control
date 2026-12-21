@@ -8772,9 +8772,12 @@ def test_the_tool_walk_on_demo_zeiss_scans_the_wells_with_the_pair_of_the_zeiss_
 ) -> None:
     # The tool has no preset control, so the walk serves a copy of the profile whose scan-plan
     # suggestion is the preset's pair: the copy and the preset are one fact, pinned here.
-    import tomllib
-
     from smc.hardware.profile import Profile
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover - exercised on the 3.10 CI job
+        import tomli as tomllib
 
     preset = tomllib.loads(
         (snap.PROFILES_DIR / "presets" / f"{snap.EMBRYO_PRESET}.toml").read_text(

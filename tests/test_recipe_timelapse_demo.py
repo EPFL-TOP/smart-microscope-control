@@ -24,6 +24,7 @@ step itself is #1073's and is not walked there.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 import time
@@ -65,6 +66,7 @@ from smc.run import (
     Mark,
     RecipeEvent,
     RunDocument,
+    RunDocumentError,
     StageStatus,
     ordered_marks,
     write_stage,
@@ -627,6 +629,109 @@ def test_proposals_of_a_new_map_replace_the_unticked_and_keep_the_ticked(
     assert all(m.proposed for m in fresh)
     assert {m.name for m in fresh}.isdisjoint({"B2_1", "B2_3", "B3_1", "B3_2", "B3_3"})
     assert len(after) == 7
+
+
+def test_a_record_that_cannot_be_adopted_leaves_the_marks_and_the_attempt_as_they_were_and_says_why(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D47, FM-125, FM-98, FM-300: the record is read as data. A record that is stale, a document
+    # that cannot be read and a write that fails each adopt nothing and say why in the log; the
+    # attempt stays unwritten when the write failed, so that the recipe's `proposals` step finds
+    # the objects not adopted (`PROPOSALS_AGAIN`) and *Try again* runs the plugin again.
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    caplog.set_level(logging.WARNING, logger="smc.ui.session")
+    before = page.marks()
+    attempt = RunDocument.load(page.run_doc).marks_proposed_from
+    assert len(before) == 6
+    assert attempt is not None
+    session = page.session
+
+    # A record that reads its inputs from an earlier run: nothing is written.
+    with monkeypatch.context() as stale:
+        stale.setattr(
+            session,
+            "unusable",
+            lambda doc, slot, reader=None: "it read its inputs from an earlier run",
+        )
+        session._adopt_proposals()
+    assert page.marks() == before
+    assert (
+        "the proposals were not adopted: well-objects: it read its inputs from an "
+        "earlier run"
+    ) in caplog.text
+
+    # A document that cannot be read.
+    caplog.clear()
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(
+            session,
+            "document",
+            lambda: (RunDocument.load(page.run_doc), "the file is locked"),
+        )
+        session._adopt_proposals()
+    assert page.marks() == before
+    assert "the proposals were not adopted: run document: the file is locked" in (
+        caplog.text
+    )
+
+    # A write that fails: the marks and the attempt stay as they were.
+    caplog.clear()
+
+    def refused(path: Path, marks: Any, attempt: str) -> None:
+        raise RunDocumentError(path, "the disk is full")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("smc.ui.session.write_proposed_marks", refused)
+        session._adopt_proposals()
+    assert page.marks() == before
+    assert RunDocument.load(page.run_doc).marks_proposed_from == attempt
+    assert (
+        "the proposals were not adopted: the marks were not written: the disk is full"
+    ) in caplog.text
+
+
+def test_a_proposal_within_merge_um_of_a_mark_the_operator_placed_is_not_added(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # D47: the object found again beside a mark the operator placed is that mark, not a second
+    # one; the radius is the plugin's `merge_um` as the record holds it. An object 400 um from the
+    # hand mark is within 700, one past 700 is added. (The new-map test above places its hand
+    # mark far from every object, so it would pass with any radius.)
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    result = WellObjectsResult.model_validate(
+        RunDocument.load(page.run_doc).stages["well-objects"].result
+    )
+    target = next(o for o in result.objects if o.well == "B3")
+    assert " marked at " in page.click_mark(
+        "B3", target.x_um + 400.0, target.y_um, radius_um=1.0
+    )
+    hand = page.marks()[-1]
+    assert hand.ticked
+    assert not hand.proposed
+
+    page.session._adopt_proposals()
+
+    after = [m for m in page.marks() if m.well == "B3"]
+    merge_um = 700.0
+    beyond = [
+        o
+        for o in result.objects
+        if o.well == "B3"
+        and math.hypot(o.x_um - hand.x_um, o.y_um - hand.y_um) > merge_um
+    ]
+    within = [o for o in result.objects if o.well == "B3"]
+    assert len(beyond) < len(within), "the hand mark is within 700 um of an object"
+    proposals = [m for m in after if m.proposed and not m.ticked]
+    assert len(proposals) == len(beyond)
+    assert all(
+        math.hypot(m.x_um - hand.x_um, m.y_um - hand.y_um) > merge_um for m in proposals
+    )
 
 
 def test_a_stop_in_the_wells_scan_on_demo_zeiss_ends_the_step_stopped_and_the_next_click_continues_it(

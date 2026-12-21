@@ -6570,7 +6570,7 @@ class StandSession:
             self._remember_marks(path, written)
         log.info(
             "%d proposed objects adopted as marks (%d unticked proposals of before dropped, "
-            "%d left out near a mark, %d on no field or no Z)",
+            "%d left out near a mark, %d on no field, no Z or an unlocked frame)",
             counts["added"],
             counts["dropped"],
             counts["near"],

@@ -1626,12 +1626,19 @@ def test_ordered_marks_go_by_well_in_plate_order_then_number() -> None:
         _mark("B1_1"),
         _mark("A2_1"),
         _mark("AA1_1"),
+        _mark("B2_10"),
+        _mark("B2_9"),
+        _mark("B2_2"),
     ]
+    # The number is a number, not text: "B2_9" before "B2_10" (a name sort puts "B2_10" first).
     assert [m.name for m in ordered_marks(marks)] == [
         "A2_1",
         "A2_3",
         "A10_1",
         "B1_1",
+        "B2_2",
+        "B2_9",
+        "B2_10",
         "AA1_1",
     ]
     assert ordered_marks([]) == ()

@@ -244,6 +244,58 @@ def test_an_object_whose_centre_is_on_an_unimaged_pixel_is_left_out() -> None:
         assert picture.imaged[round(row), round(col)]
 
 
+def test_a_hole_in_a_dense_map_is_not_an_object_though_it_is_the_darkest_part_of_the_picture() -> (
+    None
+):
+    # D46: a field the scan did not image (a frame that could not be read) is zeros in the
+    # picture, a dark patch of the size of a field in the middle of bright neighbours: the
+    # detector sees it as an object, and a proposal there is a visit to a place with no data.
+    # The two defences each hold it back: the median fill (the hole is not dark) and the
+    # check of the object's centre (it is not on an imaged pixel). The two frames of the test
+    # above are too far apart to make a dark patch at all.
+    um_per_px = picture_of([]).canvas.um_per_px
+    frames = [
+        frame
+        for frame in grid_frames([(-1200.0, -1000.0, 400.0)])
+        if (frame[1], frame[2]) != (0.0, 0.0)
+    ]
+    picture = well_picture(
+        frames, well=WELL, matrix_um_per_px=MATRIX, max_px=PICTURE_PX
+    )
+    col, row = picture.canvas.px_of(0.0, 0.0)
+    assert not picture.imaged[round(row), round(col)]
+
+    found = find_objects(picture, well=WELL, params=params())
+
+    assert len(found) == 1
+    assert math.hypot(found[0].x_um + 1200.0, found[0].y_um + 1000.0) <= 2 * um_per_px
+
+
+def test_an_object_beside_a_hole_is_found_where_it_is_and_not_swallowed_by_the_hole() -> (
+    None
+):
+    # The median fill is what keeps a real object that touches a field the scan did not image: the
+    # zeros of the hole are as dark as the object and, left in, make one blob of the two, which
+    # the band or the centre check then drops (measured: the disc is lost at 350 and 450 um from
+    # the hole's centre without the fill, found with it). The check of the object's centre is a
+    # second line behind the fill: no test here reaches it alone, since once the hole is filled a
+    # centre on an unimaged pixel needs an object shaped round the hole.
+    um_per_px = picture_of([]).canvas.um_per_px
+    frames = [
+        frame
+        for frame in grid_frames([(450.0, 0.0, 300.0)])
+        if (frame[1], frame[2]) != (0.0, 0.0)
+    ]
+    picture = well_picture(
+        frames, well=WELL, matrix_um_per_px=MATRIX, max_px=PICTURE_PX
+    )
+
+    found = find_objects(picture, well=WELL, params=params())
+
+    assert len(found) == 1
+    assert math.hypot(found[0].x_um - 450.0, found[0].y_um) <= 2 * um_per_px
+
+
 def test_at_most_max_per_well_are_kept_deepest_first() -> None:
     # Three discs of one size: the pictures' mean over two frames dims the one in an overlap
     # less than the others, so the order is the depth's, and the cut keeps the deepest.

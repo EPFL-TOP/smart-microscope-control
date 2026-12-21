@@ -253,6 +253,30 @@ def test_a_proposal_off_every_field_or_on_a_frame_with_no_z_is_not_added() -> No
     assert counts["off_field"] == 1
 
 
+def test_a_proposal_on_a_frame_whose_focus_was_unlocked_is_left_out_but_a_click_keeps_its_z() -> (
+    None
+):
+    # FM-154: on an `unlocked` frame the autofocus was searching, so the Z is wherever the search
+    # had got to; `cells` and `route` skip such a frame. A proposal is the program's and is not
+    # placed on it, a click is a person's choice at the mosaic and keeps the Z it always had.
+    unlocked = _frame("B2_0000", -950.0).model_copy(update={"focus": "unlocked"})
+    marks, counts = adopt_proposals(
+        (),
+        {},
+        [_object("B2", 0.0, 0.0)],
+        frames=[unlocked],
+        fields=_everywhere(),
+        merge_um=700.0,
+    )
+    assert marks == ()
+    assert counts["off_field"] == 1
+    assert field_z_um([unlocked], "B2_0000") == -950.0
+    assert field_z_um([unlocked], "B2_0000", skip_unlocked=True) is None
+    # The frame beside it, locked, is taken as before.
+    locked = _frame("B2_0001", 12.5).model_copy(update={"focus": "locked"})
+    assert field_z_um([unlocked, locked], "B2_0001", skip_unlocked=True) == 12.5
+
+
 def test_a_proposal_takes_the_z_a_click_at_the_same_point_would() -> None:
     # D24: one field rule and one Z rule, so that a proposed mark is where a clicked one is.
     field = _field("B2_0000")

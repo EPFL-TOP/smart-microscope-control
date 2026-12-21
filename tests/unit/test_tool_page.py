@@ -111,7 +111,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
-from smc.ui.marks import NO_FRAME_HERE, THUMB_PX
+from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, TextPane, plate_drawing
@@ -5669,6 +5669,99 @@ def test_a_card_shows_the_crop_of_its_well_cut_from_the_picture_in_memory(
 
     assert view._thumbs["B2_1"][4] is kept
     assert view.sheet.objects[0][0].object is not None
+
+
+def _png_of(crop: np.ndarray) -> list[list[int]]:
+    """A card's crop as the browser gets it: encoded as a PNG and decoded again."""
+    buffer = io.BytesIO()
+    Image.fromarray(crop).save(buffer, format="PNG")
+    return np.asarray(Image.open(io.BytesIO(buffer.getvalue()))).tolist()  # type: ignore[no-any-return]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    "flips",
+    [MapFlips(), MapFlips(x=True), MapFlips(y=True), MapFlips(x=True, y=True)],
+    ids=["none", "x", "y", "both"],
+)
+def test_a_card_is_the_crop_of_the_picture_as_drawn_under_the_maps_flips(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, flips: MapFlips
+) -> None:
+    # D53: the card shows the object as the mosaic beside it does, so its crop is cut from the
+    # picture flipped as the maps are, around the mark's point placed with the same flips. The
+    # pure `thumbnail` is tested under each flip; this is the page's wiring of it (mutants that
+    # dropped the flipped picture or the flips of the call passed every page test, which all ran
+    # with the identity).
+    view, plan = _marks_view(page, monkeypatch, flips)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    distinct = 0
+    for card, name in zip(view.sheet.objects, ["B2_1", "B2_2", "B3_1"], strict=True):
+        mark = next(m for m in page.marks() if m.name == name)
+        picture = mosaics.picture(mark.well)
+        assert picture is not None
+        expected = thumbnail(
+            drawn_grey(picture, flips), picture.canvas, flips, mark.x_um, mark.y_um
+        )
+        shown = np.asarray(Image.open(io.BytesIO(card[0].object))).tolist()
+        assert shown == _png_of(expected), name
+        plain = thumbnail(
+            drawn_grey(picture, NO_FLIPS),
+            picture.canvas,
+            NO_FLIPS,
+            mark.x_um,
+            mark.y_um,
+        )
+        distinct += _png_of(plain) != _png_of(expected)
+    # Not vacuous: under a flip at least one card differs from the identity's.
+    assert distinct > 0 or flips == NO_FLIPS
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_cards_crop_is_cut_again_for_a_new_picture_a_moved_point_or_other_flips(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D53: kept while the picture, the mark's point and the flips are the same, and only then.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    mark = next(m for m in page.marks() if m.name == "B2_1")
+    picture = mosaics.picture(mark.well)
+    assert picture is not None
+    first = view._thumb_png(mark, mosaics, NO_FLIPS, {})
+    assert first is not None
+    assert view._thumb_png(mark, mosaics, NO_FLIPS, {}) is first
+
+    # A picture that is another array (a map scanned again) gives another crop. One array, held
+    # by the test, so that the picture is the same one at every call below.
+    turned = dataclasses.replace(
+        picture, grey=np.ascontiguousarray(picture.grey[::-1, ::-1])
+    )
+    other = SimpleNamespace(picture=lambda well: turned)
+    again = view._thumb_png(mark, other, NO_FLIPS, {})
+    assert again is not None
+    assert again is not first
+    expected = thumbnail(
+        np.ascontiguousarray(picture.grey[::-1, ::-1]),
+        picture.canvas,
+        NO_FLIPS,
+        mark.x_um,
+        mark.y_um,
+    )
+    assert np.asarray(Image.open(io.BytesIO(again))).tolist() == _png_of(expected)
+
+    # The same picture and flips with the mark's point moved: cut again, around the new point.
+    moved = mark.model_copy(update={"x_um": mark.x_um + 300.0})
+    assert view._thumb_png(moved, other, NO_FLIPS, {}) is not again
+
+    # The same picture and point under other flips: cut again (the picture is drawn flipped).
+    flipped = view._thumb_png(moved, other, MapFlips(x=True), {})
+    assert flipped is not None
+    assert flipped != view._thumb_png(moved, other, NO_FLIPS, {})
 
 
 @pytest.mark.usefixtures("a_marks_question")

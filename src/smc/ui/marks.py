@@ -122,14 +122,22 @@ def mark_near(
     return best
 
 
-def field_z_um(frames: Sequence[ScanFrame], field: str) -> float | None:
+def field_z_um(
+    frames: Sequence[ScanFrame], field: str, *, skip_unlocked: bool = False
+) -> float | None:
     """The Z the scan read back with ``field``'s frame; ``None`` when it has none or read none (D24).
 
     The last frame of that name: a resumed scan that imaged a field again keeps its later
-    frame, which is also the one the mosaic draws over the earlier.
+    frame, which is also the one the mosaic draws over the earlier. With ``skip_unlocked`` a
+    frame whose ``focus`` is ``unlocked`` has none either: the autofocus was on and searching,
+    so its Z is wherever the search had got to (FM-154), and ``cells`` and ``route`` leave such
+    a frame out for that reason. A click is a person's choice at a mosaic and keeps the Z it
+    always had; a proposal is the program's and is not placed on a Z nobody can vouch for.
     """
     for frame in reversed(frames):
         if frame.name == field:
+            if skip_unlocked and frame.focus == "unlocked":
+                return None
             z_um = frame.z_um
             return z_um if z_um is not None and math.isfinite(z_um) else None
     return None
@@ -184,12 +192,13 @@ def adopt_proposals(
     field's Z: the rule of ``new_mark``, so that a proposed mark has the Z a click at the same
     point would give (D24). An object is left out when a mark kept lies within ``merge_um`` of it
     in its well (it is that mark, placed by hand, or already chosen), and when it lies on no
-    field or on a frame with no Z.
+    field or on a frame with no Z or whose focus was unlocked (FM-154).
 
     Returns:
         The marks, and how many were ``added``, ``dropped`` (the unticked proposals of before),
-        left out as ``near`` a kept mark and left out as ``off_field``: for the line the session
-        logs, since a proposal that vanished is otherwise a silence.
+        left out as ``near`` a kept mark and left out as ``off_field`` (on no field, no Z or an
+        unlocked frame): for the line the session logs, since a proposal that vanished is
+        otherwise a silence.
     """
     kept = [mark for mark in marks if not (mark.proposed and not mark.ticked)]
     counts = {
@@ -201,7 +210,11 @@ def adopt_proposals(
     taken = dict(given)
     for found in objects:
         field = fields(found.well, found.x_um, found.y_um)
-        z_um = None if field is None else field_z_um(frames, field.name)
+        z_um = (
+            None
+            if field is None
+            else field_z_um(frames, field.name, skip_unlocked=True)
+        )
         if field is None or z_um is None:
             counts["off_field"] += 1
             continue
