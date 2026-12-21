@@ -75,7 +75,12 @@ from smc.data import Scan, load_scan
 from smc.data.draw import UNPLACED_GREY, canvas_of
 from smc.plugins.geometry import Matrix2
 from smc.plugins.nis_export.plugin import offset_for
-from smc.plugins.slots import NisExportResult, ObjectiveShiftResult, RouteResult
+from smc.plugins.slots import (
+    NisExportResult,
+    ObjectiveShiftResult,
+    RouteResult,
+    WallSide,
+)
 from smc.recipes import RECIPES, lacks_line, timeline_summary
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
 from smc.recipes.plate_to_timelapse import (
@@ -126,6 +131,19 @@ from smc.ui.plate_page import (
     status_line,
 )
 from smc.ui.session import _file_path
+from smc.ui.shift_overlay import (
+    SHIFT_APPLIED,
+    SHIFT_APPLIED_NAME,
+    SHIFT_EDGE_NAME,
+    SHIFT_SWITCH,
+    SHIFT_SWITCH_NAME,
+    SHIFT_ZOOM_HINT,
+    EdgeChoice,
+    default_edge,
+    draw_edge,
+    edge_choices,
+    legend_of,
+)
 from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
@@ -865,6 +883,11 @@ def _mmss(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02d}"
 
 
+def _shift_value(well: str, side: WallSide) -> str:
+    """The value of the edge select's option: the well and the side, the two that name an edge of the record (m5 §37 D7)."""
+    return f"{well} {side}"
+
+
 def _well_option(well: str, fields: int, objects: int) -> str:
     """One well's entry of the choice's select (D6): its fields and the objects they hold, or that it has none."""
     if fields == 0:
@@ -1037,6 +1060,24 @@ class ToolView:
         self._band_drawn: float | None = None
         self._choice_error = ""
         self._syncing_choice_well = False
+        #: The choice screen's second view, *The shift* (m5 §37, #1056): the latest
+        #: ``objective-shift`` record as the last refresh read it (``_shift_result``, parsed again
+        #: only when its stamps change, ``_shift_key``), whether the right half shows its overlay
+        #: (``_shift_view``), the edge drawn as ``(well, side)`` and whether the operator chose
+        #: it, whether the frames are drawn without the shift (``_shift_without``), the options
+        #: the select holds, and what the last drawing was of (``_shift_drawn``). All of one
+        #: document and of one view of it, forgotten with the document and on leaving the
+        #: screen (FM-151); every write of the three widgets is under ``_syncing_shift``.
+        self._shift_result: ObjectiveShiftResult | None = None
+        self._shift_key: tuple[Any, ...] | None = None
+        self._shift_view = False
+        self._shift_edge: tuple[str, WallSide] | None = None
+        self._shift_edge_chosen = False
+        self._shift_without = False
+        self._shift_options: tuple[tuple[str, str], ...] = ()
+        self._shift_by_value: dict[str, tuple[str, WallSide]] = {}
+        self._shift_drawn: tuple[Any, ...] | None = None
+        self._syncing_shift = False
         #: Set while the tool writes the band's input itself (a tick that finds a new band in
         #: use): the input's handler is the tick's own next line, and run by the write it would
         #: take the line of the last press away (``_guarded``).
@@ -1354,12 +1395,44 @@ class ToolView:
             align="start",
             css_classes=[CHOICE_LAYERS_NAME],
         )
+        # The second view of the choice's picture (m5 §37 D1, D3, D7): the switch between *The
+        # fields* and *The shift*, the edge's select and the toggle that takes the shift off the
+        # frames. Hidden until the screen offers them; each Panel object is in one place only, the
+        # image's bar, and the well select and layers of the fields' view are hidden in this one.
+        self.shift_switch = pn.widgets.RadioButtonGroup(
+            options=list(SHIFT_SWITCH),
+            value=SHIFT_SWITCH[0],
+            visible=False,
+            align="start",
+            css_classes=[SHIFT_SWITCH_NAME],
+        )
+        self.shift_edge = pn.widgets.Select(
+            label="",
+            options={},
+            visible=False,
+            width=300,
+            align="start",
+            css_classes=[SHIFT_EDGE_NAME],
+        )
+        self.shift_applied = pn.widgets.RadioButtonGroup(
+            options=list(SHIFT_APPLIED),
+            value=SHIFT_APPLIED[0],
+            visible=False,
+            align="start",
+            css_classes=[SHIFT_APPLIED_NAME],
+        )
         self.legend_line = _prose()
         self.legend_line.visible = False
         self.zoom_hint = _prose()
         self.zoom_hint.visible = False
+        #: The edge's own line in the shift view (D5): its shift and match, or why it has none.
+        self.shift_words = _prose()
+        self.shift_words.visible = False
         self.choice_below = pn.Column(
-            self.legend_line, self.zoom_hint, sizing_mode="stretch_width"
+            self.legend_line,
+            self.zoom_hint,
+            self.shift_words,
+            sizing_mode="stretch_width",
         )
 
         for step in JOG_STEPS_UM:
@@ -1426,6 +1499,15 @@ class ToolView:
         )
         self.choice_layers.param.watch(
             self._guarded(lambda event: self.on_choice_layers(event.new)), "value"
+        )
+        self.shift_switch.param.watch(
+            self._guarded(lambda event: self.on_shift_switch(event.new)), "value"
+        )
+        self.shift_edge.param.watch(
+            self._guarded(lambda event: self.on_shift_edge(event.new)), "value"
+        )
+        self.shift_applied.param.watch(
+            self._guarded(lambda event: self.on_shift_applied(event.new)), "value"
         )
 
         self.plate_screen = pn.Column(
@@ -1517,8 +1599,11 @@ class ToolView:
                     self.right_view,
                     self.mosaic_well,
                     self.mosaic_back,
+                    self.shift_switch,
                     self.choice_well,
                     self.choice_layers,
+                    self.shift_edge,
+                    self.shift_applied,
                     self.image_stop_button,
                 ],
                 below=[self.controls, self.choice_below],
@@ -2673,7 +2758,12 @@ class ToolView:
     def _draw_choice_safely(
         self, status: PageStatus, state: ToolState, *, picture: bool
     ) -> None:
-        """``_draw_choice`` for a tick: a failure is a line and a log, said once, and costs the tick nothing else (FM-98, FM-62)."""
+        """``_draw_choice`` for a tick: a failure is a line and a log, said once, and costs the tick nothing else (FM-98, FM-62).
+
+        The line is a warning (``_warn``): a press of the shift's select or toggle draws in its
+        own tick, and ``_guarded`` would take away, as the line of a press that worked, the
+        one that tick wrote, leaving a blank picture with no word of why.
+        """
         try:
             self._draw_choice(status, state, picture=picture)
         except Exception as exc:
@@ -2681,7 +2771,7 @@ class ToolView:
             if text != self._choice_error:
                 self._choice_error = text
                 log.exception("the choice screen of the operator's tool failed")
-                _say(self.message, f"{text} (see the server's log)")
+                self._warn(f"{text} (see the server's log)")
         else:
             self._choice_error = ""
 
@@ -2709,13 +2799,28 @@ class ToolView:
         self._sync_choice_well(wells, counts, listed=result is not None)
         self.choice_well.visible = picture and bool(wells)
         self.choice_layers.visible = picture
+        # The second view's rule is the last word on the bar's visibility (m5 §37 D1): *The
+        # shift* has its own select and toggle, and the fields' well select and layers are hidden.
+        flips = self._flips()
+        choices = self._shift_choices(screen, picture, flips)
+        shift_view = self._sync_shift_widgets(choices)
+        if shift_view:
+            self.choice_well.visible = False
+            self.choice_layers.visible = False
         if screen == "choice":
             self._draw_band(status, counts)
-        if picture:
+        if picture and shift_view:
+            self._draw_shift_picture(scan, good, flips)
+        elif picture:
             self._draw_choice_picture(scan, latest, good)
         else:
             self._choice_drawn = None
-            for line in (self.legend_line, self.zoom_hint, self.shift_line):
+            for line in (
+                self.legend_line,
+                self.zoom_hint,
+                self.shift_line,
+                self.shift_words,
+            ):
                 _say(line, "")
         _say(
             self.band_saved_line,
@@ -2793,7 +2898,12 @@ class ToolView:
             self.image_view.clear(
                 CHOICE_NOT_DRAWN.format(well=well or "the well", why=why)
             )
-            for line in (self.legend_line, self.zoom_hint, self.shift_line):
+            for line in (
+                self.legend_line,
+                self.zoom_hint,
+                self.shift_line,
+                self.shift_words,
+            ):
                 _say(line, "")
             return
         result = None if good is None else good.result
@@ -2870,17 +2980,24 @@ class ToolView:
         ) or NO_OBJECTIVE_NAME
         _say(self.legend_line, LAYERS_LEGEND.format(scan=scan_name))
         _say(self.zoom_hint, ZOOM_HINT.format(um=canvas.um_per_px))
+        _say(self.shift_words, "")
         _say(
             self.shift_line,
             "" if result is None else self._shift_line(scan, result),
         )
 
-    def _shift_line(self, scan: Scan, result: RouteResult) -> str:
-        """Which shift the list adds, from the list's own rule so that the screen and the list cannot disagree (D8)."""
+    def _list_offset(
+        self, scan: Scan, result: RouteResult
+    ) -> tuple[tuple[float, float] | None, str]:
+        """The shift the list adds and the line that says why or why not: the list's own rule (``offset_for``), read from the scan's document, so that the screen and the list cannot disagree (D8)."""
         shift = self.page.session.slot(
             scan.document, "objective-shift", ObjectiveShiftResult, []
         )
-        offset, line = offset_for(result, scan.result, shift)
+        return offset_for(result, scan.result, shift)
+
+    def _shift_line(self, scan: Scan, result: RouteResult) -> str:
+        """Which shift the list adds, from the list's own rule so that the screen and the list cannot disagree (D8)."""
+        offset, line = self._list_offset(scan, result)
         found = scan.result.objective or NO_OBJECTIVE_NAME
         imaged = result.objective or NO_OBJECTIVE_NAME
         if offset is None:
@@ -2902,10 +3019,243 @@ class ToolView:
         self._spots_drawn = ()
         self.choice_well.visible = False
         self.choice_layers.visible = False
+        self._forget_the_shift_view()
         for line in (self.legend_line, self.zoom_hint, self.shift_line):
             _say(line, "")
         _say(self.band_saved_line, "")
         self.image_view.clear(NO_FRAME_YET)
+
+    # --- the choice screen's second view: the shift's two frames overlaid (m5 §37, #1056) -----
+
+    def _read_shift(self, doc: RunDocument) -> None:
+        """Keep the latest usable ``objective-shift`` record for the second view, read with the document and parsed again only when its stamps change (D6, FM-145).
+
+        What a stage record is: its status, its start and its end, and whether this stand
+        can use it (a record gone stale or made on another profile reads as none). A new
+        record is another measure: the operator's edge and toggle were of the last one and the
+        picture is drawn again (FM-151).
+        """
+        session = self.page.session
+        provider = doc.provider("objective-shift")
+        key = (
+            None
+            if provider is None
+            else (
+                provider.status,
+                provider.started_utc,
+                provider.finished_utc,
+                session.unusable(doc, "objective-shift"),
+            )
+        )
+        if key == self._shift_key:
+            return
+        self._shift_key = key
+        self._shift_edge_chosen = False
+        self._shift_without = False
+        self._shift_drawn = None
+        self._shift_result = (
+            None
+            if key is None
+            else session.slot(doc, "objective-shift", ObjectiveShiftResult, [])
+        )
+
+    def _shift_choices(
+        self, screen: ToolScreen, picture: bool, flips: MapFlips
+    ) -> tuple[EdgeChoice, ...]:
+        """The edges the second view offers: those of a texture record with a well, on the choice screen only (D1).
+
+        Hidden, not disabled, when there is nothing to show: with no record, a skipped step or a
+        walls' record, the left column's line already says that the list is not corrected and why
+        (m5 §34 D8), and a view that cannot be drawn is no button to press. Not on the done
+        screen (read only, §34 D10) and not in a dry run, which never reaches the question.
+        """
+        result = self._shift_result
+        if screen != "choice" or not picture or result is None:
+            return ()
+        if result.measured_from != "texture":
+            return ()
+        return edge_choices(result, flips)
+
+    def _sync_shift_widgets(self, choices: tuple[EdgeChoice, ...]) -> bool:
+        """Show the switch, the select and the toggle the view needs and write their values from the state; whether the right half is the shift's.
+
+        With nothing to offer the view ends and the three are hidden. Every write is under
+        ``_syncing_shift`` and only when it changes (FM-145): a select being opened or a value
+        being typed is never overwritten by a tick, and the watchers do nothing for our own
+        writes. Leaving the second view forces the fields' picture to be drawn again, since its
+        key would otherwise find itself unchanged over a view that holds the shift's.
+        """
+        self._syncing_shift = True
+        try:
+            if not choices:
+                if self._shift_view:
+                    self._shift_view = False
+                    self._choice_drawn = None
+                    self._choice_names = frozenset()
+                self._shift_drawn = None
+                self._shift_edge = None
+                self._shift_edge_chosen = False
+                self._shift_by_value = {}
+                self._shift_options = ()
+                if self.shift_switch.value != SHIFT_SWITCH[0]:
+                    self.shift_switch.value = SHIFT_SWITCH[0]
+                for widget in (self.shift_switch, self.shift_edge, self.shift_applied):
+                    widget.visible = False
+                return False
+            keys = [(c.well, c.side) for c in choices]
+            if not (self._shift_edge_chosen and self._shift_edge in keys):
+                self._shift_edge_chosen = False
+                first = default_edge(choices)
+                self._shift_edge = None if first is None else (first.well, first.side)
+            options = tuple((c.label, _shift_value(c.well, c.side)) for c in choices)
+            self._shift_by_value = {
+                _shift_value(c.well, c.side): (c.well, c.side) for c in choices
+            }
+            if options != self._shift_options:
+                self._shift_options = options
+                self.shift_edge.options = dict(options)
+            edge = self._shift_edge
+            assert edge is not None
+            value = _shift_value(*edge)
+            if self.shift_edge.value != value:
+                self.shift_edge.value = value
+            wanted = SHIFT_SWITCH[1] if self._shift_view else SHIFT_SWITCH[0]
+            if self.shift_switch.value != wanted:
+                self.shift_switch.value = wanted
+            drawn = SHIFT_APPLIED[1] if self._shift_without else SHIFT_APPLIED[0]
+            if self.shift_applied.value != drawn:
+                self.shift_applied.value = drawn
+            has_shift = any(c.has_shift for c in choices if (c.well, c.side) == edge)
+            self.shift_switch.visible = True
+            self.shift_edge.visible = self._shift_view
+            self.shift_applied.visible = self._shift_view and has_shift
+            return self._shift_view
+        finally:
+            self._syncing_shift = False
+
+    def _draw_shift_picture(
+        self, scan: Scan | None, good: _RouteRecord | None, flips: MapFlips
+    ) -> None:
+        """The two frames of the edge chosen, overlaid, drawn again only when the record, the edge, the toggle, the flips or the scan changed (D6, FM-145).
+
+        The frames are read here, on the server's loop, once per key: a tick that finds the key
+        unchanged reads nothing. ``draw_edge`` never raises for a record or a file: every failure
+        is the edge's words, and a picture that is not drawn clears the view with its title.
+        The left column's line is the list's own (``_shift_line``) and is said as the fields' view
+        says it, from the same call, so that it does not go stale across a choice made again.
+        """
+        result = self._shift_result
+        edge = self._shift_edge
+        assert result is not None
+        assert edge is not None
+        key = (
+            self._shift_key,
+            edge,
+            self._shift_without,
+            (flips.x, flips.y),
+            self._choice_scan_key,
+        )
+        if key == self._shift_drawn:
+            return
+        self._shift_drawn = key
+        self._choice_names = frozenset()
+        self._mosaic_drawn = None
+        self._spots_drawn = ()
+        route = None if good is None else good.result
+        adds: tuple[float, float] | None = None
+        if scan is not None and route is not None:
+            adds = self._list_offset(scan, route)[0]
+        picture = draw_edge(
+            result,
+            self.page.run_doc.parent,
+            edge[0],
+            edge[1],
+            applied=not self._shift_without,
+            flips=flips,
+            list_adds_xy_um=adds,
+        )
+        if picture.image is None:
+            self.image_view.clear(picture.title)
+            _say(self.zoom_hint, "")
+        else:
+            self.image_view.show_colour(
+                picture.image,
+                pixel_size_um=picture.pixel_size_um,
+                title=picture.title,
+            )
+            _say(self.zoom_hint, SHIFT_ZOOM_HINT.format(um=picture.pixel_size_um))
+        _say(self.legend_line, legend_of(result))
+        _say(self.shift_words, picture.words)
+        _say(
+            self.shift_line,
+            "" if scan is None or route is None else self._shift_line(scan, route),
+        )
+
+    def _forget_the_shift_view(self) -> None:
+        """The second view's state and widgets back to the fields' (leaving the choice, a new document): FM-151.
+
+        The record itself (``_shift_result``) is the document's and goes with it
+        (``_forget_the_document``); the view, the edge, the toggle and the options are this
+        tab's and go with the screen.
+        """
+        self._shift_view = False
+        self._shift_edge = None
+        self._shift_edge_chosen = False
+        self._shift_without = False
+        self._shift_drawn = None
+        self._shift_by_value = {}
+        self._syncing_shift = True
+        try:
+            self._shift_options = ()
+            self.shift_edge.options = {}
+            self.shift_switch.value = SHIFT_SWITCH[0]
+            self.shift_applied.value = SHIFT_APPLIED[0]
+        finally:
+            self._syncing_shift = False
+        for widget in (self.shift_switch, self.shift_edge, self.shift_applied):
+            widget.visible = False
+        _say(self.shift_words, "")
+
+    def on_shift_switch(self, value: str) -> None:
+        """*The fields* or *The shift*: the right half's view, kept until the screen or the document changes (D1, FM-151).
+
+        Read again on the server (FM-169): a press from a tab whose screen is no longer the
+        choice, or whose record offers no view, sets nothing and the tab is drawn again.
+        """
+        if self._syncing_shift:
+            return
+        _status, _timeline, state = self._read()
+        offered = bool(self._shift_choices(state.screen, True, self._flips()))
+        wanted = value == SHIFT_SWITCH[1]
+        if offered and wanted != self._shift_view:
+            self._shift_view = wanted
+            self._shift_drawn = None
+            # The fields' key would find itself unchanged over the shift's picture.
+            self._choice_drawn = None
+            self._choice_names = frozenset()
+        self.tick()
+
+    def on_shift_edge(self, value: str | None) -> None:
+        """The edge drawn: the operator's choice holds until the record or the document changes (D7, FM-151)."""
+        if self._syncing_shift or not value:
+            return
+        _status, _timeline, state = self._read()
+        edge = self._shift_by_value.get(value)
+        if state.screen == "choice" and self._shift_view and edge is not None:
+            self._shift_edge = edge
+            self._shift_edge_chosen = True
+            self._shift_drawn = None
+        self.tick()
+
+    def on_shift_applied(self, value: str) -> None:
+        """*With the shift* or *Without the shift*: the same frames as the stage read them, the proof that something was measured (D3)."""
+        if self._syncing_shift:
+            return
+        _status, _timeline, state = self._read()
+        if state.screen == "choice" and self._shift_view:
+            self._shift_without = value == SHIFT_APPLIED[1]
+            self._shift_drawn = None
+        self.tick()
 
     # --- drawing ------------------------------------------------------------------------
 
@@ -3014,6 +3364,10 @@ class ToolView:
             self._syncing_choice_well = False
         self.choice_well.visible = False
         self.choice_layers.visible = False
+        # The second view is the document's too: its record, the edge chosen and the toggle.
+        self._shift_result = None
+        self._shift_key = None
+        self._forget_the_shift_view()
         for line in (
             self.legend_line,
             self.zoom_hint,
@@ -3047,6 +3401,7 @@ class ToolView:
                 self._companion = None
             self._list_path = _list_path(doc, self.page.plate_folder)
             self._read_route(doc)
+            self._read_shift(doc)
         else:
             # A document a sync client or a virus scanner holds reads as an empty one, whose
             # timeline is the first screen: the screen already drawn stays, the words say why,
