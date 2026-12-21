@@ -1,0 +1,134 @@
+# demo-zeiss.toml, over a fake MTB that misbehaves as the Zeiss does: the four behaviours that
+# sessions 2 and 3 found and that have a fake or a key, all on at once (docs/design/
+# m1-hardware-layer.md section 8, "The rough demo-zeiss stand", #1069): the plate's rows run
+# toward +Y (#1037), XY restarts at each power-on (#1038), a login to a stuck MTB server waits
+# for ever (#1039) and Z is in a frame of its own until the first turn after a power-on (#968).
+# Everything below is demo-zeiss.toml's but this header, [microscope], [holder] measured,
+# [sample] a1_center_xy_um and the [rough] table at the end, each with its comment where it is
+# set. A test (tests/unit/test_rough_stand_zeiss.py) pins the differences by name, so a key
+# added to demo-zeiss.toml alone turns it red, which is meant. smc.testing.rough_stand names
+# each behaviour with the session and the issue that measured it; `smc doctor -p
+# demo-zeiss-rough` prints them.
+#
+# Two of the four are keys of this file and two are knobs of the fake (D17): the page reads its
+# own profile's [holder] and [sample], not the facade's, so a key merged by the open would be
+# seen by the camera and not by the page. [rough] off cannot name the two keys: remove them
+# (or rough_stand.isolate gives the profile with one behaviour on alone).
+#
+# What it is not: the optics are not the Zeiss's (see demo-zeiss.toml), and the cause of the XY
+# restart and of the hang is not known: the stand shows what was seen, not why.
+
+[microscope]
+name = "demo-zeiss-rough"
+vendor = "Micro-Manager"
+description = "demo-zeiss whose stand misbehaves as the Zeiss's did at sessions 2 and 3 (smc.testing.rough_stand): rows toward +Y, an XY origin that restarted at the last power-on, a login that hangs on every second open of a process, Z in a frame of its own; for rehearsing the Zeiss's checklist on a stand that is not kind."
+
+[micromanager]
+config = "demo-zeiss.cfg"      # the Zeiss .cfg's ten Python devices, and the demo camera at 1200 x 1200, 16 bit
+device_timeout_ms = 60000      # a plate traverse exceeds MMCore's 5 s default
+adapter_search_paths = []
+
+[fake_mtb]
+focus_um = 0.0                 # where the fake's focus axis starts: the sample's plane, z = 0 (the fake's own start is 1000)
+
+# The roles, the light source and the safety limits are zeiss-observer7.toml's.
+[roles.assign]
+xy_stage = "XYStage"
+focus = "Focus"
+objective_turret = "Objective"
+filter_turret = "Reflector"
+light_path = "Sideport"
+shutter = "Colibri"
+light_source = "Colibri"
+# Definite Focus 2, a Generic device: the heuristics never pick one (m4 section 11.7).
+autofocus = "DefiniteFocus"
+
+[light_source]
+intensity_property = "Intensity"
+
+[safety]
+max_jog_um = 5000.0            # the layer's default, not chosen for this stand
+max_z_jog_um = 100.0           # the layer's default, not chosen for this stand
+z_soft_limits_um = [-1000.0, 1000.0]   # demo-sample's: the fake's focus travels 28 mm, and nothing needs more than this
+turret_requires_confirm = true
+# The Zeiss stand's MTB has no axis stop; the fake's moves take no time, but the declaration is
+# the stand's, so that the layer's segmenting and its notes read as they do there.
+stop_refused_by = ["xy_stage", "focus"]
+max_segment_um = 5000.0        # as zeiss-observer7.toml: equal to max_jog_um; not measured
+max_z_segment_um = 100.0       # as zeiss-observer7.toml: equal to max_z_jog_um; not measured
+
+[camera]
+# The Prime 95B's 11 um pixels through each objective of the fake's turret, at binning 1 and a
+# magnification factor of 1.0: 11 / 10 = 1.1 and 11 / 40 = 0.275 um. ASSUMED (m4 section 1), not
+# measured: the stand's own are read by #862's session.
+pixel_size_um = { "Fluar 10x/0.50" = 1.1, "Plan-Apochromat 40x/0.95" = 0.275 }
+
+[holder]
+# The stage XY of the centre of the plate's grid of wells (m5 section 15 D2), as it was written down
+# before the stand's last power-on. The sample's plate was centred on the stage origin then; it is
+# not now (see [sample] a1_center_xy_um), so the plate page's estimated map lies off where the
+# camera's image does (m1 section 8 D18). The real profile leaves this key unset, and the
+# time-lapse recipe is refused for it before its first step (#1067): this one sets it so that the
+# walk reaches the first step that meets the shift.
+plate_centre_xy_um = [0.0, 0.0]
+measured = "by construction, as written before the stand's last power-on: the centre of the plate in the frame XY had then, which the power-on restarted (m1 section 8 D18, #1038)"
+# The sides of the stand (m5 section 16 D1): the Zeiss's own, so that the stage's axes are mirrored
+# as the Zeiss's are and the sample's plate rows run toward +Y (m3 section 35 D11, #1037). With
+# a1_center_xy_um below, these three keys are what `rows-toward-plus-y` is: remove them and the
+# rows run as the demo's do.
+back = "-Y"
+right = "+X"
+directions_measured = "by construction: the Zeiss's own directions (#1037), so that the sample's rows run toward +Y as the Zeiss's do"
+
+[recipe]
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28): the fake's
+# turret has the stand's two measured objectives (m4 section 1.1), the 10x in place at open.
+map_objective = "Fluar 10x/0.50"
+scan_objective = "Plan-Apochromat 40x/0.95"
+
+[quirks]
+# Behaviours the facade must encode for this stand. None for the fake.
+
+[sample]
+# What the camera images: frames are rendered where the stage is, not imaged. A .cfg is accepted
+# beside [fake_mtb] only, and the camera it wraps must be the demo's. No condenser key: the Zeiss
+# .cfg has a Condenser of its own.
+plate = "24-well"              # a useq plate name ending in "-well": 4 rows by 6 columns, 19 mm apart
+# `xy-restarts-at-power-on` (#1038): the plate lies, in the stage's frame now, where the holder's
+# centre above (written before the power-on) is wrong by the restart's shift. A1 is the centred A1
+# of the mirrored 24-well plate, (-47500.0, -28500.0) um (centred_a1_um("24-well", mirrored=True)),
+# moved by (+8688.8, -4152.5) um = -(-8683.69, 4179.27) + (5.1, 26.8), session 2's last position
+# and session 3's first read (#1036 F8). ASSUMED: that source, and that the holder's centre was
+# written before the power-on; the cause is not known. Remove the key to start the plate where
+# the holder says.
+a1_center_xy_um = [-38811.2, -32652.5]
+rotation_deg = 0.0             # the plate's rotation about A1, in [-45, 45]
+camera_rotation_deg = 0.0      # the camera's, in [-180, 180]
+mirrored = false               # the image flipped left-right
+cells_per_well = 40            # the mean over the columns: half in the first, one and a half times in the last; at most 500
+doublet_fraction = 0.3         # the share of cells that are two spots side by side, in [0, 1]
+cell_radius_um = 5.0           # the radius of a cell's spot, in [1e-6, 50]
+embryos_per_well = 3           # dark discs of an embryo's size in each well, in [0, 10], so that the objects proposed for the time-lapse can be seen working (timelapse section 4.4 D50, #1068); drawn from seed + 1, the cells do not move
+embryo_radius_um = 350.0       # the radius of an embryo's spot, in (0, 1000]: about 410 um across at half depth, inside well-objects' band of 150 to 1000
+seed = 0                       # the same seed gives the same cells, texture and noise
+
+# What this stand suggests for a tool's run: the pairs `smc run --param` takes, and why.
+[suggest.scan-plan]
+params = ["coverage=0.09"]
+why = "a well is 15.6 mm wide, 47 fields across at the 40x: 9 % of its width is 5 x 5 fields, so that a well takes seconds"
+
+[suggest.cells]
+params = ["detector=blobs"]
+why = "the synthetic cells are bright round spots that the trained model does not see; on a real sample blobs are not cells"
+
+# The Zeiss's behaviours that have a fake or a key, switched on (smc.testing.rough_stand names each with
+# the session and the issue that measured it; `smc doctor -p demo-zeiss-rough` prints them).
+[rough]
+like = "zeiss-observer7"       # the catalogue: the stand whose measured behaviours are on (the real stand's microscope name)
+# Catalogue names left off, each at most once, to isolate one behaviour: "login-hangs" (a login that
+# hangs on every second open of a process, ends after 60 s in a result that says MTB STUCK) and
+# "z-frame-in-doubt" (Z in a frame of its own, until the first objective turn after a power-on, which
+# only the next process sees: this off is the world after that turn). "rows-toward-plus-y" and
+# "xy-restarts-at-power-on" are keys of this file ([holder] back, right, directions_measured; [sample]
+# a1_center_xy_um) and cannot be named here: remove the keys. The catalogue has no plates (plate = 1).
+off = []

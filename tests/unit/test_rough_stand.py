@@ -31,6 +31,7 @@ from smc.testing.rough_stand import (
     NIKON_TI2,
     NIKON_TI2_PLATES,
     PLATES,
+    ZEISS_OBSERVER7,
     Misbehaviour,
     Plate,
     rough_core,
@@ -216,7 +217,8 @@ def test_the_catalogue_is_the_eleven_misbehaviours_the_design_lists_in_its_order
 ):
     assert tuple(entry.name for entry in NIKON_TI2) == NAMES
     assert len(NAMES) == 11
-    assert CATALOGUES == {"nikon-ti2": NIKON_TI2}
+    # The Zeiss's catalogue is `tests/unit/test_rough_stand_zeiss.py`'s (#1069).
+    assert CATALOGUES == {"nikon-ti2": NIKON_TI2, "zeiss-observer7": ZEISS_OBSERVER7}
     # A new entry needs a probe here, or it is switched on and never seen.
     assert set(PROBES) == set(NAMES)
 

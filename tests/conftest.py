@@ -106,6 +106,21 @@ def no_mtb_api_dll_outlives_its_test() -> Iterator[None]:
         dotnet._coreclr_loaded = False
 
 
+@pytest.fixture(autouse=True)
+def no_rough_open_count_outlives_its_test() -> Iterator[None]:
+    """How many times each rough Zeiss stand was opened is forgotten after every test (m1 §8 D19, #1069).
+
+    The rough Zeiss stand's login hangs on every second open of a process, counted by
+    the stand's name in module state: a test that opened it twice would make the
+    next test's first open the third, and its hang move with the order the tests ran
+    in. The module is only read if a test imported it, as the MTB session's state is.
+    """
+    yield
+    module = sys.modules.get("smc.testing.rough_stand")
+    if module is not None:
+        module.reset_open_counts()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def stand_data_never_in_the_home(
     tmp_path_factory: pytest.TempPathFactory,
