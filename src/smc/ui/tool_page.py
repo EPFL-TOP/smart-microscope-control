@@ -59,6 +59,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import html
+import io
 import logging
 import math
 from collections.abc import Callable, Mapping
@@ -69,6 +70,7 @@ from typing import Any, Final, Literal
 import numpy as np
 import panel as pn
 import useq
+from PIL import Image
 from pydantic import ValidationError
 
 from smc.data import Scan, load_scan
@@ -88,7 +90,7 @@ from smc.recipes.plate_to_timelapse import (
     timelapse_companion,
     timelapse_notes,
 )
-from smc.run import Mark, RunDocument, StageRecord, StageStatus
+from smc.run import Mark, RunDocument, StageRecord, StageStatus, ordered_marks
 from smc.run.document import AskText, RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame, Spot
@@ -110,7 +112,7 @@ from smc.ui.image_view import (
     ImageView,
     Overlay,
 )
-from smc.ui.marks import MARK_RADIUS_PX, mark_near
+from smc.ui.marks import MARK_RADIUS_PX, THUMB_PX, mark_near, neighbour, thumbnail
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
     FOLDER_SAME,
@@ -207,11 +209,21 @@ __all__ = [
     "CHOOSE_AGAIN_NAME",
     "DRIVE_LABEL",
     "DRIVE_ON",
+    "FIRST_MARK",
     "FOCUS_AGAIN_LABEL",
     "FOCUS_AGAIN_NAME",
+    "LAST_MARK",
     "MARKS_HINT",
+    "MARK_AT",
+    "MARK_UNTICKED_COLOUR",
     "MOSAIC_TITLE",
+    "NEXT_LABEL",
+    "NEXT_NAME",
+    "PREVIOUS_LABEL",
+    "PREVIOUS_NAME",
     "RIGHT_VIEWS",
+    "SHEET_NAME",
+    "TICKED_LINE",
     "ToolView",
     "build",
     "shows_focus_again",
@@ -393,18 +405,49 @@ MOSAIC_FIELD_TITLE = (
 )
 MOSAIC_NO_FIELD = "no field under the click"
 
-#: The marks screen (timelapse D27): the hint under the button, the Drive toggle, what a tap
+#: The marks screen (timelapse D27, D49): the hint under the button, the Drive toggle, what a tap
 #: off every mark says while Drive is armed, the list of the shown well's marks, and the
-#: colour of a mark's circle on the mosaic (light on the mosaic's greys).
-MARKS_HINT = (
-    "Click each object to follow on the well's mosaic: a click on a mark removes it."
-)
+#: colour of a mark's circle on the mosaic (light on the mosaic's greys), cyan for an object
+#: to image and amber (D53) for one that is not ticked.
+MARKS_HINT = "Tick the objects to image: a click on the mosaic adds one, a click on a circle removes it."
 DRIVE_LABEL = "Drive (a click on a mark moves the stage there)"
 DRIVE_ON = "Drive is on: click a mark to go to it"
 MARKS_LIST = "{well}: {names}"
 MARKS_NONE = "{well}: no mark yet"
 GOING_TO_MARK = "Going to {name}"
 MARK_SPOT_COLOUR = "#00c8ff"
+MARK_UNTICKED_COLOUR = "#ffb000"
+#: The visits (D52): the two buttons, the line that says where the stage is among the marks
+#: (``state`` is ``MARK_TO_IMAGE`` or ``MARK_NOT_TO_IMAGE``), what an end of the list says
+#: (the buttons do not wrap), and what Next says when no mark exists.
+PREVIOUS_LABEL = "Previous"
+NEXT_LABEL = "Next"
+MARK_TO_IMAGE = "to image"
+MARK_NOT_TO_IMAGE = "not to image"
+MARK_AT = "{name}: {i} of {n}, {state}"
+FIRST_MARK = "{name} is the first one"
+LAST_MARK = "{name} is the last one"
+NO_MARK_TO_VISIT = "no object to go to yet: click the mosaic to add one"
+#: The sheet of cards under the mosaic (D53): the line over it, a card's checkbox and button,
+#: and what a card says when its well has no picture. The classes are what ``/ui-check`` finds.
+TICKED_LINE = "{k} of {n} ticked: the time-lapse images them in this order"
+CARD_TICK = "{name}: image it"
+CARD_GO = "Go to {name}"
+CARD_NO_PICTURE = "no picture of {well}"
+PREVIOUS_NAME = "smc-tool-previous"
+NEXT_NAME = "smc-tool-next"
+SHEET_NAME = "smc-tool-sheet"
+CARD_NAME = "smc-card"
+CURRENT_CARD_NAME = "smc-current"
+#: The cards' width is the thumbnail's and a margin; the sheet scrolls past this height, so that
+#: forty-eight cards do not push the page down (D53).
+CARD_WIDTH_PX = THUMB_PX + 30
+SHEET_MAX_HEIGHT_PX = 300
+#: How much shorter the picture's box is on the marks screen, so that the line over the sheet
+#: and the first row of cards (a thumbnail, a box and a button, 210 px) start inside the window
+#: at 1280 x 800 instead of under it (``ImageView.make_room_for_sheet``, D53, measured by
+#: ``/ui-check``'s ``tool-marks``, #1068).
+SHEET_ROOM_PX = 260
 
 #: The choice screen (m5 §34, #947). The left column is ``CHOICE_LEFT_PX`` wide, a column of its
 #: own shown in place of the screens' (§34.2 D9): the right half takes the rest of the window.
@@ -1039,6 +1082,12 @@ class ToolView:
         #: The mark a drive was started to, until a tick finds the drive over and says its
         #: end (``_follow_drive``).
         self._driving: str | None = None
+        #: The sheet of cards (timelapse D53): what it was last built from, so that a tick that
+        #: finds the marks, their ticks, the current mark and the pictures as they were touches
+        #: nothing (FM-145), and each card's PNG with what it was cut from, kept while the
+        #: picture, the mark's point and the flips are the same.
+        self._sheet_key: tuple[Any, ...] | None = None
+        self._thumbs: dict[str, tuple[Any, float, float, MapFlips, bytes]] = {}
         #: The choice screen's state (m5 §34), all of one document and forgotten with it
         #: (``_forget_the_document``). ``_route`` is the latest ``route`` record as the last
         #: refresh read it, ``_route_good`` the last one that was usable (a re-run replaces the
@@ -1157,13 +1206,39 @@ class ToolView:
         # The marks screen's rows (timelapse D27): Drive, per tab (FM-151) and disarmed after
         # each drive; the shown well's marks; the last click's outcome.
         self.drive_toggle = pn.widgets.Toggle(label=DRIVE_LABEL, value=False)
+        # The visits (timelapse D52): Next and Previous take the stage to the mark after or
+        # before the current one, in the order the sheet shows and the time-lapse images in.
+        self.previous_button = pn.widgets.Button(
+            label=PREVIOUS_LABEL, width=110, css_classes=[PREVIOUS_NAME]
+        )
+        self.next_button = pn.widgets.Button(
+            label=NEXT_LABEL, width=110, css_classes=[NEXT_NAME]
+        )
+        self.visit_row = pn.Row(self.previous_button, self.next_button)
+        self.mark_at_line = _prose()
         self.marks_line = _prose()
         self.mark_note = _prose()
         self.marks_screen = pn.Column(
             self.drive_toggle,
+            self.visit_row,
+            self.mark_at_line,
             self.marks_line,
             self.mark_note,
             sizing_mode="stretch_width",
+            visible=False,
+        )
+        # The sheet (D53): one card of a thumbnail, a checkbox and a button per mark, in the
+        # order of the visits, under the well's mosaic. It scrolls: a plate may hold 48.
+        self.ticked_line = _prose()
+        self.sheet = pn.FlexBox(
+            css_classes=[SHEET_NAME], flex_wrap="wrap", sizing_mode="stretch_width"
+        )
+        self.sheet_box = pn.Column(
+            self.ticked_line,
+            self.sheet,
+            sizing_mode="stretch_width",
+            max_height=SHEET_MAX_HEIGHT_PX,
+            scroll=True,
             visible=False,
         )
 
@@ -1253,6 +1328,7 @@ class ToolView:
             fit_window_below_px=FRAME_BELOW_PX,
             range_padding=0.0,
             room_below_px=SHIFT_ROOM_BELOW_PX,
+            sheet_room_px=SHEET_ROOM_PX,
         )
         self.image_view.clear(NO_FRAME_YET)
         # The strip is under the enlarged image, so the enlarged bar has a STOP of its own
@@ -1447,6 +1523,10 @@ class ToolView:
             self.z_buttons[step].on_click(
                 self._guarded(lambda event, dz=step: self.page.jog_z(float(dz)))
             )
+        self.previous_button.on_click(
+            self._guarded(lambda event: self.on_mark_step(-1))
+        )
+        self.next_button.on_click(self._guarded(lambda event: self.on_mark_step(1)))
         self.big_map.on_tap(self._guarded(self.on_tap))
         self.whole_plate_button.on_click(
             self._guarded(lambda event: self.on_whole_plate())
@@ -1614,7 +1694,7 @@ class ToolView:
                     self.shift_applied,
                     self.image_stop_button,
                 ],
-                below=[self.controls, self.choice_below],
+                below=[self.controls, self.sheet_box, self.choice_below],
             ),
             sizing_mode="stretch_width",
             visible=False,
@@ -1737,7 +1817,7 @@ class ToolView:
             running=status.running,
             recipe_pressed=status.recipe is not None,
             lacking=bool(self._lacks),
-            marked=bool(self.page.marks()),
+            marked=any(mark.ticked for mark in self.page.marks()),
             route_problem=route_problem,
         )
 
@@ -2208,15 +2288,19 @@ class ToolView:
             or value not in mosaics.wells()
         ):
             return
-        self._mosaic_well = value
+        self._pick_well(value)
+        if self._right == "well":
+            self._draw_well(mosaics)
+        self.tick()
+
+    def _pick_well(self, well: str) -> None:
+        """Show ``well``'s picture, as the operator's choice, and no field's frame in place of it (D45, D52): what the well select and a visit to a mark share."""
+        self._mosaic_well = well
         self._mosaic_chosen = True
         self._mosaic_drawn = None
         if self._right == "field":
             self._right = "well"
             self.mosaic_back.visible = False
-        if self._right == "well":
-            self._draw_well(mosaics)
-        self.tick()
 
     def on_mosaic_back(self) -> None:
         """*Back to the well*: the well again, after a field's frame (D45)."""
@@ -2300,10 +2384,61 @@ class ToolView:
         if mark is None:
             _say(self.mark_note, DRIVE_ON)
             return
-        self.page.goto_mark(mark.name)
+        self.page.visit_mark(mark.name)
         self.drive_toggle.value = False
         self._driving = mark.name
         _say(self.mark_note, GOING_TO_MARK.format(name=mark.name))
+        self.tick()
+
+    def on_mark_step(self, step: Literal[-1, 1]) -> None:
+        """*Next* (``step`` 1) or *Previous* (-1): the stage goes to the mark after or before the current one, in the order of the sheet (timelapse D52, D51).
+
+        The marks are read again here, on the server (FM-169): the order a tab drew is not the
+        document's now, and the current mark is the page's. At an end nothing moves and the
+        line says which end it is; with no mark at all it says there is none. A visit the
+        guard refuses (Live goes, another activity, a closed stand) is the page's line, and
+        the current mark does not change (``PlatePage.visit_mark``).
+        """
+        _status, _timeline, state = self._read()
+        if state.screen != "marks":
+            return
+        order = [m.name for m in ordered_marks(self.page.marks())]
+        current = self.page.current_mark()
+        target = neighbour(order, current, step)
+        if target is not None:
+            self._visit(target)
+            return
+        if not order:
+            _say(self.mark_note, NO_MARK_TO_VISIT)
+        else:
+            words = FIRST_MARK if step < 0 else LAST_MARK
+            _say(self.mark_note, words.format(name=current))
+
+    def _visit(self, name: str) -> None:
+        """Take the stage to the mark ``name`` and show its well: Next, Previous and a card's *Go to* (timelapse D52, D53).
+
+        Raises:
+            ValueError: No mark of that name (another tab removed it): the guard says it.
+            RuntimeError: The visit was refused (``PlatePage.visit_mark``).
+        """
+        mark = next((m for m in self.page.marks() if m.name == name), None)
+        if mark is None:
+            raise ValueError(f"{name} is not a mark of this plate")
+        self.page.visit_mark(name)
+        self._driving = name
+        self._pick_well(mark.well)
+        _say(self.mark_note, GOING_TO_MARK.format(name=name))
+        self.tick()
+
+    def _on_card_tick(self, name: str, ticked: bool) -> None:
+        """A card's checkbox: tick or untick ``name`` on the server and say the line (timelapse D53).
+
+        The session reads the marks again and refuses a mark that is gone (FM-169); the sheet is
+        built again from the document at the next draw whatever the line says, so that a box
+        the browser flipped for a refused tick is put back.
+        """
+        _say(self.mark_note, self.page.tick_mark(name, ticked))
+        self._sheet_key = None
         self.tick()
 
     def _follow_drive(self, status: PageStatus) -> None:
@@ -2349,19 +2484,25 @@ class ToolView:
         extent_um = max(canvas.width_px, canvas.height_px) * canvas.um_per_px
         return MARK_RADIUS_PX * extent_um / FRAME_MIN_PX
 
+    @staticmethod
+    def _spot_look(mark: Mark, current: str | None) -> tuple[str, str]:
+        """The text and the colour a mark's circle has: its name, in brackets while it is the current one, in cyan when it is ticked and in amber when it is not (timelapse D53)."""
+        text = f"[{mark.name}]" if mark.name == current else mark.name
+        colour = MARK_SPOT_COLOUR if mark.ticked else MARK_UNTICKED_COLOUR
+        return text, colour
+
     def _spots_of(
-        self, picture: WellPicture, marks: tuple[Mark, ...]
+        self, picture: WellPicture, marks: tuple[Mark, ...], current: str | None
     ) -> tuple[Spot, ...]:
-        """The well's marks as circles on its drawn picture, each with its name (timelapse D27)."""
+        """The well's marks as circles on its drawn picture, each with its name (timelapse D27, D53)."""
         flips = self._flips()
         spots: list[Spot] = []
         for mark in marks:
             if mark.well != picture.well:
                 continue
             row, col = drawn_point(picture.canvas, flips, mark.x_um, mark.y_um)
-            spots.append(
-                Spot(row=row, col=col, colour=MARK_SPOT_COLOUR, text=mark.name)
-            )
+            text, colour = self._spot_look(mark, current)
+            spots.append(Spot(row=row, col=col, colour=colour, text=text))
         return tuple(spots)
 
     def _flips(self) -> MapFlips:
@@ -2507,16 +2648,19 @@ class ToolView:
         # The marks are the view's, read with the document at a refresh (``_shared`` holds them),
         # never a read of the file here (FM-145).
         marks = tuple(m for m in self._view_marks() if m.well == well)
+        current = self.page.current_mark()
+        # A tick, a visit and a removal each change how a circle looks (D53): the picture is
+        # drawn again when any of them does, and only then.
         if self._mosaic_drawn == (mosaics.run_id, well, *counted) and tuple(
-            m.name for m in marks
-        ) == tuple(spot.text for spot in self._spots_drawn):
+            self._spot_look(m, current) for m in marks
+        ) == tuple((spot.text, spot.colour) for spot in self._spots_drawn):
             return
         picture = mosaics.picture(well)
         if picture is None:
             return
         self._mosaic_drawn = (mosaics.run_id, well, picture.placed, picture.imaging)
         flips = self._flips()
-        spots = self._spots_of(picture, marks)
+        spots = self._spots_of(picture, marks, current)
         self._spots_drawn = spots
         self.image_view.show(
             drawn_grey(picture, flips),
@@ -3336,10 +3480,16 @@ class ToolView:
         self._mosaic_options = ()
         self._mosaic_error = ""
         self._spots_drawn = ()
-        # Drive is a choice made on one plate's marks (timelapse D27).
+        # Drive is a choice made on one plate's marks (timelapse D27), and the sheet is built from
+        # one plate's marks and pictures (D53).
         self.drive_toggle.value = False
         self._driving = None
         _say(self.mark_note, "")
+        _say(self.mark_at_line, "")
+        _say(self.ticked_line, "")
+        self._sheet_key = None
+        self._thumbs.clear()
+        self.sheet.objects = []
         self._syncing_well = True
         try:
             self.mosaic_well.options = {}
@@ -3486,6 +3636,7 @@ class ToolView:
         self._draw_cross(status)
         self._draw_mosaics(state)
         self._draw_mark_list(state)
+        self._draw_sheet(state)
         self._follow_drive(status)
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
@@ -3609,6 +3760,8 @@ class ToolView:
         self.controls.visible = screen in ("focus", "marks")
         self.maps.visible = halves
         self.marks_screen.visible = screen == "marks"
+        self.sheet_box.visible = screen == "marks"
+        self.image_view.make_room_for_sheet(screen == "marks")
         _say(
             self.focus_line,
             FOCUS_HINT
@@ -4146,6 +4299,136 @@ class ToolView:
             if names
             else MARKS_NONE.format(well=well),
         )
+
+    def _draw_sheet(self, state: ToolState) -> None:
+        """The sheet of cards and the two lines over the visits, built again only when what they show changed (timelapse D52, D53, FM-145).
+
+        What they show is the marks in the order of the visits with their ticks, the current
+        mark, the pictures and the flips: the pictures are read once, in memory, and never a
+        file (FM-145). A mark whose well has no picture has a card that says so; a mark another
+        tab removed is gone from the sheet at the next tick, and a handler that fires for its
+        card first reads the marks again (FM-169).
+        """
+        if state.screen != "marks":
+            return
+        marks = ordered_marks(self._view_marks())
+        current = self.page.current_mark()
+        if current not in {m.name for m in marks}:
+            current = None
+        mosaics = self.page.mosaics()
+        flips = self._flips()
+        pictures = None if mosaics is None else (mosaics.run_id, mosaics.wells())
+        key = (
+            tuple((m.name, m.ticked, m.x_um, m.y_um) for m in marks),
+            current,
+            pictures,
+            flips,
+        )
+        if key == self._sheet_key:
+            return
+        self._sheet_key = key
+        drawn: dict[str, Any] = {}
+        cards = [self._card(m, m.name == current, mosaics, flips, drawn) for m in marks]
+        names = {m.name for m in marks}
+        self._thumbs = {
+            name: kept for name, kept in self._thumbs.items() if name in names
+        }
+        self.sheet.objects = cards
+        _say(
+            self.ticked_line,
+            TICKED_LINE.format(k=sum(m.ticked for m in marks), n=len(marks))
+            if marks
+            else "",
+        )
+        at = next((k for k, m in enumerate(marks) if m.name == current), None)
+        _say(
+            self.mark_at_line,
+            ""
+            if at is None
+            else MARK_AT.format(
+                name=marks[at].name,
+                i=at + 1,
+                n=len(marks),
+                state=MARK_TO_IMAGE if marks[at].ticked else MARK_NOT_TO_IMAGE,
+            ),
+        )
+
+    def _card(
+        self,
+        mark: Mark,
+        is_current: bool,
+        mosaics: WellMosaics | None,
+        flips: MapFlips,
+        drawn: dict[str, Any],
+    ) -> pn.Column:
+        """One mark's card: the crop of its well's picture, the checkbox that ticks it and the button that goes to it (timelapse D53).
+
+        The handlers name the mark and read the document again when they run (FM-169): a card
+        of a mark another tab removed does nothing but say so.
+        """
+        png = self._thumb_png(mark, mosaics, flips, drawn)
+        picture: Any = (
+            _prose(CARD_NO_PICTURE.format(well=mark.well), width=THUMB_PX)
+            if png is None
+            else pn.pane.PNG(png, width=THUMB_PX, height=THUMB_PX, margin=(0, 0, 4, 0))
+        )
+        tick = pn.widgets.Checkbox(
+            label=CARD_TICK.format(name=mark.name), value=mark.ticked, width=THUMB_PX
+        )
+        # The same grey as Previous and Next: a "light" button is white on the card's white and
+        # reads as a bare text (measured by /ui-check's `tool-marks`, #1068).
+        go = pn.widgets.Button(label=CARD_GO.format(name=mark.name), width=THUMB_PX)
+        name = mark.name
+        tick.param.watch(
+            self._guarded(lambda event: self._on_card_tick(name, bool(event.new))),
+            "value",
+        )
+        go.on_click(self._guarded(lambda event: self._visit(name)))
+        # The current card's border is the mark's colour on the mosaic (D53): the same border,
+        # transparent, on the others, so that no card moves when the current one changes.
+        border = MARK_SPOT_COLOUR if is_current else "transparent"
+        return pn.Column(
+            picture,
+            tick,
+            go,
+            width=CARD_WIDTH_PX,
+            margin=4,
+            css_classes=[CARD_NAME, *([CURRENT_CARD_NAME] if is_current else [])],
+            styles={"border": f"3px solid {border}", "border-radius": "4px"},
+        )
+
+    def _thumb_png(
+        self,
+        mark: Mark,
+        mosaics: WellMosaics | None,
+        flips: MapFlips,
+        drawn: dict[str, Any],
+    ) -> bytes | None:
+        """The PNG of the crop of the mark's well's picture centred on it, from the picture in memory; ``None`` when the well has no picture (timelapse D53, FM-145).
+
+        Kept by the mark's name while the picture, the mark's point and the flips are the same:
+        a finished well's picture is one array, so a tick or a visit cuts nothing again.
+        ``drawn`` holds the flipped pictures of this build, one per well.
+        """
+        picture = None if mosaics is None else mosaics.picture(mark.well)
+        if picture is None:
+            return None
+        kept = self._thumbs.get(mark.name)
+        if (
+            kept is not None
+            and kept[0] is picture.grey
+            and kept[1:3] == (mark.x_um, mark.y_um)
+            and kept[3] == flips
+        ):
+            return kept[4]
+        if mark.well not in drawn:
+            drawn[mark.well] = drawn_grey(picture, flips)
+        crop = thumbnail(drawn[mark.well], picture.canvas, flips, mark.x_um, mark.y_um)
+        buffer = io.BytesIO()
+        Image.fromarray(crop).save(buffer, format="PNG")
+        png = buffer.getvalue()
+        self._thumbs[mark.name] = (picture.grey, mark.x_um, mark.y_um, flips, png)
+        return png
 
     def _draw_mosaics(self, state: ToolState) -> None:
         """``_follow_mosaics`` for a tick: a failure of the well's drawing is a line and a log, said once, and costs the tick nothing else (FM-98).

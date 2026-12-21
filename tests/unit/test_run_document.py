@@ -33,8 +33,10 @@ from smc.run import (
     StageStatus,
     WellMosaicRecord,
     append_recipe_event,
+    ordered_marks,
     write_marks,
     write_mosaic,
+    write_proposed_marks,
     write_stage,
 )
 from smc.run import files as files_mod
@@ -1559,3 +1561,84 @@ def test_two_marks_of_one_name_are_refused_and_nothing_is_written(
     with pytest.raises(RunDocumentError, match="two marks are named B2_1"):
         write_marks(path, [_mark("B2_1"), _mark("B2_1")])
     assert path.read_bytes() == before
+
+
+# --- the marks of version 3: ticked, proposed, ordered (timelapse §4.4 D47, D48, D51) --------
+
+
+def test_a_version_2_mark_reads_ticked_and_placed(tmp_path: Path) -> None:
+    # A document written before the two keys existed: its marks stay the time-lapse's
+    # positions (D48), so nothing an operator placed is lost by the upgrade.
+    path = tmp_path / "run.json"
+    write_marks(path, [_mark("B2_1")])
+    stored = json.loads(path.read_text(encoding="ascii"))
+    for key in ("ticked", "proposed"):
+        del stored["marks"][0][key]
+    path.write_text(json.dumps(stored), encoding="ascii")
+    mark = RunDocument.load(path).marks[0]
+    assert mark.ticked is True
+    assert mark.proposed is False
+
+
+def test_marks_proposed_from_is_left_out_when_none_and_round_trips(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    written = write_marks(path, [_mark("B2_1")])
+    assert written.marks_proposed_from is None
+    assert "marks_proposed_from" not in json.loads(path.read_text(encoding="ascii"))
+
+    proposed = Mark(
+        name="B2_2",
+        well="B2",
+        x_um=1.0,
+        y_um=2.0,
+        z_um=3.0,
+        field="B2_0001",
+        ticked=False,
+        proposed=True,
+    )
+    written = write_proposed_marks(path, [_mark("B2_1"), proposed], "well-objects@t0")
+    assert written.marks_proposed_from == "well-objects@t0"
+    loaded = RunDocument.load(path)
+    assert loaded == written
+    assert loaded.marks[1].proposed is True
+    assert loaded.marks[1].ticked is False
+    assert loaded.marks_given == {"B2": 2}
+
+
+def test_write_marks_keeps_marks_proposed_from(tmp_path: Path) -> None:
+    # An operator's tick or click rewrites the marks; the attempt that was adopted stays
+    # named, or the recipe's step would ask for the proposal again after every tick.
+    path = tmp_path / "run.json"
+    write_proposed_marks(path, [_mark("B2_1")], "well-objects@t0")
+    assert (
+        write_marks(path, [_mark("B2_1"), _mark("B2_2")]).marks_proposed_from
+        == "well-objects@t0"
+    )
+    assert RunDocument.load(path).marks_proposed_from == "well-objects@t0"
+
+
+def test_ordered_marks_go_by_well_in_plate_order_then_number() -> None:
+    marks = [
+        _mark("A10_1"),
+        _mark("A2_3"),
+        _mark("B1_1"),
+        _mark("A2_1"),
+        _mark("AA1_1"),
+        _mark("B2_10"),
+        _mark("B2_9"),
+        _mark("B2_2"),
+    ]
+    # The number is a number, not text: "B2_9" before "B2_10" (a name sort puts "B2_10" first).
+    assert [m.name for m in ordered_marks(marks)] == [
+        "A2_1",
+        "A2_3",
+        "A10_1",
+        "B1_1",
+        "B2_2",
+        "B2_9",
+        "B2_10",
+        "AA1_1",
+    ]
+    assert ordered_marks([]) == ()

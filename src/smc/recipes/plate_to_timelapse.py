@@ -17,8 +17,8 @@ why those two are not shared:
   the turn to it (FM-14). This recipe never turns to the scan objective (D4: the skeleton's
   time-lapse runs at the map objective, with no offset between objectives), so its first ask names
   only the turns it makes and its stand needs only the map objective.
-* ``marks``: the one question of the recipe's end. The operator clicks each object on its well's
-  mosaic; the step closes when the run document holds a mark.
+* ``marks``: the one question of the recipe's end. The operator ticks the objects to image (version
+  3: the proposed ones, and the ones a click added); the step closes when a mark is ticked.
 * ``timelapse``: the map objective's camera calibration into the run document, unless it holds
   one already (D32), then the plugin with the marks as its positions (D31). Everything else the
   plugin takes (channels, the stack, the time points, the interval, the tracker) is the stand's
@@ -33,6 +33,15 @@ autofocus off, at that focus (D37). The recipe calls no autofocus of its own at 
 shot (D37). Where the autofocus holds focus, ``focus-eye`` and ``map-eye`` are the ones skipped
 (``SKIP_EYE``) and the steps, turns and asks are version 1's, in the same order; the capability
 chooses the path, ``Autofocus.can_engage()`` and never a vendor (D38).
+
+**Version 3** (timelapse §4.4, #1068) is fourteen steps: ``proposals`` runs between ``map`` (or
+``map-eye``) and ``marks``. The ``well-objects`` plugin finds the objects on each scanned well's
+stitched picture and the session writes them as marks, **unticked** (D47); ``marks`` becomes the
+review where the operator visits each (Next and Previous), ticks the ones to image and corrects
+the proposal by a click, and the time-lapse's positions are the **ticked** marks in the order the
+sheet shows, ``ordered_marks`` (D51). No detector of embryos exists (#864): the proposal is the
+existing ``dark-objects`` detection called by its name, and the click remains the way where it
+finds nothing. A version 2 timeline is another recipe's (D42's rule).
 
 A dry run ends after the map: it takes no frame, so no mosaic and no mark exist to follow (D14).
 Pure: nothing here runs, moves or reads a file. The plugin's names are strings, never an import
@@ -68,7 +77,7 @@ from smc.recipes.shape import (
     Turn,
     parts_ask,
 )
-from smc.run import RunDocument, StageStatus
+from smc.run import RunDocument, StageStatus, ordered_marks
 
 __all__ = [
     "ASK_FOCUS_EYE",
@@ -78,8 +87,9 @@ __all__ = [
     "MAP_EYE_AGAIN",
     "NOT_AT_THE_MAP",
     "NO_MAP_OBJECTIVE",
-    "NO_MARK",
+    "NO_TICK",
     "PLATE_TO_TIMELAPSE",
+    "PROPOSALS_AGAIN",
     "ROOT_COMPANION",
     "SHARED_STEPS",
     "SKIP_CALIBRATION",
@@ -89,18 +99,24 @@ __all__ = [
     "timelapse_notes",
 ]
 
-#: The marks question (D30): the tool draws its ``marks`` screen for the key ``MARKS_ASK``, and
-#: says these words above the picture, as a card (m5 §30.15 D101). Drive is the toggle of that
-#: screen.
+#: The marks question (D30, D49): the tool draws its ``marks`` screen for the key ``MARKS_ASK``,
+#: and says these words above the picture, as a card (m5 §30.15 D101). The objects found are
+#: circled on each well's mosaic and shown as the sheet of cards under it.
 ASK_MARKS: Final = AskTemplate(
-    "Mark the objects to follow",
+    "Choose the objects to image",
     (
-        "click each object to follow on its well's mosaic",
-        "with Drive on, a click on a mark takes the stage to it",
+        "the objects found are circled on each well's mosaic and shown below it",
+        "Next and Previous take the stage to each in turn; tick the ones to image",
+        "a click on the mosaic adds an object, a click on a circle removes it",
     ),
 )
-#: Why ``marks`` is not closed, and why the time-lapse has nothing to visit.
-NO_MARK: Final = "mark at least one object on a well's mosaic"
+#: Why ``marks`` is not closed, and why the time-lapse has nothing to visit (D49: a mark that is
+#: not ticked is not imaged).
+NO_TICK: Final = "tick at least one object to image"
+#: Why ``proposals`` is not closed in a real run when its record is usable (D49): the objects the
+#: plugin found were not written as marks (the document could not be written at the run's end),
+#: so the next click, *Try again* on the tool, runs the plugin again.
+PROPOSALS_AGAIN: Final = "the objects found were not written as marks: press Try again"
 #: The ``stand`` step's refusal when the profile names no map objective: the scan objective is
 #: this recipe's no concern, but a profile names the two together (``RecipeSection``).
 NO_MAP_OBJECTIVE: Final = (
@@ -203,9 +219,33 @@ def _plate_on_closed(facts: RecipeFacts) -> str | None:
     return None
 
 
-def _marked(facts: RecipeFacts) -> str | None:
-    """The run document holds a mark: the question's check (step 10)."""
-    return None if facts.document.marks else NO_MARK
+def _ticked(facts: RecipeFacts) -> str | None:
+    """The run document holds a ticked mark: the question's check (step 13, D49)."""
+    return None if any(mark.ticked for mark in facts.document.marks) else NO_TICK
+
+
+def _proposed(facts: RecipeFacts) -> str | None:
+    """``proposals``' check: the ``well-objects`` record is usable and, in a real run, its objects were written as marks (D49).
+
+    The session writes the marks at the end of the run (D47) and names the attempt it wrote them
+    from (``marks_proposed_from``): a record whose attempt is another was never adopted, whether
+    the write failed or the record is from before the step, and the next click runs the plugin
+    again (the ``Run`` is ``rerun_unless_closed``). Read as data (FM-125): a record that is not
+    ``done`` is the ``unusable`` text's to say. A dry run ends before this step (D14).
+    """
+    unusable = facts.unusable("well-objects")
+    if unusable is not None:
+        return unusable
+    if facts.dry_run:
+        return None
+    record = facts.document.provider("well-objects")
+    if (
+        record is None
+        or record.status is not StageStatus.done
+        or facts.document.marks_proposed_from != record.attempt
+    ):
+        return PROPOSALS_AGAIN
+    return None
 
 
 def _not_at_the_map(facts: RecipeFacts) -> str | None:
@@ -265,22 +305,25 @@ def _calibrated_at_the_map(facts: RecipeFacts) -> str | None:
 
 
 def _timelapse_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
-    """The time-lapse's one pair: ``positions``, one per mark in the document's order, each at the Z of its field (D31).
+    """The time-lapse's one pair: ``positions``, one per **ticked** mark in ``ordered_marks``' order, each at the Z of its field (D31, D51).
 
     The recipe gives the positions only: the channels, the stack, the time points, the interval
     and the tracker are the stand's ``[suggest.timelapse]``, and a preset's pair for
-    ``positions`` loses to the marks (the recipe's pairs are the last layer). A real run refuses
-    while the turret reads another objective than the map's: nothing turned it, so somebody did,
-    and the marks are that objective's frames' positions.
+    ``positions`` loses to the marks (the recipe's pairs are the last layer). The order is the
+    sheet's and the visits' (D51: the plate's order, then the mark's number), one function the
+    page and this share. A real run refuses while the turret reads another objective than the
+    map's: nothing turned it, so somebody did, and the marks are that objective's frames'
+    positions.
     """
-    if not facts.document.marks:
-        return NO_MARK
+    ticked = [mark for mark in ordered_marks(facts.document.marks) if mark.ticked]
+    if not ticked:
+        return NO_TICK
     refused = _not_at_the_map(facts)
     if refused is not None:
         return refused
     stops = [
         {"name": mark.name, "x_um": mark.x_um, "y_um": mark.y_um, "z_um": mark.z_um}
-        for mark in facts.document.marks
+        for mark in ticked
     ]
     return (f"positions={json.dumps(stops)}",)
 
@@ -438,7 +481,7 @@ _MAP: Final = replace(_shared("map"), skip_when=_one_shot)
 
 PLATE_TO_TIMELAPSE = Recipe(
     name="plate-to-timelapse",
-    version=2,
+    version=3,
     title="From the plate to a tracked time-lapse",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -488,13 +531,22 @@ PLATE_TO_TIMELAPSE = Recipe(
             skip_when=_holds,
         ),
         _MAP,
-        # D27: the operator's tool draws its marks screen for this question, and its button
-        # waits for a first mark; the step's check is the same fact read on the server.
+        # D45, D47, D49: the objects of each scanned well, found on its stitched picture and
+        # written as unticked marks by the session at the run's end. The run is again unless the
+        # step's check passes (a record whose objects were not written as marks).
+        Step(
+            "proposals",
+            lambda f: f"The objects found at {_map(f)}",
+            (Run("well-objects", rerun_unless_closed=True, proposes_marks=True),),
+            _proposed,
+        ),
+        # D27, D49: the operator's tool draws its marks screen for this question, and its button
+        # waits for a first ticked mark; the step's check is the same fact read on the server.
         Step(
             "marks",
-            lambda f: "The objects marked",
+            lambda f: "The objects to image",
             (parts_ask(MARKS_ASK, lambda f: ASK_MARKS.format()),),
-            _marked,
+            _ticked,
         ),
         # D32: the calibration first, from the stand's kept one unless the run document holds
         # the map objective's; D31: then the plugin, with the marks. A STOP ends the step

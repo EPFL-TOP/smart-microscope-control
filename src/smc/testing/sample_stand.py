@@ -78,6 +78,8 @@ __all__ = [
     "CELL_INTENSITY",
     "CELL_REACH",
     "DOUBLET_OFFSET",
+    "EMBRYO_DRAWS",
+    "EMBRYO_REACH",
     "SHARP_BLUR_PX",
     "SampleLock",
     "StandSampleCamera",
@@ -88,6 +90,7 @@ __all__ = [
     "sample_of",
     "sample_refs",
     "scatter_cells",
+    "scatter_embryos",
 ]
 
 log = logging.getLogger("smc.testing.sample_stand")
@@ -101,6 +104,11 @@ CELL_INTENSITY = 3000.0
 CELL_REACH = 0.85
 #: A doublet's two spots lie this many radii either side of its centre.
 DOUBLET_OFFSET = 0.8
+#: An embryo's centre lies within this fraction of the well's half-size (timelapse §4.4 D50):
+#: well inside the wall, where a 350 um disc does not touch it.
+EMBRYO_REACH = 0.6
+#: The draws one embryo gets to find a place apart from the well's other embryos.
+EMBRYO_DRAWS = 100
 #: How many pixels a frame is blurred by at an objective's depth of field (m1 §8 D9): the
 #: ``[sample] depth_of_field_um`` of an objective is the Z distance from the well's plane at
 #: which the blur is this, and it grows in proportion beyond. Chosen: a stand-in for defocus,
@@ -209,8 +217,70 @@ def scatter_cells(
     return tuple(blobs)
 
 
+def scatter_embryos(
+    section: SampleSection, *, mirrored: bool = False
+) -> tuple[Blob, ...]:
+    """The embryos of the sample as large dark round spots, ``embryos_per_well`` in each well.
+
+    The plate the operator's map shows holds objects of an embryo's size, so that the
+    proposal of ``well-objects`` and the visit to a proposed object can be seen working on
+    the demo (timelapse §4.4 D50); ``demo-zeiss`` is the profile that asks for them. Drawn
+    from ``default_rng(section.seed + 1)``: the cells' stream, ``scatter_cells``'s, is not
+    touched, so adding embryos moves no cell and no test that reads cells.
+
+    Wells are visited row by row. An embryo's centre is uniform over the disc of radius
+    ``EMBRYO_REACH`` times the well's radius (a circular well) or over the square of
+    half-sides ``EMBRYO_REACH`` times the well's half-size (a square one), in the plate's
+    own axes, turned with the plate and laid out as ``mirrored`` says, as a cell's is. A
+    centre closer than ``3 * embryo_radius_um`` to an embryo already drawn in the well is
+    drawn again, up to ``EMBRYO_DRAWS`` times for one embryo, and then the well holds
+    fewer: two Gaussians that close would be one object to the eye and to the detector.
+    """
+    if section.embryos_per_well == 0:
+        return ()
+    rng = np.random.default_rng(section.seed + 1)
+    plan = _plan_of(section, mirrored)
+    wells = plan.plate
+    half_x_um, half_y_um = (v * 500.0 for v in wells.well_size)
+    angle = math.radians(section.rotation_deg)
+    cos, sin = math.cos(angle), math.sin(angle)
+    apart_um = 3.0 * section.embryo_radius_um
+    blobs: list[Blob] = []
+    for well in plan.all_well_positions:
+        local: list[tuple[float, float]] = []
+        for _ in range(section.embryos_per_well):
+            for _ in range(EMBRYO_DRAWS):
+                first, second = rng.random(), rng.random()
+                if wells.circular_wells:
+                    reach = EMBRYO_REACH * half_x_um * math.sqrt(first)
+                    around = 2.0 * math.pi * second
+                    candidate = (reach * math.cos(around), reach * math.sin(around))
+                else:
+                    candidate = (
+                        (2.0 * first - 1.0) * EMBRYO_REACH * half_x_um,
+                        (2.0 * second - 1.0) * EMBRYO_REACH * half_y_um,
+                    )
+                if all(
+                    math.hypot(candidate[0] - other[0], candidate[1] - other[1])
+                    >= apart_um
+                    for other in local
+                ):
+                    local.append(candidate)
+                    break
+        for local_x, local_y in local:
+            blobs.append(
+                Blob(
+                    (well.x or 0.0) + cos * local_x - sin * local_y,
+                    (well.y or 0.0) + sin * local_x + cos * local_y,
+                    section.embryo_radius_um,
+                    section.embryo_intensity,
+                )
+            )
+    return tuple(blobs)
+
+
 def sample_of(section: SampleSection, *, mirrored: bool = False) -> PlateSample:
-    """The ``PlateSample`` a ``[sample]`` table describes, its cells scattered.
+    """The ``PlateSample`` a ``[sample]`` table describes, its cells and embryos scattered.
 
     ``mirrored`` is the stand's layout: a demo stand cannot say one layout to the
     tools and draw another (m3 §35 D10).
@@ -219,7 +289,10 @@ def sample_of(section: SampleSection, *, mirrored: bool = False) -> PlateSample:
         plate_definition(section.plate, mirrored=mirrored),
         _a1_of(section, mirrored),
         section.rotation_deg,
-        blobs=scatter_cells(section, mirrored=mirrored),
+        blobs=(
+            *scatter_cells(section, mirrored=mirrored),
+            *scatter_embryos(section, mirrored=mirrored),
+        ),
         seed=section.seed,
     )
 
@@ -279,6 +352,12 @@ def sample_lines(section: SampleSection, *, mirrored: bool = False) -> tuple[str
             for label, (sx, sy) in section.objective_shift_um.items()
         )
         extra.append(f"  the objectives are offset: {shifts}")
+    if section.embryos_per_well > 0:
+        extra.append(
+            f"  {section.embryos_per_well} dark embryos of radius "
+            f"{section.embryo_radius_um:g} µm in each well (timelapse §4.4 D50): "
+            "well-objects proposes them"
+        )
     if section.well_plane_um:
         named = ", ".join(
             f"{well} {plane:+.1f} µm" for well, plane in section.well_plane_um.items()

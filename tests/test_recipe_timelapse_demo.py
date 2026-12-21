@@ -24,6 +24,8 @@ step itself is #1073's and is not walked there.
 from __future__ import annotations
 
 import json
+import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -38,7 +40,12 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret, XYStage, ZStage
 from smc.hardware.profile import Profile
 from smc.plugins.scan import plugin as scan_plugin
-from smc.plugins.slots import ScanPlanResult, ScanResult, TimelapseResult
+from smc.plugins.slots import (
+    ScanPlanResult,
+    ScanResult,
+    TimelapseResult,
+    WellObjectsResult,
+)
 from smc.plugins.timelapse.companion import COMPANION_NAME
 from smc.recipes import PLATE_TO_TIMELAPSE, timeline_summary
 from smc.recipes.plate_to_nis import (
@@ -49,13 +56,21 @@ from smc.recipes.plate_to_nis import (
 from smc.recipes.plate_to_timelapse import (
     ASK_FOCUS_EYE,
     ASK_MARKS,
-    NO_MARK,
+    NO_TICK,
     NOT_AT_THE_MAP,
     SKIP_CALIBRATION,
     SKIP_EYE,
     SKIP_LOCK,
 )
-from smc.run import Mark, RecipeEvent, RunDocument, StageStatus, write_stage
+from smc.run import (
+    Mark,
+    RecipeEvent,
+    RunDocument,
+    RunDocumentError,
+    StageStatus,
+    ordered_marks,
+    write_stage,
+)
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE, SCAN_HALTED
 from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
@@ -71,6 +86,7 @@ from test_recipe_demo import (
     _lower_profile,
     _open,
 )
+from test_well_objects_demo import TOLERANCE_UM, _embryos_by_well
 
 pytestmark = pytest.mark.demo
 
@@ -170,7 +186,21 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
 ) -> None:
     page = make_page()
     _to_the_marks(page)
-    marks = _mark_two_objects_in_each_well(page)
+    # D49: the step between the map and the marks ran, and found no embryo on a plate that holds
+    # none (``demo-sample``'s cells are bright): its record is ``done``, with no object, and the
+    # session wrote no mark from it but named its attempt (D47).
+    found = RunDocument.load(page.run_doc)
+    assert found.stages["well-objects"].status is StageStatus.done
+    assert (
+        WellObjectsResult.model_validate(found.stages["well-objects"].result).objects
+        == ()
+    )
+    assert found.marks == ()
+    assert found.marks_proposed_from == found.stages["well-objects"].attempt
+    placed = _mark_two_objects_in_each_well(page)
+    # One of the four is not ticked: the time-lapse images the ticked ones only (D49).
+    assert page.session.tick_mark("B2_2", False) == "B2_2 will not be imaged"
+    marks = tuple(m for m in placed if m.name != "B2_2")
 
     outcome = _click(page)
 
@@ -178,8 +208,9 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
     assert " min, 4 operator actions: the time-lapse in timelapse/" in outcome, outcome
     doc = RunDocument.load(page.run_doc)
     result = _lapse(page)
-    # The marks are the plugin's positions, in the order placed, with the Z of their frames.
-    assert result.positions == tuple(m.name for m in marks)
+    # The ticked marks are the plugin's positions, in the plate's order (D51), with the Z of
+    # their frames.
+    assert result.positions == tuple(m.name for m in marks) == ("B2_1", "B3_1", "B3_2")
     params = doc.stages["timelapse"].params
     assert [
         {key: p[key] for key in ("name", "x_um", "y_um", "z_um")}
@@ -208,6 +239,7 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
         assert pixels.dtype == np.uint16
     for mark in marks:
         assert (folder / mark.name / COMPANION_NAME).is_file()
+    assert not (folder / "B2_2").exists()
     assert (folder / COMPANION_NAME).is_file()
     # The camera calibration of the map objective is the registration's: none was measured again.
     assert result.calibration_objective == TEN
@@ -220,11 +252,11 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
     ]
     assert len(calibration) == 1
     assert calibration[0].endswith(SKIP_CALIBRATION.format(map=TEN)), calibration
-    # Thirteen steps, each ended done once; the four answers are the operator's actions. The
+    # Fourteen steps, each ended done once; the four answers are the operator's actions. The
     # two steps of the eye's path are skipped whole, the autofocus holding focus here (D42).
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 2)
+    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 3)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [
         s.key for s in PLATE_TO_TIMELAPSE.steps
@@ -301,10 +333,14 @@ def make_zeiss_page(
             opened.append(stand)
             return stand
 
+        # A document that already follows the recipe (a reload) is not asked to choose it again:
+        # the page says so, and that is what the reload test relies on.
+        followed = run_doc.exists() and RunDocument.load(run_doc).recipe is not None
         page = PlatePage.closed(
             Profile.load(DEMO_ZEISS), run_doc, dry_run=dry_run, opener=opener
         )
-        assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+        if not followed:
+            assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
         pages.append(page)
         return page, opened
 
@@ -347,24 +383,18 @@ def _step_end(page: PlatePage, step: str) -> list[str]:
     ]
 
 
-def test_the_recipe_walks_on_demo_zeiss_from_connect_to_two_whole_wells_a_mark_and_a_drive_to_it(
+def test_on_demo_zeiss_the_embryos_are_proposed_visited_ticked_and_given_to_the_timelapse(
     make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # timelapse §4.3 D37 to D40, D44 (#1067): the autofocus of the Zeiss-shaped stand focuses one
-    # shot at a time, so the recipe has the operator focus by eye, with no lock, and scans the two
-    # wells whole at that focus with the autofocus off. The coverage is a preset's pair, the
-    # page's own layer: the profile's 0.09 serves the photographs, not the image.
-    profiles = tmp_path / "profiles"
-    (profiles / "presets").mkdir(parents=True)
-    (profiles / "presets" / "whole.toml").write_text(
-        'stand = "demo-zeiss"\n\n[params]\nscan-plan = ["coverage=1.0"]\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("SMC_PROFILES", str(profiles))
+    # timelapse §4.3 D37 to D40, D44 (#1067) and §4.4 D45 to D54 (#1068): the autofocus of the
+    # Zeiss-shaped stand focuses one shot at a time, so the recipe has the operator focus by eye,
+    # with no lock, and scans the two wells whole at that focus with the autofocus off; then
+    # ``well-objects`` proposes the three embryos of each well, the operator visits them, ticks
+    # two, adds one by a click, and the time-lapse images those three in the plate's order. The
+    # coverage is the preset's pair, the page's own layer: the profile's 0.09 serves the
+    # photographs, not the image.
     page, opened = make_zeiss_page()
-    assert page.load_preset("whole").mismatches == ()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
 
     focus_um = _zeiss_to_the_marks(page, opened)
 
@@ -374,6 +404,7 @@ def test_the_recipe_walks_on_demo_zeiss_from_connect_to_two_whole_wells_a_mark_a
     assert _step_end(page, "map") == [f"not needed: {SKIP_LOCK}"]
     assert _step_end(page, "focus-eye") == [""]
     assert _step_end(page, "map-eye") == [""]
+    assert _step_end(page, "proposals") == [""]
     asked = [e.action for e in _events(page) if e.kind == "asked"]
     assert asked == ["ask plate-on", "ask focus-eye", "ask marks"]
     doc = RunDocument.load(page.run_doc)
@@ -400,47 +431,342 @@ def test_the_recipe_walks_on_demo_zeiss_from_connect_to_two_whole_wells_a_mark_a
     assert "well-planes" not in doc.stages
     assert page.session.turret_reading()[0] == ZEISS_TEN
 
-    # A mark on each well by a click on its mosaic, the page's own call; each takes its field's Z.
-    placed: list[Mark] = []
-    for well in ("B2", "B3"):
-        [mosaic] = [m for m in doc.mosaics if m.well == well]
-        field = mosaic.fields[len(mosaic.fields) // 3]
-        line = page.click_mark(well, field.x_um, field.y_um, radius_um=1.0)
-        assert " marked at " in line, line
-        placed.append(page.marks()[-1])
-        frame = next(f for f in scan.frames if f.name == field.name)
-        assert placed[-1].z_um == pytest.approx(frame.z_um, abs=0.01)
-        assert placed[-1].field == field.name
-    assert [m.name for m in page.marks()] == ["B2_1", "B3_1"]
+    # The proposals: three a well, each on an embryo of the sample, written as marks that are
+    # not ticked, each at the Z of the field it lies on, and the attempt they came from named.
+    record = doc.stages["well-objects"]
+    assert record.status is StageStatus.done, record.error
+    found = WellObjectsResult.model_validate(record.result)
+    assert found.detector.name == "dark-objects"
+    assert doc.marks_proposed_from == record.attempt
+    # The scan visited B3 before B2 (the route's order), so the file holds B3's marks first;
+    # the plate's order is the page's and the time-lapse's (D51).
+    assert [m.name for m in page.marks()] == [
+        "B3_1",
+        "B3_2",
+        "B3_3",
+        "B2_1",
+        "B2_2",
+        "B2_3",
+    ]
+    proposed = ordered_marks(page.marks())
+    assert [m.name for m in proposed] == [
+        "B2_1",
+        "B2_2",
+        "B2_3",
+        "B3_1",
+        "B3_2",
+        "B3_3",
+    ]
+    assert all(m.proposed and not m.ticked for m in proposed)
+    truth = _embryos_by_well()
+    for mark in proposed:
+        assert any(
+            math.hypot(mark.x_um - x_um, mark.y_um - y_um) <= TOLERANCE_UM
+            for x_um, y_um in truth[mark.well]
+        ), mark
+        frame = next(f for f in scan.frames if f.name == mark.field)
+        assert mark.z_um == pytest.approx(frame.z_um, abs=0.01)
 
-    # The drive: the focus knob turned away by 3 um, then a click on B3's mark brings it under
-    # the objective, its X, Y and Z (the Drive toggle's call).
+    # Nothing is ticked: the question is open, and a press would end at it (D49).
+    assert page.session.status().running is None
+    assert not any(m.ticked for m in page.marks())
+
+    # The visit: the first proposal under the objective, its X, Y and Z, and the page's current
+    # mark (D52); then the focus knob turned away by 3 um and the visit to another, as Next does.
+    stand = opened[-1]
+    first, second = proposed[0], proposed[4]
+    page.visit_mark(first.name)
+    assert page.join(WAIT_S), "the visit did not end"
+    xy = stand.require(XYStage).position_um()
+    assert (xy.x_um, xy.y_um) == pytest.approx((first.x_um, first.y_um), abs=0.02)
+    assert stand.require(ZStage).position_um() == pytest.approx(first.z_um, abs=0.01)
+    assert page.current_mark() == first.name
     page.jog_z(3.0)
     assert page.join(WAIT_S), "the Z jog did not end"
-    stand = opened[-1]
-    assert stand.require(ZStage).position_um() == pytest.approx(
-        focus_um + 3.0, abs=0.01
-    )
-    page.goto_mark("B3_1")
-    assert page.join(WAIT_S), "the drive to the mark did not end"
-    target = placed[1]
-    xy = stand.require(XYStage).position_um()
-    assert (xy.x_um, xy.y_um) == pytest.approx((target.x_um, target.y_um), abs=0.02)
-    assert stand.require(ZStage).position_um() == pytest.approx(target.z_um, abs=0.01)
+    page.visit_mark(second.name)
+    assert page.join(WAIT_S), "the visit did not end"
+    assert stand.require(ZStage).position_um() == pytest.approx(second.z_um, abs=0.01)
+    assert page.current_mark() == second.name
     outcome = page.status().outcome
     assert outcome is not None
     assert outcome.startswith("Go to a mark done"), outcome
 
-    # The timeline is the whole path: thirteen steps, the last two of the recipe not reached.
+    # Two ticks, and an object the proposal missed, added by a click on the mosaic: ticked.
+    assert page.tick_mark("B3_2", True) == "B3_2 will be imaged"
+    assert page.tick_mark("B2_1", True) == "B2_1 will be imaged"
+    [mosaic] = [m for m in doc.mosaics if m.well == "B2"]
+    field = mosaic.fields[len(mosaic.fields) // 3]
+    line = page.click_mark("B2", field.x_um, field.y_um, radius_um=1.0)
+    assert " marked at " in line, line
+    added = page.marks()[-1]
+    assert (added.name, added.ticked, added.proposed) == ("B2_4", True, False)
+
+    # The time-lapse images the three ticked marks, in the plate's order (D51), and not the four
+    # proposals nobody ticked.
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    result = _lapse(page)
+    assert result.positions == ("B2_1", "B2_4", "B3_2")
+    folder = page.run_doc.parent / result.folder
+    assert sorted(p.name for p in folder.iterdir() if p.is_dir()) == [
+        "B2_1",
+        "B2_4",
+        "B3_2",
+    ]
     timeline = RunDocument.load(page.run_doc).recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 2)
+    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 3)
     summary = timeline_summary(timeline)
-    assert [s.step for s in summary.steps] == [
-        s.key for s in PLATE_TO_TIMELAPSE.steps if s.key not in ("marks", "timelapse")
-    ] + ["marks"]
-    assert summary.operator_actions == 2
-    assert "timelapse" not in RunDocument.load(page.run_doc).stages
+    assert [s.step for s in summary.steps] == [s.key for s in PLATE_TO_TIMELAPSE.steps]
+    assert summary.operator_actions == 3
+
+
+def test_a_stop_in_the_proposals_ends_the_step_stopped_and_the_next_press_writes_the_marks_once(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D45, D47, FM-310: STOP pressed after the first well's objects were found ends the step
+    # ``stopped`` and writes no mark; the press after Resume runs ``well-objects`` again (the
+    # step is ``rerun_unless_closed``), and the session writes the marks, once.
+    from smc.plugins.well_objects import find
+
+    real = find.find_objects
+    pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
+
+    def stop_after_the_first_well(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        calls.append(kwargs["well"].well)
+        page = pressed.pop("page", None)
+        if page is not None:
+            page.stop()
+        return found
+
+    monkeypatch.setattr(find, "find_objects", stop_after_the_first_well)
+    page, _opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['plate-on']}"
+    page.choose_plate("24-well")
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['focus-eye']}"
+    pressed["page"] = page
+
+    outcome = _click(page)
+
+    title = f"The objects found at {ZEISS_TEN}"
+    assert outcome.startswith(f"Run the recipe stopped at {title}: "), outcome
+    assert "page" not in pressed  # the STOP was pressed, once
+    doc = RunDocument.load(page.run_doc)
+    assert doc.stages["well-objects"].status is StageStatus.stopped
+    assert doc.marks == ()
+    assert doc.marks_proposed_from is None
+    assert len(calls) == 1
+    assert [e.action for e in _events(page) if e.kind == "asked"] == [
+        "ask plate-on",
+        "ask focus-eye",
+    ]
+
+    page.resume()
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['marks']}"
+
+    doc = RunDocument.load(page.run_doc)
+    record = doc.stages["well-objects"]
+    assert record.status is StageStatus.done, record.error
+    assert doc.marks_proposed_from == record.attempt
+    result = WellObjectsResult.model_validate(record.result)
+    # Both wells were looked at again, and every object found is one mark, written once.
+    assert sorted(calls[1:]) == ["B2", "B3"]
+    assert [m.name for m in doc.marks] == [
+        f"{o.well}_{k}" for o, k in _numbered(result)
+    ]
+    assert len(doc.marks) == len(result.objects) > 0
+
+
+def _numbered(result: WellObjectsResult) -> list[tuple[Any, int]]:
+    """The objects of a result with the number each takes in its well, as the session names the marks (D47)."""
+    counts: dict[str, int] = {}
+    numbered = []
+    for found in result.objects:
+        counts[found.well] = counts.get(found.well, 0) + 1
+        numbered.append((found, counts[found.well]))
+    return numbered
+
+
+def test_proposals_of_a_new_map_replace_the_unticked_and_keep_the_ticked(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # D47: the session writes the objects of ``well-objects`` as marks; a proposal nobody ticked
+    # is dropped when the next ones are written, a mark the operator ticked or placed is kept and
+    # its object, found again, is not added a second time. ``_adopt_proposals`` is what the end
+    # of the proposals' run calls (the recipe's ``Run(proposes_marks=True)``).
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    assert [m.name for m in ordered_marks(page.marks())] == [
+        "B2_1",
+        "B2_2",
+        "B2_3",
+        "B3_1",
+        "B3_2",
+        "B3_3",
+    ]
+    assert page.tick_mark("B2_2", True) == "B2_2 will be imaged"
+    [mosaic] = [m for m in RunDocument.load(page.run_doc).mosaics if m.well == "B3"]
+    far = mosaic.fields[0]
+    assert " marked at " in page.click_mark("B3", far.x_um, far.y_um, radius_um=1.0)
+    hand = page.marks()[-1]
+    assert (hand.name, hand.ticked) == ("B3_4", True)
+
+    page.session._adopt_proposals()
+
+    after = page.marks()
+    ticked = [m.name for m in after if m.ticked]
+    assert ticked == ["B2_2", "B3_4"]
+    # The ticked proposal and the hand mark are kept as they were, in their order.
+    assert next(m for m in after if m.name == "B2_2").proposed
+    assert next(m for m in after if m.name == "B3_4").x_um == hand.x_um
+    # The five others were dropped and their objects written again, under numbers never given
+    # before (D26); the sixth object is B2_2's own, near the kept mark, and is not added twice.
+    fresh = [m for m in after if not m.ticked]
+    assert len(fresh) == 5
+    assert all(m.proposed for m in fresh)
+    assert {m.name for m in fresh}.isdisjoint({"B2_1", "B2_3", "B3_1", "B3_2", "B3_3"})
+    assert len(after) == 7
+
+
+def test_a_reloaded_page_shows_the_marks_the_ticks_and_the_detectors_name_and_params_again(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # D48: everything the page shows of the proposals is in the run document: a new page on the
+    # same file (the operator closed the browser, or smc was restarted) reads the same marks, the
+    # same ticks and the record that says which detector, with which parameters, found them.
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    assert page.tick_mark("B3_2", True) == "B3_2 will be imaged"
+    before = [(m.name, m.ticked, m.proposed) for m in ordered_marks(page.marks())]
+    assert len(before) == 6
+    assert sum(ticked for _, ticked, _ in before) == 1
+
+    again, _ = make_zeiss_page(run_doc=page.run_doc)
+
+    assert [
+        (m.name, m.ticked, m.proposed) for m in ordered_marks(again.marks())
+    ] == before
+    record = RunDocument.load(again.run_doc).stages["well-objects"]
+    assert record.result is not None
+    found = WellObjectsResult.model_validate(record.result)
+    assert found.detector.name == "dark-objects"
+    assert found.detector.params["min_contrast"] == 0.15
+    assert found.detector.params["background_sigma_um"] == 500
+    assert record.params["max_per_well"] == 24
+    assert (
+        again.session.unusable(RunDocument.load(again.run_doc), "well-objects") is None
+    )
+
+
+def test_a_record_that_cannot_be_adopted_leaves_the_marks_and_the_attempt_as_they_were_and_says_why(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D47, FM-125, FM-98, FM-300: the record is read as data. A record that is stale, a document
+    # that cannot be read and a write that fails each adopt nothing and say why in the log; the
+    # attempt stays unwritten when the write failed, so that the recipe's `proposals` step finds
+    # the objects not adopted (`PROPOSALS_AGAIN`) and *Try again* runs the plugin again.
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    caplog.set_level(logging.WARNING, logger="smc.ui.session")
+    before = page.marks()
+    attempt = RunDocument.load(page.run_doc).marks_proposed_from
+    assert len(before) == 6
+    assert attempt is not None
+    session = page.session
+
+    # A record that reads its inputs from an earlier run: nothing is written.
+    with monkeypatch.context() as stale:
+        stale.setattr(
+            session,
+            "unusable",
+            lambda doc, slot, reader=None: "it read its inputs from an earlier run",
+        )
+        session._adopt_proposals()
+    assert page.marks() == before
+    assert (
+        "the proposals were not adopted: well-objects: it read its inputs from an "
+        "earlier run"
+    ) in caplog.text
+
+    # A document that cannot be read.
+    caplog.clear()
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(
+            session,
+            "document",
+            lambda: (RunDocument.load(page.run_doc), "the file is locked"),
+        )
+        session._adopt_proposals()
+    assert page.marks() == before
+    assert "the proposals were not adopted: run document: the file is locked" in (
+        caplog.text
+    )
+
+    # A write that fails: the marks and the attempt stay as they were.
+    caplog.clear()
+
+    def refused(path: Path, marks: Any, attempt: str) -> None:
+        raise RunDocumentError(path, "the disk is full")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("smc.ui.session.write_proposed_marks", refused)
+        session._adopt_proposals()
+    assert page.marks() == before
+    assert RunDocument.load(page.run_doc).marks_proposed_from == attempt
+    assert (
+        "the proposals were not adopted: the marks were not written: the disk is full"
+    ) in caplog.text
+
+
+def test_a_proposal_within_merge_um_of_a_mark_the_operator_placed_is_not_added(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # D47: the object found again beside a mark the operator placed is that mark, not a second
+    # one; the radius is the plugin's `merge_um` as the record holds it. An object 400 um from the
+    # hand mark is within 700, one past 700 is added. (The new-map test above places its hand
+    # mark far from every object, so it would pass with any radius.)
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    result = WellObjectsResult.model_validate(
+        RunDocument.load(page.run_doc).stages["well-objects"].result
+    )
+    target = next(o for o in result.objects if o.well == "B3")
+    assert " marked at " in page.click_mark(
+        "B3", target.x_um + 400.0, target.y_um, radius_um=1.0
+    )
+    hand = page.marks()[-1]
+    assert hand.ticked
+    assert not hand.proposed
+
+    page.session._adopt_proposals()
+
+    after = [m for m in page.marks() if m.well == "B3"]
+    merge_um = 700.0
+    beyond = [
+        o
+        for o in result.objects
+        if o.well == "B3"
+        and math.hypot(o.x_um - hand.x_um, o.y_um - hand.y_um) > merge_um
+    ]
+    within = [o for o in result.objects if o.well == "B3"]
+    assert len(beyond) < len(within), "the hand mark is within 700 um of an object"
+    proposals = [m for m in after if m.proposed and not m.ticked]
+    assert len(proposals) == len(beyond)
+    assert all(
+        math.hypot(m.x_um - hand.x_um, m.y_um - hand.y_um) > merge_um for m in proposals
+    )
 
 
 def test_a_stop_in_the_wells_scan_on_demo_zeiss_ends_the_step_stopped_and_the_next_click_continues_it(
@@ -515,7 +841,7 @@ def test_a_stop_in_the_wells_scan_on_demo_zeiss_ends_the_step_stopped_and_the_ne
 
     # A further press with no mark ends at the marks, and runs no scan again.
     again = _click(page)
-    assert again == f"Run the recipe stopped at The objects marked: {NO_MARK}", again
+    assert again == f"Run the recipe stopped at The objects to image: {NO_TICK}", again
     after = [
         e.how
         for e in _events(page)
@@ -578,6 +904,7 @@ def test_a_dry_run_on_demo_zeiss_ends_after_the_map_with_no_mark(
     ]
     assert done[-1] == "map"
     assert "map-eye" in done
+    assert "proposals" not in done
     assert "marks" not in done
     assert "timelapse" not in RunDocument.load(page.run_doc).stages
 
@@ -617,8 +944,10 @@ def test_a_dry_run_ends_after_the_map_and_asks_for_no_mark(
             if e.kind == "ended" and e.action is None and e.how == "done"
         ]
         assert done[-1] == "map"
+        assert "proposals" not in done
         assert "marks" not in done
         assert "timelapse" not in done
+        assert "well-objects" not in RunDocument.load(run_doc).stages
         assert "timelapse" not in RunDocument.load(run_doc).stages
     finally:
         page.close()
@@ -798,6 +1127,39 @@ def test_a_49th_mark_is_refused_in_words_and_a_removed_mark_makes_room(
     placed = page.session.place_mark("B2", over.x_um, over.y_um)
     assert " marked at " in placed, placed
     assert len(page.marks()) == MAX_MARKS
+
+
+def test_the_cap_counts_the_ticked_marks_and_a_tick_past_it_is_refused(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # Timelapse D48: the time-lapse takes 48 positions, so an object that is not ticked does not
+    # count, and the 49th tick is refused in the marks screen's words, with nothing written.
+    page = make_page()
+    _to_the_marks(page)
+    doc = RunDocument.load(page.run_doc)
+    for well in ("B2", "B3"):
+        record = next(r for r in doc.mosaics if r.well == well)
+        for field in record.fields[: MAX_MARKS // 2]:
+            assert " marked at " in page.session.place_mark(
+                well, field.x_um, field.y_um
+            )
+    assert page.session.tick_mark("B2_1", False) == "B2_1 will not be imaged"
+    assert page.session.tick_mark("B2_2", False) == "B2_2 will not be imaged"
+    record = next(r for r in doc.mosaics if r.well == "B2")
+    over = record.fields[-1]
+
+    placed = page.session.place_mark("B2", over.x_um, over.y_um)
+
+    # 47 ticked beside two that are not: 49 marks, and the cap counted the ticked ones.
+    assert " marked at " in placed, placed
+    assert len(page.marks()) == MAX_MARKS + 1
+    assert page.session.tick_mark("B2_1", True) == "B2_1 will be imaged"
+    refused = page.session.tick_mark("B2_2", True)
+    assert refused == TOO_MANY_MARKS.format(n=MAX_MARKS)
+    assert [m.ticked for m in page.marks()].count(True) == MAX_MARKS
+    assert next(m for m in page.marks() if m.name == "B2_2").ticked is False
+    # A tick that changes nothing writes nothing and says the same line, whatever the count.
+    assert page.session.tick_mark("B3_1", True) == "B3_1 will be imaged"
 
 
 @pytest.fixture

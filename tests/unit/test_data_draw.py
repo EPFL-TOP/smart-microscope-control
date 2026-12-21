@@ -1699,6 +1699,20 @@ def test_the_run_folder_in_every_spelling_is_replaced_and_a_dot_is_not(
     assert draw.scrub_run_folder(f"in {here}", Path(".")) == "in <run folder>"
 
 
+def test_a_run_folder_quoted_with_doubled_backslashes_is_replaced() -> None:
+    # `repr(OSError(2, "...", r"C:\\Users\\me\\run"))` writes every backslash twice, and the
+    # plugins quote such an error in a result (FM-50): the doubled spelling goes too.
+    folder = Path(r"C:\Users\me\run")
+    doubled = str(folder).replace("\\", "\\\\")
+    assert doubled != str(folder)
+    assert draw.scrub_run_folder(f"No such file: '{doubled}'", folder) == (
+        "No such file: '<run folder>'"
+    )
+    assert draw.scrub_run_folder(f"No such file: '{folder}'", folder) == (
+        "No such file: '<run folder>'"
+    )
+
+
 def test_a_run_document_in_the_current_folder_keeps_its_cells_line_readable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

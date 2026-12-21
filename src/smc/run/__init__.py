@@ -17,8 +17,10 @@ from smc.run.document import (
     WellMosaicRecord,
     append_recipe_event,
     mark_number,
+    ordered_marks,
     write_marks,
     write_mosaic,
+    write_proposed_marks,
     write_stage,
 )
 
@@ -39,7 +41,9 @@ __all__ = [
     "WellMosaicRecord",
     "append_recipe_event",
     "mark_number",
+    "ordered_marks",
     "write_marks",
     "write_mosaic",
+    "write_proposed_marks",
     "write_stage",
 ]

@@ -111,6 +111,7 @@ scan-plan = "smc.plugins.scan_plan.plugin:ScanPlanPlugin"
 stage-report = "smc.plugins.stage_report:StageReport"
 timelapse = "smc.plugins.timelapse.plugin:TimelapsePlugin"
 timing = "smc.plugins.timing.plugin:TimingPlugin"
+well-objects = "smc.plugins.well_objects.plugin:WellObjectsPlugin"
 well-planes = "smc.plugins.well_planes.plugin:WellPlanesPlugin"
 
 [project.entry-points."smc.trackers"]

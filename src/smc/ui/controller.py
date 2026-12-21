@@ -1685,6 +1685,9 @@ class PlatePage:
         # The orientation of the last plate, read before the registration it came from goes.
         kept = self.orientation if keep_plate else None
         self.current = None
+        # The mark the marks screen's Next and Previous went to last (timelapse D52): the page's,
+        # not the document's, so a new plate starts with none and two tabs share it.
+        self._current_mark: str | None = None
         self.selection = ()
         self.refs = ()
         self.walls = ()
@@ -2068,6 +2071,14 @@ class PlatePage:
             return self._session.remove_mark(near.name)
         return self._session.place_mark(well, x_um, y_um)
 
+    def tick_mark(self, name: str, ticked: bool) -> str:
+        """Tick or untick the mark ``name``: the time-lapse images the ticked ones; the line (timelapse D48, D53).
+
+        The session reads the marks again at the call and refuses a name that is gone (FM-169):
+        a card of a mark another tab removed says so and changes nothing.
+        """
+        return self._session.tick_mark(name, ticked)
+
     def goto_mark(self, name: str) -> None:
         """Drive the stage to the mark ``name``, its X, Y and Z, with ``goto-point`` (D3, D25).
 
@@ -2098,6 +2109,31 @@ class PlatePage:
         status = self._session.status()
         if status.running is None and self._session.activities_ended == ended:
             raise RuntimeError(status.outcome or "goto-point did not start")
+
+    def current_mark(self) -> str | None:
+        """The name of the mark the last visit went to, ``None`` before any on this plate (timelapse D52).
+
+        The page's own state, shared by its tabs and forgotten by a new plate: the document does
+        not say which mark the operator is at, and a second tab that pressed Next continues from
+        the first's. The name may be of a mark another tab removed since; the reader finds it
+        absent from ``marks()`` and starts again at the first (``smc.ui.marks.neighbour``).
+        """
+        return self._current_mark
+
+    def visit_mark(self, name: str) -> None:
+        """Take the stage to the mark ``name`` and make it the current one: what Next, Previous, a card's *Go to* and Drive's tap do (timelapse D52, D53).
+
+        ``goto_mark`` first, with all its refusals (Live, another activity, a mark another tab
+        removed, a run the session refused): they raise before this sets anything, so a visit
+        that did not start leaves the current mark where it was.
+
+        Raises:
+            ValueError: As ``goto_mark``: no mark of that name.
+            RuntimeError: As ``goto_mark``: Live goes, another activity goes, the page is
+                closed, or the run was refused before it started.
+        """
+        self.goto_mark(name)
+        self._current_mark = name
 
     def new_plate(self) -> Path:
         """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).

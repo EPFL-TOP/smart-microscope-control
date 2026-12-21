@@ -208,6 +208,8 @@ class ToolCase:
     beside: str | None = None
     before: Before | None = None
     fails_on: tuple[tuple[str, str], ...] = ()
+    #: The run reads the chain's scan frames, which a copy leaves out by default (69 MB a copy).
+    with_frames: bool = False
 
 
 #: The chain, in the order an operator runs it: each stage reads the ones before it.
@@ -247,6 +249,9 @@ CASES: dict[str, ToolCase] = {
         )
     ),
     "stage-report": ToolCase(_fixed()),
+    # Reads the frames of the chain's scan (its 5 x 5 fields of B2): the picture it proposes
+    # objects on has gaps, and the tool ends done with whatever it finds.
+    "well-objects": ToolCase(_fixed(), with_frames=True),
     "focus-on-cells": ToolCase(_fixed("range_um=4", "step_um=1")),
     "plate-orientation": ToolCase(_fixed("orientation=turned-180")),
     "plate-walls": ToolCase(_for_the_plate()),
@@ -359,7 +364,11 @@ class Matrix:
         folder = self._root / f"{stand.name}-{tool}"
         # Without the frames of the chain's scan (69 MB a copy on a 1200 x 1200 stand): no tool
         # of the cases reads them, and a copy is made per tool.
-        shutil.copytree(source, folder, ignore=shutil.ignore_patterns("scan"))
+        shutil.copytree(
+            source,
+            folder,
+            ignore=None if case.with_frames else shutil.ignore_patterns("scan"),
+        )
         return _smc_run(
             stand, folder / "run.json", tool, case.params(stand, folder), case.before
         )

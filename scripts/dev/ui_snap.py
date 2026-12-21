@@ -54,7 +54,8 @@ of its second view, ``tool-shift`` and ``tool-shift-620``, m5 §37 D9) on one th
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-recipe``, ``tool-lacks``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``,
 ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run,
-and the time-lapse recipe's marks screen (``tool-marks``, timelapse D36) and a drive to a mark
+and the time-lapse recipe's marks screen (``tool-marks``, timelapse D36), the objects it proposes
+ticked and visited (``tool-mark-visited``, §4.4 D52, D53, #1068) and a drive to a mark
 (``tool-mark-driven``, §4.3 D44, #1067) on a third that is not in dry run either, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``, ``tool-lapse-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
@@ -67,7 +68,10 @@ card that names the lack with no button, and the tool's other states of that rec
 (``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. The
 time-lapse recipe is not refused on ``demo-zeiss`` (timelapse §4.3, #1067): its walk to the marks
 presses no *Lock the autofocus* and confirms no plane there (``ONE_SHOT_STANDS``), the operator's focus
-by eye being the question, and ``tool-marks`` and ``tool-mark-driven`` are reached on it. On
+by eye being the question, and ``tool-marks``, ``tool-mark-visited`` and ``tool-mark-driven`` are
+reached on it, where the wells hold embryos (``embryos_per_well``) that the recipe finds: the
+tool has no preset control, so the third server serves a copy of the profile whose scan-plan
+suggestion is the pair of the ``zeiss-embryos`` preset (``embryo_profile``, §4.4 D54). On
 ``demo-sample-rough`` (#1066) the six states that go on from the STOP in the map's scan are named
 not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
 STOP reaches it), and so is ``tool-dry-end`` (#1070, ``DRY_RUN_STOPS_AT_THE_MAP``, #1132: the stand
@@ -242,7 +246,7 @@ TOOL_DRY_STATES = (
 #: went there. Reached on ``demo-sample`` and on ``demo-zeiss`` (the walk there is the eye's: no
 #: lock and no plane, ``ONE_SHOT_STANDS``); named ``NEEDS_REFUSED`` on a stand in
 #: ``LAPSE_REFUSED_STANDS``.
-TOOL_LAPSE_STATES = ("tool-marks", "tool-mark-driven")
+TOOL_LAPSE_STATES = ("tool-marks", "tool-mark-visited", "tool-mark-driven")
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
@@ -275,6 +279,7 @@ TOOL_NEEDS = {
     "tool-focus-short": "tool-focus",
     "tool-focus-condenser": "tool-focus",
     "tool-dry-end": "tool-focus",
+    "tool-mark-visited": "tool-marks",
     "tool-mark-driven": "tool-marks",
 }
 STATE_NAMES = (
@@ -676,8 +681,25 @@ TOOL_LACKS_PART = "cannot run on this stand"
 #: The button of the marks screen once an object is marked (``smc.ui.tool.LABEL_MARKED``, pinned),
 #: and how the marks question starts: its headline (``plate_to_timelapse.ASK_MARKS``, pinned the
 #: same way).
-TOOL_MARKED = "Marked: go on"
-TOOL_MARKS_ASKED = "Mark the objects to follow"
+TOOL_MARKED = "Chosen: go on"
+TOOL_MARKS_ASKED = "Choose the objects to image"
+#: The review of the proposals (timelapse §4.4 D52, D53, #1068), each pinned to the page's own: the
+#: Next button and its class, the sheet's class and a card's, the line of the visit
+#: (``tool_page.MARK_AT``: ``B2_1: 1 of 6, to image``), the line over the sheet
+#: (``TICKED_LINE``) and the words of a card's checkbox.
+TOOL_NEXT = "Next"
+TOOL_NEXT_CLASS = "smc-tool-next"
+TOOL_SHEET_CLASS = "smc-tool-sheet"
+TOOL_CARD_CLASS = "smc-card"
+TOOL_MARK_AT = re.compile(r"^(\S+): (\d+) of (\d+), (to image|not to image)$")
+TOOL_TICKED_LINE = re.compile(r"^(\d+) of (\d+) ticked: ")
+TOOL_CARD_TICK = " image it"
+#: The pair ``zeiss-embryos`` (``profiles/presets/zeiss-embryos.toml``) gives the wells' scan: the
+#: tool has no preset control (the bench has), so the tool walk on ``demo-zeiss`` serves a copy of the
+#: profile whose scan-plan suggestion is the preset's pair, both wells scanned whole so that their
+#: embryos are on the mosaics (timelapse §4.4 D54). A test pins this to the preset file.
+EMBRYO_PRESET = "zeiss-embryos"
+EMBRYO_SCAN_PLAN = ("coverage=1.0",)
 #: The marks screen's *Drive* toggle (``tool_page.DRIVE_LABEL``), the line it says while armed
 #: (``DRIVE_ON``), the line of a drive that started (``GOING_TO_MARK``, whose first words these are)
 #: and how a drive that ended starts: the activity's title (``guide.TOOL_TITLES["goto-point"]``) and
@@ -1086,6 +1108,46 @@ def dark_profile(profile: Path, folder: Path) -> Path:
         raise ChainFailedError(
             f"the dark copy of {profile.name} lost the 40x's shift (read "
             f"{sample.objective_shift_um!r})"
+        )
+    return path.resolve()
+
+
+_SUGGESTED_SCAN_PLAN = re.compile(r"(\[suggest\.scan-plan\]\nparams = )\[[^\]\n]*\]")
+
+
+def embryo_profile(profile: Path, folder: Path) -> Path:
+    """A copy of ``profile`` in ``folder`` whose scan-plan suggestion is ``EMBRYO_SCAN_PLAN``, the pair of the ``zeiss-embryos`` preset (timelapse §4.4 D54).
+
+    The repository's own file is never changed, and the profile's configuration is copied beside
+    the copy (the guard wants it there, ``_refuse_unless_the_fake_stand``). Refused
+    (``ChainFailedError``) when the suggestion's line is not there exactly once, or the copy does
+    not load with the pair.
+    """
+    from smc.hardware.profile import Profile, ProfileError
+
+    text = profile.read_text(encoding="utf-8")
+    if len(_SUGGESTED_SCAN_PLAN.findall(text)) != 1:
+        raise ChainFailedError(
+            f"{profile.name} has no single [suggest.scan-plan] params line to set for the embryos"
+        )
+    pairs = ", ".join(f'"{pair}"' for pair in EMBRYO_SCAN_PLAN)
+    text = _SUGGESTED_SCAN_PLAN.sub(lambda match: f"{match.group(1)}[{pairs}]", text)
+    path = folder / f"{profile.stem}-embryos.toml"
+    path.write_text(text, encoding="utf-8")
+    source = Profile.load(profile)
+    config = source.config_path()
+    if config is not None:
+        shutil.copy(config, folder / config.name)
+    try:
+        loaded = Profile.load(path)
+    except ProfileError as exc:
+        raise ChainFailedError(
+            f"the embryos' copy of {profile.name} does not load: {_first_line(str(exc))}"
+        ) from exc
+    suggestion = loaded.suggest.get("scan-plan")
+    if suggestion is None or tuple(suggestion.params) != EMBRYO_SCAN_PLAN:
+        raise ChainFailedError(
+            f"the embryos' copy of {profile.name} lost its scan-plan pair"
         )
     return path.resolve()
 
@@ -3718,8 +3780,52 @@ def _mark_a_well(
     raise ChainFailedError(f"no click on {well}'s mosaic placed a mark")
 
 
+def _the_sheet(page: Any) -> Any:
+    """The sheet's cards, as the browser draws them (timelapse §4.4 D53): a locator."""
+    return page.locator(f".{TOOL_SHEET_CLASS} .{TOOL_CARD_CLASS}")
+
+
+def _cards_of(page: Any, well: str) -> Any:
+    """The sheet's cards of ``well``, found by the words of their checkbox (``<name>: image it``): a locator.
+
+    Measured on Panel 1.12 (probe, #1068): a checkbox's label is no ``<label>`` Playwright
+    finds (``get_by_label`` and ``get_by_role`` with a name matched none), and a card's
+    ``inner_text`` is empty because the widget is drawn in a shadow root; the text engine
+    (``has_text``) reads through it. The box itself is the card's ``input``.
+    """
+    return _the_sheet(page).filter(
+        has_text=re.compile(rf"{re.escape(well)}_\d+:{TOOL_CARD_TICK}")
+    )
+
+
+def _wait_for_the_proposals(page: Any) -> int:
+    """Poll until the sheet holds a card of each well, and the number of cards (timelapse §4.4 D47, D53).
+
+    The proposals are written when the run of ``well-objects`` ends and the marks question is
+    asked after it, so the sheet is drawn at the first tick that finds them. Bounded by
+    ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        counts = {well: _cards_of(page, well).count() for well in TOOL_WELLS}
+        if all(counts.values()):
+            return sum(counts.values())
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the sheet held no card of {' and '.join(TOOL_WELLS)} within "
+                f"{TOOL_SCAN_TIMEOUT_S} s: the proposals were not found or not drawn "
+                f"({counts}; the panes: " + _ended_words(_panes(page)) + ")"
+            )
+        page.wait_for_timeout(500)
+
+
+def _ticked_line(page: Any) -> str:
+    """The line over the sheet (``TOOL_TICKED_LINE``), or ``none``."""
+    return next((t for t in _panes(page) if TOOL_TICKED_LINE.search(t)), "none")
+
+
 def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """The time-lapse recipe chosen, then walked by its own controls to the marks screen, and a mark in each of B2 and B3 (timelapse D36, #861).
+    """The time-lapse recipe chosen, then walked by its own controls to the marks screen: on ``demo-zeiss`` the proposals as found, on ``demo-sample`` a mark in each of B2 and B3 (timelapse D36, #861, §4.4 D54, #1068).
 
     *Connect the stand* after the choice, the plate, B2 and B3 tapped, *The plate is on: go on*,
     then the focus question: where the autofocus holds focus, the lock and *In focus: go on*,
@@ -3729,6 +3835,12 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     select shows B2 and a click on its mosaic marks an object, then the same on B3. Each wait is
     for what the server draws (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S`` where the stand
     moves. Returns the marks lines read before the photograph.
+
+    On a stand in ``ONE_SHOT_STANDS`` the wells hold embryos (``demo-zeiss``, §4.4 D50): the
+    recipe proposes them, and the state is the screen as the operator first sees it, the
+    objects circled on the mosaic and shown as the sheet, none of them ticked, so that the
+    button waits (``tool-mark-visited`` ticks and visits). No click is made: a click on a
+    circle would remove it.
     """
     _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
     _tool_button(page, TOOL_CONNECT).click()
@@ -3754,6 +3866,13 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
         _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _wait_for_the_marks(page)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    if not stand.holds_a_lock:
+        cards = _wait_for_the_proposals(page)
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        return [
+            ("proposals (cards in the sheet)", str(cards)),
+            ("line over the sheet", _ticked_line(page)),
+        ]
     first = _mark_a_well(page, TOOL_WELLS[0], stand.mark_taps)
     second = _mark_a_well(page, TOOL_WELLS[1], stand.mark_taps)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
@@ -3769,6 +3888,90 @@ def _after_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
         (TOOL_MARKED, _tool_button_state(page, TOOL_MARKED)),
         ("right view", _right_view(page)),
         ("well select", _well_options(page)),
+        ("cards in the sheet", str(_the_sheet(page).count())),
+        ("line over the sheet", _ticked_line(page)),
+    ]
+
+
+def _tick_the_first_card_of(page: Any, well: str) -> bool:
+    """Tick the first card of ``well`` in the sheet when its box is not ticked yet; whether it pressed one (timelapse §4.4 D53).
+
+    The card is found by its checkbox's words (``<name>: image it``): the first whose name is
+    one of ``well``'s. The page ticks on the server and draws the sheet again, so the wait is for
+    the line over the sheet to change (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S``.
+    """
+    cards = _cards_of(page, well)
+    if not cards.count():
+        raise ChainFailedError(f"the sheet has no card of {well}")
+    first = cards.first.locator("input[type=checkbox]")
+    if first.is_checked():
+        return False
+    before = _ticked_line(page)
+    first.check()
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while _ticked_line(page) == before:
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the line over the sheet did not change within {TOOL_SCAN_TIMEOUT_S} s of a "
+                f"tick on {well}'s first card (it reads {before!r})"
+            )
+        page.wait_for_timeout(250)
+    return True
+
+
+def _wait_for_the_visit(page: Any) -> str:
+    """Poll until the page says where the stage is among the marks (``TOOL_MARK_AT``): that line; a failure with the page's words when the visit was refused (timelapse §4.4 D52).
+
+    Bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162). The stage's drive is its
+    own activity: the line is drawn when the visit started, and the next state waits for its
+    end where it needs the stage still.
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        line = next((t for t in panes if TOOL_MARK_AT.search(t)), None)
+        if line is not None:
+            return line
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the page did not say where the stage is within {TOOL_SCAN_TIMEOUT_S} s of "
+                f"{TOOL_NEXT} (the panes: "
+                + " | ".join(" / ".join(t.splitlines()) for t in panes)
+                + ")"
+            )
+        page.wait_for_timeout(500)
+
+
+def _act_tool_mark_visited(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """A tick on the first card of each well (where it is not ticked yet) and *Next* pressed once: the stage goes to the first object and the page says where it is (timelapse §4.4 D52, D53, #1068).
+
+    Goes on from ``tool-marks``. On ``demo-zeiss`` the proposals are not ticked, so the walk
+    ticks one in each well, as the operator would after looking at the sheet; on
+    ``demo-sample`` the two marks the click placed are ticked already and no box is pressed.
+    The well select follows the visit and the current object is in brackets on the mosaic.
+    Returns the lines read before the photograph.
+    """
+    pressed = [_tick_the_first_card_of(page, well) for well in TOOL_WELLS]
+    _tool_button(page, TOOL_NEXT).click()
+    at = _wait_for_the_visit(page)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    return [
+        ("boxes ticked by the walk", str(sum(pressed))),
+        ("line of the visit", at),
+        ("line over the sheet", _ticked_line(page)),
+    ]
+
+
+def _after_tool_mark_visited(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The visit's readings again after the photograph, and the stage's cross label the strip says: the same lines and the well the select shows (timelapse §4.4 D52)."""
+    panes = _panes(page)
+    at = next((t for t in panes if TOOL_MARK_AT.search(t)), "none")
+    return [
+        ("line of the visit", at),
+        ("line over the sheet", _ticked_line(page)),
+        ("well select", _well_options(page)),
+        ("strip", " | ".join(panes[0].splitlines()) if panes else "none"),
+        (TOOL_NEXT, _tool_button_state(page, TOOL_NEXT)),
     ]
 
 
@@ -3833,10 +4036,12 @@ def _act_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """
     well = TOOL_WELLS[0]
     tap = stand.mark_taps.get(well)
-    if tap is None:
-        raise ChainFailedError(f"tool-marks kept no click of {well}'s mark to drive to")
     page.locator(f".{TOOL_MOSAIC_WELL_CLASS} select").select_option(label=well)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    if tap is None:
+        # The proposals are not a click's: the first circle on the mosaic is clicked where
+        # BokehJS draws it (``_TOOL_SPOTS_JS``).
+        tap = _first_spot_offset(page)
     _tool_button(page, TOOL_DRIVE).click()
     page.locator("button.bk-active").filter(has_text=TOOL_DRIVE).wait_for()
     armed = _drive_armed(page)
@@ -3858,6 +4063,102 @@ def _act_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
         ("Drive after the click", "armed" if _drive_armed(page) else "disarmed"),
         (f"line after the click on {well}'s mark", line),
     ]
+
+
+#: The circles of the marks on the image figure and where the figure draws its plot area, in
+#: screen pixels and in data (timelapse §4.4 D54): the first circle's point for a click.
+_TOOL_SPOTS_JS = """([imageName]) => {
+  for (const doc of Bokeh.documents) {
+    const image = doc.get_model_by_name(imageName);
+    if (!image) continue;
+    const out = {spots: []};
+    try {
+      const view = Bokeh.index.get_one(image);
+      const rect = view.canvas_view.el.getBoundingClientRect();
+      out.left = rect.left; out.top = rect.top;
+      out.canvas_width = rect.width; out.canvas_height = rect.height;
+      const box = view.frame.bbox;
+      out.frame_x = box.x; out.frame_y = box.y;
+      out.frame_width = box.width; out.frame_height = box.height;
+    } catch (error) {}
+    out.x0 = image.x_range.start; out.x1 = image.x_range.end;
+    out.y0 = image.y_range.start; out.y1 = image.y_range.end;
+    for (const renderer of image.renderers) {
+      const source = renderer.data_source;
+      if (!source || !source.get_column) continue;
+      const texts = source.get_column("text");
+      const xs = source.get_column("x");
+      const ys = source.get_column("y");
+      if (!texts || !xs || !ys || !texts.length || xs.length !== texts.length) continue;
+      if (source.get_column("colour") === null || source.get_column("colour") === undefined) continue;
+      for (let k = 0; k < texts.length; k++) {
+        out.spots.push({text: texts[k], x: xs[k], y: ys[k]});
+      }
+      break;
+    }
+    return out;
+  }
+  return {spots: []};
+}"""
+
+
+def spot_offset(found: Mapping[str, Any], index: int = 0) -> tuple[float, float] | None:
+    """Where the circle ``index`` is drawn, as the fractions of the canvas from its middle that ``TOOL_TAP_OFFSETS`` are, from ``_TOOL_SPOTS_JS``'s answer (timelapse §4.4 D54).
+
+    The plot area is the frame's box inside the canvas; a data point is placed in it by the
+    ranges, whichever way the y range runs (its start is the bottom edge). ``None`` when a part
+    is missing, a range is empty or the circle is not in the plot area, never a guess.
+    """
+    spots = found.get("spots")
+    if not isinstance(spots, list) or not 0 <= index < len(spots):
+        return None
+    spot = spots[index]
+    numbers = [
+        _number(found.get(key))
+        for key in (
+            "frame_x",
+            "frame_y",
+            "frame_width",
+            "frame_height",
+            "x0",
+            "x1",
+            "y0",
+            "y1",
+        )
+    ]
+    x, y = (
+        (_number(spot.get("x")), _number(spot.get("y")))
+        if isinstance(spot, dict)
+        else (None, None)
+    )
+    if None in numbers or x is None or y is None:
+        return None
+    frame_x, frame_y, frame_w, frame_h, x0, x1, y0, y1 = (n or 0.0 for n in numbers)
+    if x1 == x0 or y1 == y0 or frame_w <= 0 or frame_h <= 0:
+        return None
+    across = (x - x0) / (x1 - x0)
+    down = 1.0 - (y - y0) / (y1 - y0)
+    if not (0.0 <= across <= 1.0 and 0.0 <= down <= 1.0):
+        return None
+    width = _number(found.get("canvas_width"))
+    height = _number(found.get("canvas_height"))
+    if width is None or height is None or width <= 0 or height <= 0:
+        return None
+    return (
+        (frame_x + across * frame_w) / width - 0.5,
+        (frame_y + down * frame_h) / height - 0.5,
+    )
+
+
+def _first_spot_offset(page: Any) -> tuple[float, float]:
+    """The offset of the first circle of the image figure, for a click at ``left + width * (0.5 + dx)``; a failure of the state when none is drawn."""
+    found = page.evaluate(_TOOL_SPOTS_JS, [IMAGE_FIGURE_NAME])
+    offset = spot_offset(found if isinstance(found, dict) else {})
+    if offset is None:
+        raise ChainFailedError(
+            "the mosaic draws no circle to drive to (or BokehJS gave no place for it)"
+        )
+    return offset
 
 
 def _after_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
@@ -4677,6 +4978,7 @@ TOOL_ACTIONS = {
     "tool-focus-condenser": _act_tool_focus_condenser,
     "tool-dry-end": _act_tool_dry_end,
     "tool-marks": _act_tool_marks,
+    "tool-mark-visited": _act_tool_mark_visited,
     "tool-mark-driven": _act_tool_mark_driven,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
@@ -4705,6 +5007,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-focus-condenser": _after_tool_focus_short,
     "tool-dry-end": _after_tool_dry_end,
     "tool-marks": _after_tool_marks,
+    "tool-mark-visited": _after_tool_mark_visited,
     "tool-mark-driven": _after_tool_mark_driven,
 }
 
@@ -4808,14 +5111,30 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("map", figures.first),
         ]
     if state == "tool-marks":
-        # The button, the well select over the mosaic, the whole plate with both wells' marks
-        # and the picture itself (timelapse D27, D28).
+        # The button, the well select over the mosaic, the whole plate with both wells' marks,
+        # the picture itself (timelapse D27, D28) and the sheet's first card, which is in the
+        # window only when the mosaic left it room (the first ui-check of #1068 found the whole
+        # sheet under the window: the box of a sheet is not a part, its bottom is past the
+        # window's by design).
         return [
             stop,
             (TOOL_MARKED, _tool_button(page, TOOL_MARKED)),
             ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}").first),
             ("whole plate", figures.nth(0)),
             ("picture", figures.last),
+            ("first card", _the_sheet(page).first),
+        ]
+    if state == "tool-mark-visited":
+        # The marks screen after a tick and a visit: the Next button of the row, the well select
+        # (which follows the visit), the whole plate, the picture and the sheet's first card
+        # under it (timelapse §4.4 D52, D53).
+        return [
+            stop,
+            (TOOL_NEXT, page.locator(f".{TOOL_NEXT_CLASS}")),
+            ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}").first),
+            ("whole plate", figures.nth(0)),
+            ("picture", figures.last),
+            ("first card", _the_sheet(page).first),
         ]
     if state == "tool-mark-driven":
         # The marks screen after a click on a mark with Drive armed: the Drive toggle (disarmed
@@ -5305,6 +5624,9 @@ def _serve_tool(
     try:
         if dark:
             profile = dark_profile(profile, tool_work)
+        elif lapse and args.stand in ONE_SHOT_STANDS:
+            # The wells' embryos are on the mosaics only when the wells are scanned whole (D54).
+            profile = embryo_profile(profile, tool_work)
     except ChainFailedError as exc:
         return _not_reached(plans, exc.args[0]), [], Counter(), None
     stand = Stand(
