@@ -641,6 +641,52 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
         ]
 
 
+def test_the_rough_stand_names_the_four_states_that_go_on_from_the_map_scans_stop(
+    snap,
+) -> None:
+    # #1066: the rough stand's XY moves at once, so the map's scan has ended when
+    # `tool-going-scan`'s STOP comes and there is no Resume for `tool-well-mosaic` to press: its
+    # first run timed out ten seconds on the button and left the three after it `needs ...`.
+    # The four are named with that reason, never dropped, and every other state of the page and
+    # of the tool is as on `demo-sample`.
+    stop_states = (
+        "tool-well-mosaic",
+        "tool-going-offline",
+        "tool-choice",
+        "tool-choice-band",
+    )
+    assert stop_states == snap.TOOL_STOP_STATES
+    assert {"demo-sample-rough"} == snap.INSTANT_XY_STANDS
+    rough = snap.plan_states("demo-sample-rough", results=True)
+    sample = snap.plan_states("demo-sample", results=True)
+    assert [(p.name, p.reachable, p.reason) for p in rough] == [
+        (p.name, False, snap.SCAN_ENDS_BEFORE_STOP)
+        if p.name in stop_states
+        else (p.name, p.reachable, p.reason)
+        for p in sample
+    ]
+    # The reason says what happens, and a stand that is not in the set keeps them.
+    assert "ends before the STOP" in snap.SCAN_ENDS_BEFORE_STOP
+    assert all(p.reachable for p in sample if p.name in stop_states)
+
+
+def test_the_rough_stands_xy_moves_at_once_which_is_why_a_stop_cannot_catch_its_scan(
+    snap,
+) -> None:
+    # `INSTANT_XY_STANDS` and `SCAN_ENDS_BEFORE_STOP` are a fact about `FakeCore`'s XY (measured,
+    # #1066): no `Velocity` property, a move that has landed when it returns. A stand that gains
+    # a travel time turns this red, and the four states are then reached by the walk again.
+    from smc.hardware.profile import RoughSection
+    from smc.testing.rough_stand import rough_core
+
+    assert "demo-sample-rough" in snap.INSTANT_XY_STANDS
+    core = rough_core(RoughSection(like="nikon-ti2"))
+    assert not core.hasProperty("XY", "Velocity")
+    core.setXYPosition("XY", 1000.0, 2000.0)
+    assert core.deviceBusy("XY") is False
+    assert core.getXYPosition("XY") == [1000.0, 2000.0]
+
+
 def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with_its_reason(
     snap,
 ) -> None:

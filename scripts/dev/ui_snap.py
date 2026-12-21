@@ -60,7 +60,10 @@ condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser'
 #745). A stand whose recipe is refused before its first step (the plain demo's profile lacks what
 the recipe reads, ``demo-zeiss``'s autofocus focuses one shot at a time) reaches ``tool-lacks``, the
 card that names the lack with no button, and the tool's other states are named not reached
-(``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
+(``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. On
+``demo-sample-rough`` (#1066) the four states that go on from the STOP in the map's scan are named
+not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
+STOP reaches it). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
@@ -299,6 +302,22 @@ STAND_CANNOT = {"demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE}}
 #: The stands whose autofocus holds focus one shot at a time and is never locked (m4 §11.9): the
 #: tool's walk does not wait for the strip to read the lock there (``_wait_for_the_lock``).
 ONE_SHOT_STANDS = frozenset({"demo-zeiss"})
+#: The stands whose XY moves at once: ``FakeCore``'s has no ``Velocity`` and no travel time (the
+#: rough stand, #1066), where the demo's crosses at 10 mm/s. The map's scan ends there in seconds,
+#: before ``tool-going-scan``'s STOP reaches it. A test pins the fact (``FakeCore``'s XY moves at
+#: once), so that a stand that gains a travel time turns this red.
+INSTANT_XY_STANDS = frozenset({"demo-sample-rough"})
+#: The tool's states that go on from the STOP in the map's scan: ``tool-well-mosaic`` presses the
+#: *Resume* it leaves, and the three after it go on from that press.
+TOOL_STOP_STATES = ("tool-well-mosaic", "tool-going-offline", *TOOL_CHOICE_STATES)
+#: Why those four are not reached on a stand in ``INSTANT_XY_STANDS`` (measured 2026-12-21, #1066:
+#: ``tool-well-mosaic`` timed out ten seconds on the *Resume* button, and the tool's log shows the
+#: STOP halting the stand at the 40x focus question after the scan was kept).
+SCAN_ENDS_BEFORE_STOP = (
+    "the stand's XY moves at once, so the map's scan ends before the STOP of tool-going-scan "
+    "reaches it and no Resume is drawn for the state to press (measured: it timed out on "
+    "the button, #1066)"
+)
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -1024,7 +1043,9 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
     opens on that card too and its closed screens have no *Connect the stand* to show
     (``LACKS_AT_THE_START``); it also has no sample, which the scan and time-lapse servers
     register the plate from. ``demo-sample`` lacks nothing: it reaches every state but
-    ``tool-lacks``.
+    ``tool-lacks``. The rough stand does too, and cannot give the four states that go on from
+    the STOP in the map's scan (``INSTANT_XY_STANDS``): its XY moves at once, so the scan has
+    ended before the STOP reaches it and there is no *Resume* to press.
     """
     if name == "tool-lacks":
         if stand in REFUSED_STANDS:
@@ -1038,6 +1059,8 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
         return StatePlan(name, False, NO_SAMPLE_TO_REGISTER)
     if stand in REFUSED_STANDS:
         return StatePlan(name, False, NEEDS_REFUSED)
+    if name in TOOL_STOP_STATES and stand in INSTANT_XY_STANDS:
+        return StatePlan(name, False, SCAN_ENDS_BEFORE_STOP)
     return StatePlan(name, True)
 
 

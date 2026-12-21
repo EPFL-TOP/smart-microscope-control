@@ -154,7 +154,7 @@ NIKON_TI2: tuple[Misbehaviour, ...] = (
     ),
     Misbehaviour(
         name="stop-refused",
-        does="stop() of the XY stage and of Z raises Unsupported device command (11)",
+        does="a stop of the XY stage and of Z is refused: Unsupported device command (11)",
         measured='"Unsupported device command (11)": session 1 (#208), m2 §11.8',
         assumed="",
         apply=_stop_refused,
