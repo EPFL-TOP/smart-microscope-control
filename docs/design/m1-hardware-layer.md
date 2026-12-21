@@ -2293,7 +2293,10 @@ that a test switches on alone and an entry that `[rough] off` names, D7):
   gains `sample: Mapping[str, object]` (the `[sample]` keys it sets, empty for
   the others) and `apply` takes `(core, section)`. `rough_profile(profile) ->
   Profile` returns the profile with the `sample` keys of every entry not in `off`
-  merged into its `[sample]` and validated as the table is. `Microscope.open`
+  merged into its `[sample]` and validated as the table is (a table key is
+  merged per entry of the table, an objective at a time, and the catalogue's
+  value wins over the file's for the same objective: `[rough]` says what the
+  stand does). `Microscope.open`
   calls it once for a `[rough]` profile, after `rough_core` and before
   `from_core`, so that `Microscope.profile.sample` is the sample the stand has;
   a caller that hands `from_core` a core of its own gets the profile's `[sample]`
