@@ -89,6 +89,8 @@ mirrored = false               # the image flipped left-right
 cells_per_well = 40            # the mean over the columns: half in the first, one and a half times in the last; at most 500
 doublet_fraction = 0.3         # the share of cells that are two spots side by side, in [0, 1]
 cell_radius_um = 5.0           # the radius of a cell's spot, in [1e-6, 50]
+embryos_per_well = 3           # dark discs of an embryo's size in each well, in [0, 10], so that the objects proposed for the time-lapse can be seen working (timelapse section 4.4 D50, #1068); drawn from seed + 1, the cells do not move
+embryo_radius_um = 350.0       # the radius of an embryo's spot, in (0, 1000]: about 410 um across at half depth, inside well-objects' band of 150 to 1000
 seed = 0                       # the same seed gives the same cells, texture and noise
 
 # What this stand suggests for a tool's run: the pairs `smc run --param` takes, and why.

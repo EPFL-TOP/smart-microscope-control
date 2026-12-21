@@ -1849,6 +1849,10 @@ def test_demo_sample_toml_writes_every_sample_key() -> None:
         "well_plane_um",
         "lock_follows_offset",
         "drift_um_per_s",
+        # no embryo on the shipped plate: only demo-zeiss draws them (timelapse §4.4 D50)
+        "embryos_per_well",
+        "embryo_radius_um",
+        "embryo_intensity",
     }
     assert written == set(SampleSection.model_fields) - commented
     for key in sorted(commented):
@@ -1997,9 +2001,50 @@ def test_the_numeric_sample_keys_are_the_nine_the_design_names() -> None:
         "doublet_fraction",
         "cell_radius_um",
         "cell_intensity",
+        "embryos_per_well",
+        "embryo_radius_um",
+        "embryo_intensity",
         "seed",
         "drift_um_per_s",
     ]
+
+
+def test_the_embryo_keys_default_to_no_embryo_and_hold_their_bounds(
+    tmp_path: Path,
+) -> None:
+    # timelapse §4.4 D50: a sample draws no embryo unless it asks, and the three numbers
+    # are refused with their key named, a boolean (a TOML `true`) included.
+    section = SampleSection()
+    assert section.embryos_per_well == 0
+    assert section.embryo_radius_um == 350.0
+    assert section.embryo_intensity == -2500.0
+    for body, field, expected in (
+        ("embryos_per_well = 10", "embryos_per_well", 10),
+        ("embryos_per_well = 0", "embryos_per_well", 0),
+        ("embryo_radius_um = 1000", "embryo_radius_um", 1000.0),
+        ("embryo_radius_um = 1e-3", "embryo_radius_um", 1e-3),
+        ("embryo_intensity = -30000", "embryo_intensity", -30000.0),
+        ("embryo_intensity = 30000", "embryo_intensity", 30000.0),
+    ):
+        sample = Profile.load(
+            write_profile(tmp_path / "p.toml", f"[sample]\n{body}\n")
+        ).sample
+        assert sample is not None
+        assert getattr(sample, field) == expected
+    for refused in (
+        "embryos_per_well = 11",
+        "embryos_per_well = -1",
+        "embryos_per_well = 2.5",
+        "embryo_radius_um = 0",
+        "embryo_radius_um = -5",
+        "embryo_radius_um = 1000.5",
+        "embryo_radius_um = nan",
+        "embryo_intensity = 30001",
+        "embryo_intensity = inf",
+    ):
+        key = refused.split(" ")[0]
+        msg = _load_error(tmp_path, f"[sample]\n{refused}\n")
+        assert f"  - sample.{key}:" in msg
 
 
 def test_cell_intensity_defaults_to_the_bright_cells_and_is_bounded(
