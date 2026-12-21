@@ -25,7 +25,8 @@
   checks before the first move, §17.11, for issue #352 (2026-12-09); the plate's
   shift between the map and the scan objectives from two wall edges, §34, for issue
   #924 (2026-12-10); that shift from the texture both frames share, §34.8, for issue
-  #1043 (2026-12-16); a stand whose rows run toward +Y, §35, for issue #1037
+  #1043 (2026-12-16); the record's matrices and the measure's rendering the
+  overlay shares, §34.9, for issue #1056 (2026-12-21); a stand whose rows run toward +Y, §35, for issue #1037
   (2026-12-16); a plate check whose walls were imaged at another Z, §27.10, for
   issue #1045 (2026-12-16).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
@@ -15727,6 +15728,112 @@ places for the two modes recovers the shift.
 - That a list moved by the texture's shift lands on the objects within 20 µm (#1043's
   last criterion), on two wells.
 - Whether the shift changes from plate to plate (#1052).
+
+### 34.9 What the overlay needs of the record, and the rendering it shares with the measure (#1056)
+
+Fixed by #1056's plan (design session, 2026-12-21). The operator is shown the two frames of each
+edge overlaid with the edge's shift applied (m5 §37), and D19 left the drawing to the tool. The tool
+must show **what the measure saw**: the same grid, the same smoothing, the same band-pass. Two
+things stand between the record of §34.8 and that picture.
+
+- **The record does not say which matrices it measured with.** It names the calibrations
+  (`calibration_origin`, `calibration_target`): `the run document` is the document's own
+  `camera-calibration`, which any later run of that plugin replaces (a second objective's, the
+  bench's), and a typed path is a path on the PC that ran the measure, outside the run folder
+  (measured on the demo walk: `calibration_target` is the absolute path of
+  `calibrations/position-1.json`, `calibration_origin` is `the run document`), which a folder copied
+  to a laptop does not carry. A page that read them again would draw a picture with a matrix the
+  measure did not use, or none, and the shift would not coincide: a picture that disagrees with its
+  own record without a word (FM-207's family: a quantity read again from a source that changed).
+- **The rendering is private to `texture_shift`.** `_on_grid`, `_smoothed` and `_band_passed` are
+  `texture.py`'s, and the match runs inside `texture_shift`.
+
+#### 34.9.1 Decisions
+
+- **D21. The result keeps the two matrices it measured with.** `ObjectiveShiftResult` gains
+  `origin_matrix_um_per_px: Matrix2 | None = None` and `target_matrix_um_per_px: Matrix2 | None =
+  None`: the `matrix_um_per_px` of the calibration of each objective as the run used it (`(dx, dy) =
+  M @ (d_col, d_row)`, µm), one for each objective and never one for each edge (an objective has one calibration
+  in a run, D7). The plugin writes them from `objectives["origin"].calibration` and
+  `objectives["target"].calibration` where it builds the result. Both are left out of the written
+  record when `None`, in the serializer that already leaves `measured_from` out (FM-107), so that a
+  record without them is written key for key as before; a record of #1043 loads with both `None`,
+  and the overlay says it cannot be drawn for it (m5 §37 D4). A document written with them is
+  refused by an older smc, as every new field is (FM-107): the stand's PC and the laptop run one
+  version.
+- **D22. `edge_overlay`: the measure's grid, the target moved by the shift.** In
+  `smc/plugins/objective_shift/texture.py` (pure), beside `texture_shift` and built from the same
+  private functions: the step is the coarser pixel size of the two matrices, the grid
+  is `n_t` points a side centred on the **target's** readback (D13 step 1), each frame smoothed
+  first as in D13 and sampled by `_on_grid`, both grids band-passed as in D13 step 2. The origin is
+  sampled at the grid; the target is sampled at the grid **moved by `shift_xy_um`** (its centre
+  `target_xy + shift`): what the origin sees at `x` the target sees at `x + shift` (D13 step 6's
+  convention, `target - origin`), so with the shift of the edge the two grids coincide where the
+  texture is common. Both are `NaN` wherever either of the two **sampled** grids leaves its frame,
+  so the picture holds the region both frames hold and nothing else. With `shift_xy_um = (0, 0)` the
+  two frames are drawn as the stage read them. No template, no wall and no match: the shift is
+  given, never searched, so the overlay cannot disagree with the record about what was found.
+  It raises the `ValueError`s `texture_shift` raises for the frames, the matrices and the readbacks,
+  and one for a shift that is not finite.
+- **D23. The overlay uses the edge's own shift, not the plate's.** The question the picture
+  answers is "does the texture this edge measured coincide"; the plate's shift is the mean of its
+  edges (D14), and the page says how far it lies from the edge's (m5 §37 D5).
+
+#### 34.9.2 Interface
+
+```python
+# smc/plugins/slots/objective_shift.py (ObjectiveShiftResult gains, after measured_from)
+origin_matrix_um_per_px: Matrix2 | None = None
+target_matrix_um_per_px: Matrix2 | None = None
+# both left out of the written record when None, in _leave_out_a_measure_not_named
+```
+
+```python
+# smc/plugins/objective_shift/texture.py (pure)
+@dataclass(frozen=True, slots=True)
+class EdgeOverlay:
+    origin: npt.NDArray[
+        np.float64
+    ]  # band-passed, (n, n), rows along +Y, columns along +X; NaN outside
+    target: npt.NDArray[np.float64]  # the same grid, sampled at grid + shift
+    step_um: float  # the grid's pixel, the coarser of the two frames' (D13)
+    centre_xy_um: tuple[
+        float, float
+    ]  # the grid's centre, stage um: the target's readback
+    shift_xy_um: tuple[float, float]  # the shift the target was moved by
+
+
+def edge_overlay(
+    origin_frame: npt.NDArray[Any],
+    origin_matrix: Matrix2,
+    origin_xy_um: tuple[float, float],
+    target_frame: npt.NDArray[Any],
+    target_matrix: Matrix2,
+    target_xy_um: tuple[float, float],
+    *,
+    shift_xy_um: tuple[float, float] = (0.0, 0.0),
+) -> EdgeOverlay: ...
+```
+
+#### 34.9.3 Tests
+
+`tests/unit/test_objective_shift_overlay.py`: on the scene of §34.8.4 (target content moved by
+(+13.7, -21.3) µm), the zero-lag correlation of the two band-passed grids, over the pixels both
+frames hold and 5 µm or more inside both walls (`x > 5` µm for the `-X` side), is 0.992 with the
+shift `texture_shift` measured ((+13.80, -21.28) µm), 0.008 with `(0, 0)` and 0.024 with the opposite
+sign (measured for this section; the test asserts above 0.9 and below 0.2, so that a mutant that moves
+the target the wrong way fails); on session 10's committed crops with each edge's own shift (measured
+for this section, inside the wall by 25 µm: `+Y` 0.285, `-X` 0.405, against -0.025 and 0.016 unmoved,
+asserted above 0.2 and below 0.1);
+the grid is the one `texture_shift` uses (step and size); `NaN` where either frame does not reach;
+the refusals. `tests/unit/test_objective_shift_record.py`: the two matrices round-trip, are left out
+when `None`, and a record without them loads. `tests/test_objective_shift_demo.py`: the record of a
+run holds each objective's calibrated matrix.
+
+#### 34.9.4 Failure modes
+
+FM-107 (the new fields left out when `None`), FM-131 (no matrix product on coordinates, no NaN
+compared), FM-75 (`float64` throughout), FM-207, FM-356.
 
 ## 35. A stand whose rows run toward +Y (#1037)
 

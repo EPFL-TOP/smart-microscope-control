@@ -49,7 +49,9 @@
   press that stamps nothing on a stand that lacks one, the tool's card, `smc recipes check`, a step skipped whole)
   fixed by #868's plan (§35, 2026-12-17); the fields looked at and edited at the 40x in the tool (a mode of the
   choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
-  first keys) fixed by #1074's plan (§36, 2026-12-18).
+  first keys) fixed by #1074's plan (§36, 2026-12-18); the shift's two frames overlaid before the list is saved (a
+  second view of the choice screen's right half, a colour picture in the image view, the measure's own rendering) fixed by
+  #1056's plan (§37, 2026-12-21).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -16567,3 +16569,278 @@ stage has left*; *a list saved with edits made on another choice of the fields*.
 **Not verified (for the owner, at the Ti2-E)**: whether the 40x stays in focus from one field to the next at the
 plane focused at `focus-scan`; the time a field from the key to the image on the stand's PC; whether the list then
 needs no edit in NIS-Elements (#1054's measure, Refs #198).
+
+## 37. The shift's two frames overlaid, before the list is saved (#1056)
+
+Fixed by #1056's plan (design session, 2026-12-21). The owner at the Ti2-E, 2026-12-15 (#1043's fourth criterion): before the
+list is saved, see the frame the map's objective took of each edge `objective-shift` measured and the frame the scan's
+objective took of it, overlaid with the shift applied, and tell at a glance whether the droplets or the objects of the two
+coincide. The first run at a stand reported (-48.1, +51.2) µm with `problem: null` where the droplets put the shift at
+(+17, -38) µm (m3 §34.8), and `nis-export` moved a list by it: a number the owner could not look at. This section adds **a
+second view of the choice screen's right half**, **one colour picture in the image view**, and **one pure module** that turns the
+record into the picture and its words; the rendering is the measure's own (m3 §34.9 D22) and the record keeps what the picture
+needs of it (m3 §34.9 D21). It changes no step, no question and no recipe version. **Merging this section decides it**; the
+choices to read first are where it lives (D1), the two colours (D2) and the shift it applies (D3).
+
+### 37.1 What is known (2026-12-21, planning #1056)
+
+On `main` `c548c12`, in the worktree's `.venv` (Python 3.13, Panel 1.11.2, Bokeh 3.10.2, numpy 2.5.5, scikit-image 0.26.0)
+on an Apple laptop, with throwaway scripts outside the repository and one throwaway test module deleted after its run.
+
+- **What a run keeps** (the walk of `tests/test_tool_choice_demo.py` with the 40x shifted, `demo-sample`): for each edge two
+  frames, `objective-shift/<token>/origin/B2_+Y.tif` and `.../target/B2_+Y.tif` (`ShiftEdge.origin.file` is the name inside
+  the folder, `ObjectiveShiftResult.folder` the run-relative `objective-shift/<token>`), `uint16`, 512 x 512, 524 624 bytes
+  each, four edges of two wells; the readbacks are `WallFrame.x_um` and `y_um`. The record's `calibration_origin` was `the
+  run document` and `calibration_target` an absolute path of the PC that ran it (m3 §34.9). Both objectives' matrices are
+  therefore not in the record: they come with m3 §34.9 D21.
+- **The served demo at the Ti2-E's shift.** With `[sample] objective_shift_um = {40x = (16.0, -40.0)}` and the glass of
+  `/ui-check`'s scan states (`ui_snap_dark.smooth_glass()`: the 10x's frames over texture 20 and noise 55, the 40x's over the
+  demo's 40 and 20), the walk to the question `choice` took 29 s and the record said (+16.4, -40.0) µm from `texture`, all
+  four edges with a shift (ratios 2.0 to 3.1 against 1.5 asked, peaks 0.69 to 0.77), no edge walked (`moved_um` 0.0).
+  **No edge of the served demo lacks a shift**, so the case of an edge without one is proved by unit tests (D4), not
+  photographed. Zero-lag correlation of the two band-passed grids over the pixels both frames hold (about 8 500 of the grid's
+  13 225): with each edge's own shift 0.965 and 0.732 (B2 `+Y`, `-X`), 0.964 and 0.710 (B3), unmoved -0.006, -0.102, -0.000 and
+  -0.110. (On the glass of the pytest walk, at (+80, -90) µm, the 40x's 128 µm field and the shift leave 1 271 of 13 225 pixels
+  in common: the picture is small when the shift is large against the field; at the Ti2-E's 330 µm field and (+17, -38) µm most
+  of the grid is common.)
+- **Session 10's frames** (`tests/data/objective-shift-ti2-2026-12-15/`, B3's `+Y` and `-X`): the two frames on the measure's
+  grid (315 x 315 at 1.125 µm), band-passed, magenta for the 10x and green for the 40x. **With the edge's own shift**, the
+  droplets and the debris coincide as white and black spots and the rows of dots along the `-X` frame lie on one another; **without
+  it** each is a magenta and a green spot side by side. The wall is two bands, the 10x's dark magenta and the 40x's bright green,
+  where the two objectives see it apart (m3 §34.8.1): the picture shows it and the words tell the operator to read inside the
+  well. Correlation inside the wall by 25 µm: 0.285 (`+Y`) and 0.405 (`-X`) against -0.025 and 0.016 unmoved. **The frames
+  flattened without the band-pass** (a Gaussian of 2 µm less one of 30 µm) read worse: the two contrast modes' broad
+  differences (phase contrast's halo, DIC's relief) colour the whole picture and the droplets are lost in it. Hence D2.
+- **Times.** Render of a 315 x 315 grid from the crops: 20 to 30 ms; at the Ti2-E's sizes (synthetic frames of 2048 x 2048
+  `uint16`, 0.65 and 0.1625 µm a pixel, a 461 x 461 grid): 0.08 s, the read of the two 8 MB files 1 to 3 ms (warm). The
+  measure took 0.1 s an edge at the stand. So a picture is drawn on the server's loop when it is asked, never at a tick.
+- **A colour picture in `ImageView`.** The view's one glyph is `figure.image` with a `LinearColorMapper` of 256 greys. A second
+  renderer, `figure.image_rgba(image="image", x=0, y=0, dw="dw", dh="dh")` over a source of its own, drew in headless Chromium
+  (Panel 1.11.2, Bokeh 3.10.2) the colour picture with its scale bar (125 µm) and no browser error, after a grey 128 µm picture
+  in the same figure, with the reframe's `CustomJS` (`plot.reset.emit()` on `reframe`) on the colour source as on the grey
+  one. A picture packed as `uint32` from `(h, w, 4)` `uint8` by `view(np.uint32)` has red in the lowest byte (pure red is
+  `0xff0000ff`), and pure red, green and blue stripes drew in that order (little-endian: every platform the project runs
+  on).
+- **The choice screen.** The right half is the tool's `image_view`; its bar holds `choice_well` and `choice_layers`, and
+  below it `legend_line` and `zoom_hint`; the left column (`choice_column`, 360 px) holds the card, *Save the list for
+  NIS-Elements*, the band, *Choose again*, the counts and `shift_line` (what the list adds, from `offset_for`, m5 §34 D8). A tap on
+  the picture does nothing there (`on_mosaic_tap` acts on `focus`, `going` and `marks` only). #1074 (§36) makes the editor a mode
+  of the same screen, with a column of its own in place of `choice_column` and the 40x frame in this view.
+
+### 37.2 Decisions
+
+- **D1. A second view of the choice screen's right half, switched in its bar.** A `pn.widgets.RadioButtonGroup`
+  (`SHIFT_SWITCH_NAME = "smc-tool-shift-switch"`, options `SHIFT_SWITCH = ("The fields", "The shift")`) at the left of the
+  image's bar, **offered on the `choice` screen** when the usable `objective-shift` record (`session.slot(doc, "objective-shift",
+  ObjectiveShiftResult, [])`, the list's own read as `_shift_line`'s) has `measured_from == "texture"` and a well, and hidden
+  otherwise: with no record, a skipped step or a walls' record, the left column's `shift_line` already says that the list is
+  not corrected and why (m5 §34 D8, `offset_for`'s lines), and the issue's "a run with no shift says the list will not be
+  corrected" is that line. *The fields* is today's picture, its well select and its layers; *The shift* is D2's picture with its
+  own edge select and toggle (D3, D7), the well select and the layers hidden. The left column does not change in either view: *Save*,
+  the band, *Choose again* and the counts stay where they are, so the list can be saved from the shift's view. The switch
+  is on the choice screen only: not on `going`, not on `done` (read only, §34 D10), not in a dry run (it never reaches the
+  question). **State per view** (`ToolView._shift_view: bool`, FM-151): off at each new view and after a new run document
+  (`_forget_the_document`), off on leaving the choice screen, and the handler reads the screen on the server (FM-169): a press
+  from a tab whose screen is no longer `choice` sets nothing and redraws. **With #1074's editor** (§36 D1): entering the editor
+  hides the switch and puts the right half on the editor's pictures, leaving it does not bring *The shift* back; the two are
+  modes of the same right half and never on together, and the second build to merge reads the first's `_editing` or
+  `_shift_view` where it draws. A draw of *The fields* after a stay in *The shift* is forced (`_choice_drawn = None`,
+  `_choice_names = frozenset()`): the key of the fields' picture would otherwise find itself unchanged over a view that holds
+  the shift's.
+- **D2. The picture: the measure's grid, magenta for the origin, green for the target.** `edge_overlay` (m3 §34.9 D22) gives
+  the two band-passed grids on the measure's grid, the target moved by the shift. `colour_overlay` (`smc.ui.shift_overlay`, pure)
+  makes the picture: each grid stretched **on its own** from its 2nd to its 98th percentile of its finite pixels to 0..255,
+  clipped (the two contrast modes have unrelated ranges), then `(R, G, B) = (origin, target, origin)`: **origin magenta, target
+  green**, which agree to a grey, white where both are bright and black where both are dark. A pixel that is `NaN` in either grid
+  is `NEUTRAL_GREY = 128` in the three channels. The two colours are told apart by the usual colour deficiencies where red and
+  green or red and cyan are not (the usual pair of a two-channel overlay); the **band-passed texture** and not the flattened frames
+  because it is what the measure matched and it reads where the frames do not (§37.1): the legend says so. The picture is faced as
+  the well's is (`drawn_grey`'s rule): the grid's rows run along +Y, so it is reversed to +Y up, then reversed in rows when
+  `flips.y` and in columns when `flips.x` (`self._flips()`); the data are the picture's pixels, its pixel is the grid's step (a
+  scale bar for free), and *Enlarge* and the wheel zoom are the view's. A tap does nothing (the choice screen's own rule).
+- **D3. The edge's own shift is applied, and the operator can take it off.** The picture is drawn with the shift **of the edge
+  shown** (`ShiftEdge.texture.shift_xy_um`), not the plate's (m3 §34.9 D23): the question is whether the texture this edge
+  measured coincides. A second `RadioButtonGroup` (`SHIFT_APPLIED_NAME = "smc-tool-shift-applied"`, options `SHIFT_APPLIED =
+  ("With the shift", "Without the shift")`, default *With*) draws the frames as the stage read them (`(0, 0)`): the two states side
+  by side are the proof that something was measured, and they are the only comparison a person needs. It is offered only for an
+  edge that has a shift. The words under the picture (D5) say how far the edge's shift lies from the one the list adds.
+- **D4. What an edge can be, and what the view does for each.** Five cases, each a test (§37.4):
+
+  | The edge | The picture | The words |
+  |---|---|---|
+  | `texture.shift_xy_um` is set | the frames with the shift (default), or without (D3) | `SHIFT_WORDS` (+ `SHIFT_WALKED`, `SHIFT_PLATE`) |
+  | both frames kept, `texture` says no shift (`texture.problem`) | the frames **unmoved**, no toggle | `SHIFT_NONE`: the reason of the record, verbatim |
+  | an edge with a `problem`, or one frame (or the texture) missing | none: `image_view.clear(title)` | `SHIFT_NOT_MEASURED`: the edge's `problem` |
+  | the run kept no frames (`folder` or `file` is `None`), or a file that cannot be read | none | `SHIFT_NO_FRAMES` / `SHIFT_UNREADABLE` (the system's words, FM-50) |
+  | a record with no matrices (m3 §34.9 D21: written before #1056) | none, for every edge | `SHIFT_NOT_KEPT` |
+
+  With the shift the two frames may share no pixel (a shift larger than the 40x's field): `SHIFT_NO_COMMON`, the picture neutral.
+- **D5. The words.** Under the picture, in the lines of `choice_below`: the legend (`SHIFT_LEGEND`: the two colours, what
+  coincidence looks like, and that the wall looks different at the two objectives so the picture is read inside the well) and one
+  line for the edge (`shift_words`, a `TextPane` of the view's like the others): the shift in µm, the best match as `{ratio:.1f}
+  times the next ({asked:g} asked)` (`MIN_TEXTURE_RATIO`) and the correlation `{peak:.2f}`; `SHIFT_WALKED` when the stage moved
+  1 µm or more between the two frames (`ShiftEdge.moved_um`: the second objective walked, the stage's repeatability is in
+  this edge); `SHIFT_PLATE` with the distance, in µm, from the shift the list adds (`result.shift_xy_um`, the plate's), when the
+  plate has one. Where the wall lies is in the select (D7) and in the title, from the side and the flips (`wall_on_screen`).
+- **D6. When a picture is read and drawn.** On the server's loop, when the view is *The shift* and the key `(the record's
+  started and finished stamps, well, side, applied, flips)` differs from the drawn one, never at a tick that finds it
+  equal (FM-145). The two frames are read with `read_edge_frame` from the run folder by the record's own names:
+  `resolve_in_run(run_dir, f"{result.folder}/{role}/{frame.file}")` (a record's file name is data: a path that leaves the
+  run folder is refused, FM-125; POSIX relative, FM-24), under `retry_on_permission_error`, **one attempt per draw**, with
+  `tifffile.imread`; a frame that is not 2-D is refused with its shape. Any failure is a line by `words_of(exc, run_dir)` (no
+  path of this PC, FM-50) and a log, never an exception of the tick (`_draw_choice_safely`). The record is parsed again only
+  when its stamps change. Cold and warm are the same here (the files are the run's, read once per key).
+- **D7. The edge select.** A `pn.widgets.Select` (`SHIFT_EDGE_NAME = "smc-tool-shift-edge"`, width 300) of every edge of the
+  record in its own order (the wells as measured, the edges as taken), one option each: `SHIFT_EDGE_OPTION` (`B3 +Y (wall at the
+  top): +16.9, -43.0 um`, or `no shift`, or `not measured`). The first edge **with a shift** is chosen when the view opens, else the
+  first; the operator's choice holds until the document or the record changes (FM-151), and a value the select no longer holds
+  is the default again.
+- **D8. `ImageView.show_colour`.** A second renderer and source in the view (`colour_source`, the reframe's `CustomJS` on it),
+  `show_colour(image, *, pixel_size_um, title, note)` for an `(h, w, 3)` `uint8` picture of no side above `STILL_MAX_SIDE_PX`,
+  row 0 on top: it empties the grey picture, the boxes, the spots and the overlays, packs the colours as `uint32` (red in the
+  lowest byte, alpha 255), draws with the view's extent and reframe rules, and sets the title and the note; `show` and `clear`
+  empty the colour source. The view stays a component of `smc.ui.frames` and nothing else (its import walk is tested).
+- **D9. `/ui-check`.** The scan states' served profile gains `[sample] objective_shift_um = { "Nikon 40X Plan Fluor ELWD" =
+  [16.0, -40.0] }` (§37.1: the walk reaches `choice` with a shift of (+16.4, -40.0) µm on all four edges), and two states
+  follow `tool-choice-band` on the same server: `tool-shift` (1280 x 800: *The shift* pressed, the first edge with its shift
+  applied) and `tool-shift-620` (1280 x 620: *Without the shift* pressed, every control and line of the view inside the
+  window). `summary.txt` says, for each, the switch's and the select's options, the title, the legend and the edge's words,
+  the picture's drawn size, and the boxes of the controls against the window. A state that cannot be reached is named with its
+  reason, as the others are (`demo-zeiss`).
+- **D10. For the owner's check at the stand (the issue's last criterion).** `docs/ui/tool.md` says in four lines how to
+  read the picture: press *The shift*; look inside the well, away from the wall; with the shift the droplets and the objects are
+  white or black, without it each is a magenta and a green one side by side; the wall is two bands whichever the shift. The
+  owner reads one overlay at the Ti2-E and says whether he agrees before the list is loaded in NIS-Elements.
+
+The texts, ASCII (FM-20; `um` for µm as §33 and §34's lines do):
+
+- `SHIFT_SWITCH`: `The fields`, `The shift`; `SHIFT_APPLIED`: `With the shift`, `Without the shift`
+- `SHIFT_EDGE_OPTION`: `{well} {side} (wall at the {where}): {what}`, `{what}` being `{dx:+.1f}, {dy:+.1f} um`, `no shift` or
+  `not measured`, `{where}` one of `top`, `bottom`, `left`, `right`
+- `SHIFT_TITLE`: `{well}, {side} wall: {origin} (magenta) and {target} (green), {state}`, `{state}` being `shift ({dx:+.1f},
+  {dy:+.1f}) um applied` or `as the stage read them, no shift applied`
+- `SHIFT_LEGEND`: `Magenta: what {origin} sees. Green: what {target} sees. Drops and dirt that coincide are white or black; where
+  they do not, they are magenta or green. The wall looks different at the two objectives, so read the picture inside the well,
+  away from the wall. Shown: the texture the shift was measured on.`
+- `SHIFT_WORDS`: `{target} sees this edge ({dx:+.1f}, {dy:+.1f}) um from {origin}: the best match is {ratio:.1f} times the next
+  ({asked:g} asked), correlation {peak:.2f}.` ; `SHIFT_WALKED`: ` The stage moved {moved:.1f} um between the two frames.` ;
+  `SHIFT_PLATE`: ` The list adds ({px:+.1f}, {py:+.1f}) um, {apart:.1f} um from this edge's.`
+- `SHIFT_NONE`: `This edge gave no shift: {problem}. Its two frames are shown as the stage read them.`
+- `SHIFT_NOT_MEASURED`: `This edge was not measured: {problem}.`
+- `SHIFT_NO_FRAMES`: `This run did not keep the frames of this edge: there is nothing to overlay.`
+- `SHIFT_UNREADABLE`: `The frames of this edge could not be read: {words}.`
+- `SHIFT_NOT_KEPT`: `This record did not keep the two objectives' calibrations (an older smc measured it): run objective-shift
+  again to see its frames overlaid.`
+- `SHIFT_NO_COMMON`: `With this shift the two frames hold no region in common.`
+- `SHIFT_ZOOM_HINT`: `Wheel: zoom in ({um:.2f} um a pixel); Enlarge: the whole window`
+
+### 37.3 Interface
+
+```python
+# smc/ui/image_view.py (additive; imports stay smc.ui.frames only)
+class ImageView:
+    colour_source: Any  # public as `source` is: the page's tests and /ui-check read it
+
+    def show_colour(
+        self,
+        image: npt.NDArray[np.uint8],  # (h, w, 3), row 0 on top, drawn as it is
+        *,
+        pixel_size_um: float,
+        title: str = "",
+        note: str = "",
+    ) -> None:
+        """ValueError (nothing drawn, the view as it was): not (h, w, 3) uint8, or a side above STILL_MAX_SIDE_PX."""
+```
+
+```python
+# smc/ui/shift_overlay.py (new; pure: numpy, the slot models, smc.plugins.objective_shift.texture, smc.run.files,
+# smc.ui.plate_drawing.MapFlips; no Panel, no hardware)
+NEUTRAL_GREY: Final = 128
+STRETCH_PERCENTILES: Final = (2.0, 98.0)
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeChoice:
+    well: str
+    side: WallSide
+    label: str  # SHIFT_EDGE_OPTION
+    has_shift: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EdgePicture:
+    image: npt.NDArray[np.uint8] | None  # (h, w, 3), None: nothing to draw
+    pixel_size_um: float
+    title: str
+    words: str  # the edge's line (D5), or the case's sentence (D4)
+
+
+def wall_on_screen(
+    side: WallSide, flips: MapFlips
+) -> Literal["top", "bottom", "left", "right"]: ...
+def edge_choices(
+    result: ObjectiveShiftResult, flips: MapFlips
+) -> tuple[EdgeChoice, ...]: ...
+def colour_overlay(overlay: EdgeOverlay, flips: MapFlips) -> npt.NDArray[np.uint8]: ...
+def read_edge_frame(
+    run_dir: Path, folder: str, role: Literal["origin", "target"], frame: WallFrame
+) -> npt.NDArray[Any]: ...
+def draw_edge(
+    result: ObjectiveShiftResult,
+    run_dir: Path,
+    well: str,
+    side: WallSide,
+    *,
+    applied: bool,
+    flips: MapFlips,
+) -> EdgePicture:
+    """Never raises for a record or a file: every failure is the picture's words (D4, D6)."""
+```
+
+`ToolView` gains `shift_switch`, `shift_edge`, `shift_applied` (the three widgets, in the image's bar), `shift_words` (a `TextPane`
+in `choice_below`), `_shift_view`, `_shift_edge`, `_shift_edge_chosen`, `_shift_without`, `_shift_drawn`, the handlers
+`on_shift_switch`, `on_shift_edge`, `on_shift_applied`, and `_draw_shift_picture` called by `_draw_choice` in place of
+`_draw_choice_picture` while `_shift_view` holds.
+
+### 37.4 Tests
+
+The plan names them (#1056): the colour of each channel and the neutral grey; the flips with a marker whose stage X and Y
+differ (FM-73); each case of D4 with its words; a path that leaves the run folder; the key that stops a second read (FM-145);
+the view forgotten with the document and on leaving the screen (FM-151); `ImageView`'s packing (red in the lowest byte) and its
+emptying of the other picture; the walk of `demo-sample` to the question with the picture read back and its pixels checked
+against the correlation of §37.1; and `/ui-check`'s two states.
+
+### 37.5 Docs
+
+`docs/ui/tool.md`: *Looking at the shift between the objectives* (what it shows, how to read it, D10's four lines).
+`docs/plugins/objective-shift.md`: the two matrices of the record and the overlay. `.claude/skills/ui-check/SKILL.md`: the two
+states and the served profile's shift. §34.7 is unchanged.
+
+### 37.6 Failure modes
+
+FM-20 (ASCII texts), FM-24 (a record's path read POSIX relative, `resolve_in_run`), FM-50 (the system's words without a path of
+this PC), FM-73 (a marker whose X and Y differ, so a swapped axis or a flip put on the wrong one fails), FM-107 (m3 §34.9: the new
+fields left out when `None`), FM-125 (the record's file name and the file as data), FM-145 (the picture drawn when its key
+changes), FM-151 (the view's mode and choice forgotten with the document), FM-161 (the switch, the select and the toggle proved
+through the view's handlers, not by a call of the pure functions alone), FM-174 (the figure's ranges reset when the picture's
+extent changes between the grey and the colour renderer), FM-189 (a side is a stage direction; where it lies on the screen is
+the flips'), FM-207 and FM-356 (the shift read where the two objectives see the same thing, here the texture; the wall is shown
+and named as the part that differs). New ones are named by their text and written by the build when the adversarial review
+confirms them.
+
+### 37.7 What this does not do
+
+- No overlay while the recipe runs (`going`), on the done screen, on the bench or in a notebook: only at the question before the
+  list is saved.
+- No number that says "agree": the picture and the edge's correlation, ratio and distance from the plate's shift are what
+  the operator reads. No threshold on the screen, no refusal of *Save* on a picture that looks wrong: the shift's own bounds
+  (m3 §34, D14) are the plugin's.
+- No drawing of the wall or of the region the match used (the record does not keep the wall's points, and a field of it would
+  change §34.8.3 for a cue the words give); the wall is named in the legend as the part that looks different.
+- No overlay of the plate's shift on an edge (D3), no choice of the band-pass, no raw-frame toggle.
+- No re-measure from the page: a shift is measured by `objective-shift`, never by this view.
+
+**Not verified (for the owner, at the Ti2-E, January)**: that the picture of a real well, with medium and cells, shows the
+objects coinciding with the shift (§37.1's frames are old glass with droplets of water); that the owner reads one overlay and
+agrees with it before the list is loaded in NIS-Elements (#1043's last criterion); that the view's lines fit the stand's 1280 x 620
+window in the stand's browser (the demo's `/ui-check` measures it in Chromium on macOS).
