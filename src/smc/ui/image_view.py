@@ -104,6 +104,10 @@ _FIT_CLASS = "smc-image-fit"
 #: The class the root carries while the lines under the picture need more room than the page
 #: reserved (``ImageView.make_room_below``, m5 §37 D9).
 _ROOM_CLASS = "smc-image-room"
+#: The class the root carries while a sheet of cards is drawn under the picture
+#: (``ImageView.make_room_for_sheet``, timelapse §4.4 D53): its own, so that the shift view's
+#: room and the sheet's are two states and neither writes the other.
+_SHEET_CLASS = "smc-image-sheet"
 
 #: The enlarged view (D3): the root over the whole window, the figure's box taking what the
 #: bar above it and the controls below it leave. Measured on Panel 1.11.1 (m5 §24.1): a height
@@ -158,6 +162,20 @@ def _room_css(below_px: int, room_px: int) -> str:
     """
     return (
         f":host(.{_FIT_CLASS}.{_ROOM_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
+        f"  height: calc(100vh - {below_px + room_px}px) !important;\n"
+        "}\n"
+    )
+
+
+def _sheet_css(below_px: int, room_px: int) -> str:
+    """The box ``room_px`` shorter while the root carries the sheet class, under the fit rule's own conditions (timelapse §4.4 D53).
+
+    The same shape as ``_room_css``, with the sheet's class: it names every class of the fit
+    rule and one more, so that it wins the fit rule whatever the order of the two; not while
+    enlarged.
+    """
+    return (
+        f":host(.{_FIT_CLASS}.{_SHEET_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
         f"  height: calc(100vh - {below_px + room_px}px) !important;\n"
         "}\n"
     )
@@ -256,6 +274,7 @@ class ImageView:
         fit_window_below_px: int | None = None,
         range_padding: float | None = None,
         room_below_px: int = 0,
+        sheet_room_px: int = 0,
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
@@ -283,15 +302,22 @@ class ImageView:
                 ``make_room_below(True)`` is on: the lines under a picture that are longer
                 than the page reserved for (the shift view's legend and words, m5 §37 D9).
                 ``0``: the view has no such state.
+            sheet_room_px: With ``fit_window_below_px``, how much shorter the box is while
+                ``make_room_for_sheet(True)`` is on: the sheet of cards the marks screen draws
+                under the picture, whose first row would otherwise start under the window
+                (measured by ``/ui-check``'s ``tool-marks``, #1068). ``0``: no such state.
         """
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
         self._room = False
+        self._sheet = False
         self._stylesheets = [_ENLARGED_CSS]
         if fit_window_below_px is not None:
             self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
             if room_below_px > 0:
                 self._stylesheets.append(_room_css(fit_window_below_px, room_below_px))
+            if sheet_room_px > 0:
+                self._stylesheets.append(_sheet_css(fit_window_below_px, sheet_room_px))
         self._root: pn.viewable.Viewable | None = None
         self._callbacks: list[Callable[[bool], None]] = []
         self._tap_callbacks: list[Callable[[float, float], None]] = []
@@ -784,6 +810,7 @@ class ImageView:
         return [
             *([_FIT_CLASS] if self._fit else []),
             *([_ROOM_CLASS] if self._fit and self._room else []),
+            *([_SHEET_CLASS] if self._fit and self._sheet else []),
             *([_ENLARGED_CLASS] if enlarged else []),
         ]
 
@@ -797,6 +824,19 @@ class ImageView:
         if room == self._room:
             return
         self._room = room
+        if self._root is not None:
+            with pn.io.unlocked():
+                self._root.css_classes = self._classes(bool(self.enlarge_toggle.value))
+
+    def make_room_for_sheet(self, room: bool) -> None:
+        """Make the box shorter while a sheet of cards is drawn under it, or as high as the page says again (timelapse §4.4 D53).
+
+        Written only when it changes (FM-145), and a view built without ``fit_window_below_px``
+        or ``sheet_room_px`` keeps its box and its classes.
+        """
+        if room == self._sheet:
+            return
+        self._sheet = room
         if self._root is not None:
             with pn.io.unlocked():
                 self._root.css_classes = self._classes(bool(self.enlarge_toggle.value))

@@ -31,12 +31,14 @@ from smc.hardware.microscope import Microscope
 from smc.hardware.profile import Profile, SampleSection
 from smc.inference.blobs import BlobDetector
 from smc.plugins.plate_registration.algorithm import calibrate, suggested_refs
+from smc.plugins.slots.plate import plate_definition
 from smc.testing import FakeCore, FakeDevice
 from smc.testing import sample_stand as sample_stand_module
 from smc.testing.sample_stand import (
     CELL_INTENSITY,
     CELL_REACH,
     DOUBLET_OFFSET,
+    EMBRYO_REACH,
     SHARP_BLUR_PX,
     StandSampleCamera,
     centred_a1_um,
@@ -45,6 +47,7 @@ from smc.testing.sample_stand import (
     sample_of,
     sample_refs,
     scatter_cells,
+    scatter_embryos,
 )
 from smc.testing.synthetic import Blob, PlateSample
 
@@ -305,6 +308,111 @@ def test_no_cells_make_a_sample_with_no_blob() -> None:
 
 def test_the_sample_keeps_the_seed_for_its_texture_and_noise() -> None:
     assert sample_of(SampleSection(seed=9)).seed == 9
+
+
+# -- the embryos of timelapse §4.4 D50 -----------------------------------------------------
+
+
+def test_no_embryo_is_drawn_unless_the_table_asks() -> None:
+    assert scatter_embryos(SampleSection()) == ()
+    assert sample_of(SampleSection(cells_per_well=0)).blobs == ()
+
+
+@pytest.mark.parametrize("mirrored", [False, True], ids=["plain", "mirrored"])
+@pytest.mark.parametrize("plate", ["24-well", "384-well"], ids=["round", "square"])
+def test_embryos_lie_inside_their_wells_apart_and_dark(
+    plate: str, mirrored: bool
+) -> None:
+    section = SampleSection(
+        plate=plate,
+        embryos_per_well=3,
+        embryo_radius_um=350.0 if plate == "24-well" else 100.0,
+        rotation_deg=3.0,
+        cells_per_well=0,
+    )
+    sample = sample_of(section, mirrored=mirrored)
+    embryos = scatter_embryos(section, mirrored=mirrored)
+    plan = useq.WellPlatePlan(
+        plate=plate_definition(plate, mirrored=mirrored),
+        a1_center_xy=centred_a1_um(plate, mirrored=mirrored),
+        rotation=3.0,
+    )
+    centres = {p.name: (p.x, p.y) for p in plan.all_well_positions}
+    by_well: dict[str, list[Blob]] = {}
+    for blob in embryos:
+        assert (blob.radius_um, blob.intensity) == (section.embryo_radius_um, -2500.0)
+        well = sample.well_at(blob.x_um, blob.y_um)
+        assert well is not None, (
+            f"an embryo at ({blob.x_um}, {blob.y_um}) is on plastic"
+        )
+        by_well.setdefault(well, []).append(blob)
+        cx, cy = centres[well]
+        reach = EMBRYO_REACH * plan.plate.well_size[0] * 500.0
+        assert math.hypot(blob.x_um - cx, blob.y_um - cy) <= reach * math.sqrt(2) + 1e-6
+    # Every well holds its three (a 24-well's 350 um discs fit apart), none closer than three
+    # radii to another of its well.
+    assert len(by_well) == len(centres)
+    for blobs in by_well.values():
+        assert len(blobs) == 3
+        for i, first in enumerate(blobs):
+            for second in blobs[i + 1 :]:
+                gap = math.hypot(first.x_um - second.x_um, first.y_um - second.y_um)
+                assert gap >= 3.0 * section.embryo_radius_um - 1e-6
+
+
+def test_an_embryo_keeps_to_the_reach_of_a_round_well() -> None:
+    section = SampleSection(plate="24-well", embryos_per_well=10, cells_per_well=0)
+    plan = useq.WellPlatePlan(
+        plate=plate_definition("24-well", mirrored=False),
+        a1_center_xy=centred_a1_um("24-well"),
+    )
+    centres = {p.name: (p.x, p.y) for p in plan.all_well_positions}
+    sample = sample_of(section)
+    radius_um = plan.plate.well_size[0] * 500.0
+    for blob in scatter_embryos(section):
+        name = sample.well_at(blob.x_um, blob.y_um)
+        assert name is not None
+        cx, cy = centres[name]
+        assert (
+            math.hypot(blob.x_um - cx, blob.y_um - cy)
+            <= EMBRYO_REACH * radius_um + 1e-6
+        )
+
+
+def test_a_well_that_cannot_hold_them_apart_holds_fewer() -> None:
+    # Ten discs of 1000 um radius keeping 3000 um apart do not fit a 96-well's 6400 um well:
+    # after EMBRYO_DRAWS draws an embryo is given up, so the draw ends and the well has fewer.
+    section = SampleSection(
+        embryos_per_well=10, embryo_radius_um=1000.0, cells_per_well=0, seed=2
+    )
+    counts = Counter(
+        sample_of(section).well_at(b.x_um, b.y_um) for b in scatter_embryos(section)
+    )
+    assert counts
+    assert max(counts.values()) < 10
+
+
+def test_embryos_leave_the_cells_where_they_were() -> None:
+    # The embryos' stream is seed + 1: the cells of a sample are the same with and without
+    # them, so no other test's positions move (D50).
+    plain = SampleSection(cells_per_well=5, seed=3)
+    with_embryos = SampleSection(cells_per_well=5, seed=3, embryos_per_well=3)
+    assert scatter_cells(plain) == scatter_cells(with_embryos)
+    assert sample_of(with_embryos).blobs == (
+        *scatter_cells(with_embryos),
+        *scatter_embryos(with_embryos),
+    )
+    assert scatter_embryos(with_embryos) == scatter_embryos(with_embryos)
+    assert scatter_embryos(with_embryos) != scatter_embryos(
+        SampleSection(cells_per_well=5, seed=4, embryos_per_well=3)
+    )
+
+
+def test_sample_lines_add_a_line_for_the_embryos() -> None:
+    assert len(sample_lines(SampleSection())) == 3
+    lines = sample_lines(SampleSection(embryos_per_well=3, embryo_radius_um=350.0))
+    assert len(lines) == 4
+    assert "3 dark embryos of radius 350 µm in each well" in lines[3]
 
 
 def test_sample_lines_name_the_plate_and_the_limits() -> None:

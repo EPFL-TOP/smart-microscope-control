@@ -284,6 +284,11 @@ class Run:
     the plugin said; only the step's ``ended`` event and the strip carry the recipe's. It is not
     applied to a run that ended ``stopped`` or ``refused``, nor to one that ended asking
     (``asks``): those say what they say. ``None`` keeps the plugin's words for both.
+
+    ``proposes_marks`` (timelapse §4.4 D47): the run's result is a list of objects that the
+    session writes as the document's marks, unticked, when it ends ``done`` in a real run
+    (``well-objects``). The session is the marks' one writer (D26), so the write is its own and
+    not the plugin's; ``marks_proposed_from`` names the attempt it was made from.
     """
 
     plugin: str
@@ -297,6 +302,7 @@ class Run:
     mosaic: bool = False
     own_pairs_only: bool = False
     failed_words: Callable[[RecipeFacts, str], str] | None = None
+    proposes_marks: bool = False
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run

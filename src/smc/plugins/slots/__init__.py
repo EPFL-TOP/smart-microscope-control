@@ -80,6 +80,7 @@ from smc.plugins.slots.timelapse import (
     Visit,
 )
 from smc.plugins.slots.timings import TimingsResult
+from smc.plugins.slots.well_objects import WellObject, WellObjectsResult
 from smc.plugins.slots.well_planes import (
     EDGE_WORDS,
     WHY_WORDS,
@@ -158,6 +159,8 @@ __all__ = [
     "WallTouch",
     "WellFit",
     "WellGeometry",
+    "WellObject",
+    "WellObjectsResult",
     "WellPlane",
     "WellPlanesCheckpoint",
     "WellPlanesResult",

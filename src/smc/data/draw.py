@@ -538,10 +538,13 @@ def scrub_run_folder(text: str, run_dir: Path) -> str:
     a file or from the file system may quote the absolute path of this PC (FM-50). A
     run folder written as ``.`` or ``..`` (the document is in the current folder) is
     not replaced as written, or every dot of the text would go: the resolved path is.
+    A Windows path inside the ``repr`` of an exception (an ``OSError`` quotes its file
+    name that way) has its backslashes doubled: that spelling is replaced too.
     """
     folders = {str(run_dir), run_dir.as_posix()}
     with contextlib.suppress(OSError):
         folders.add(str(run_dir.resolve()))
+    folders |= {folder.replace("\\", "\\\\") for folder in folders}
     for folder in sorted(folders, key=len, reverse=True):
         if folder.strip("./\\"):
             text = text.replace(folder, "<run folder>")

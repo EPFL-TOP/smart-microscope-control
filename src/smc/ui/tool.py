@@ -49,7 +49,7 @@ __all__ = [
     "LACKS_WHY_STARTED",
     "LIVE_ACTIVITY",
     "MODE_WORDS",
-    "NO_MARK_YET",
+    "NO_TICK_YET",
     "OPEN_THE_BENCH",
     "PLATE_STEPS",
     "STAND_STEP",
@@ -96,10 +96,10 @@ LABEL_CONNECT: Final = "Connect the stand"
 LABEL_BEGIN: Final = "Begin"
 LABEL_PLATE_ON: Final = "The plate is on: go on"
 LABEL_FOCUSED: Final = "In focus: go on"
-#: The ``marks`` screen's button, and why it waits while the document holds no mark
-#: (timelapse D27).
-LABEL_MARKED: Final = "Marked: go on"
-NO_MARK_YET: Final = "Mark at least one object on a well's mosaic"
+#: The ``marks`` screen's button, and why it waits while the document holds no ticked mark
+#: (timelapse D27, D49: the time-lapse images the ticked marks only).
+LABEL_MARKED: Final = "Chosen: go on"
+NO_TICK_YET: Final = "Tick at least one object to image"
 #: The ``choice`` screen's button (m5 §34 D1): the press answers the question of the fields and
 #: the recipe writes the list from the latest ``route`` record, the choice the screen shows.
 LABEL_SAVE_LIST: Final = "Save the list for NIS-Elements"
@@ -184,7 +184,7 @@ def tool_state(
     that did not start yet is seen only between a click and the worker's first stamp, and
     ``going`` holds then. The tool never offers a step that is not next: its one button is the
     recipe's own *Run*, whatever the screen. The question whose key is ``MARKS_ASK`` is the
-    ``marks`` screen and not ``focus`` (timelapse D27): its button waits for a first mark. The
+    ``marks`` screen and not ``focus`` (timelapse D27): its button waits for a first ticked mark. The
     one whose key is ``CHOICE_ASK`` is the ``choice`` screen (m5 §34 D2): its button saves the
     list and waits while the latest ``route`` record is not usable.
 
@@ -210,9 +210,9 @@ def tool_state(
             press could only fail the same way (a profile does not change while the service
             runs) or write what the operator could not undo. ``going`` and ``done`` are
             unchanged.
-        marked: Whether the run document holds a mark (``StandSession.marks``): on the
-            ``marks`` screen the button waits with ``NO_MARK_YET`` until it does
-            (timelapse D27).
+        marked: Whether the run document holds a **ticked** mark (``StandSession.marks``): on
+            the ``marks`` screen the button waits with ``NO_TICK_YET`` until it does
+            (timelapse D27, D49).
         route_problem: Why the latest ``route`` record cannot be read now (the document's
             ``unusable("route")``), ``None`` when it can: on the ``choice`` screen the button
             waits with ``CHOICE_NOT_USABLE`` until a choice ends ``done`` (m5 §34 D5).
@@ -253,7 +253,7 @@ def tool_state(
     ):
         blocked = f"{running} is running"
     elif screen == "marks" and not marked:
-        blocked = NO_MARK_YET
+        blocked = NO_TICK_YET
     elif screen == "choice" and route_problem is not None:
         blocked = CHOICE_NOT_USABLE.format(why=route_problem)
     label: str | None = labels[screen] if connected else LABEL_CONNECT

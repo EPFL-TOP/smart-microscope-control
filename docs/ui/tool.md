@@ -80,10 +80,10 @@ like a hang. The **Ended** and **Done** columns are tinted in the chip's red and
 the state reads before a word does.
 
 A recipe that asks for **marks** (the time-lapse's, #861) has one screen more, **Marks**: the
-mosaic of a well on the right, where you click each object to follow (*The marks*, below). Its
-button is *Marked: go on*, and it waits (`Mark at least one object on a well's mosaic`) until one
-mark is placed. `plate-to-nis` never asks for marks; `plate-to-timelapse` does (*Choosing the
-recipe*, below).
+mosaic of a well on the right, with the objects smc found circled on it and shown as cards under
+it, where you tick the ones to image (*The marks*, below). Its button is *Chosen: go on*, and it
+waits (`Tick at least one object to image`) until one object is ticked. `plate-to-nis` never asks
+for marks; `plate-to-timelapse` does (*Choosing the recipe*, below).
 
 ### Choosing the recipe
 
@@ -99,9 +99,11 @@ run document follows <title>: start a new plate to choose another`, and the scre
 
 `plate-to-timelapse` shares the first steps with `plate-to-nis` (the map's objective, the focus
 map, the camera calibration, the registration, the map's scan: the same steps, so a plate's
-calibrations and focus answers are the same), then asks for **marks** and runs the `timelapse` tool
-on them: thirteen steps. Where the autofocus holds focus, four of your actions (the plate, the focus
-map, the plane of a well at another height, the marks). It never turns to the scan objective (the
+calibrations and focus answers are the same), then **finds the objects** of each well on its
+stitched picture (`proposals`, the `well-objects` plugin, [`docs/plugins/well-objects.md`](../plugins/well-objects.md)),
+asks which of them to image and runs the `timelapse` tool on the ones you ticked: fourteen steps.
+Where the autofocus holds focus, four of your actions (the plate, the focus map, the plane of a
+well at another height, the objects to image). It never turns to the scan objective (the
 time-lapse runs at the map objective) and writes no list for NIS-Elements. What the `timelapse`
 tool takes besides the marks (the channels, the stack, the time points, the interval, the tracker)
 is the stand's `[suggest.timelapse]`, which a preset of the bench can change. A **dry run** ends
@@ -111,7 +113,7 @@ on.
 **Where the autofocus cannot hold focus** (the Zeiss's Definite Focus 2 corrects one shot at a
 time and has no lock to engage, timelapse §4.3 D37 to D44, #1067), the recipe does not ask for a
 lock it cannot take, and it does not refuse: it has three actions of yours, the plate, *focus on
-the cells by eye*, the marks. The focus question comes in the first well at the map's objective,
+the cells by eye*, the objects to image. The focus question comes in the first well at the map's objective,
 with *Live* and the Z buttons and no *Lock the autofocus* beside them; *In focus: go on* is the
 answer, and the wells are then scanned **at that focus**, with the autofocus off (the step is
 called `map-eye` in the run document, and the steps of the lock, `focus-map` and `map`, are
@@ -332,22 +334,44 @@ NIS-Elements.
 ### The marks
 
 On the **Marks** screen (a recipe that asks for marks, [`timelapse.md`](../design/timelapse.md)
-§3) the right half is the mosaic of one well, chosen in the list above it, and under it *Live* and
-*End Live* (no Z buttons: a mark's Z is its field's). The left half is the question, the button,
-*Drive (a click on a mark moves the stage there)*, the shown well's marks (`B4: B4_1  B4_2`), the
-line of your last click, and the two maps, where **every well's marks** are blue dots.
+§3, §4.4) the right half is the mosaic of one well, chosen in the list above it, and under it *Live*
+and *End Live* (no Z buttons: a mark's Z is its field's), then **the sheet**. The left half is the
+question (*Choose the objects to image*, in three steps), the button *Chosen: go on*, *Drive (a
+click on a mark moves the stage there)*, **Previous** and **Next**, the line that says where the
+stage is (`B2_2: 2 of 6, to image`), the shown well's marks (`B4: B4_1  B4_2`), the line of your
+last click, and the two maps, where **every well's marks** are blue dots.
 
-- **Click an object** on the mosaic: it is marked `<well>_<n>` (`B4_1`, `B4_2`, ...), a circle
+Where the wells hold objects that smc can see (embryos, larvae: dark parts between 150 and
+1000 µm wide, [`well-objects`](../plugins/well-objects.md)), **it has already marked them**: each
+is a circle with its name on the mosaic, **amber while it is not ticked** and cyan once it is,
+and none is ticked when you first see the screen, so that the time-lapse images nothing you did
+not choose. The sheet is one card for each object, in the order the time-lapse will image them
+(the plate's order, then the object's number): a crop of the well's picture centred on the object,
+a box *`B2_2`: image it* and a button *Go to `B2_2`*. The line over the sheet counts them (`2 of 6
+ticked: the time-lapse images them in this order`).
+
+- **Tick a card** (or untick it) to say that the time-lapse is to image that object; the circle
+  changes colour on the mosaic. **Go to** sends the stage there, as a click on the mark with
+  Drive armed does, and the card's border is the current object's.
+- **Next** and **Previous** take the stage to the next or the previous object in the sheet's order
+  from the one last visited (the first, when none was), and the well's mosaic follows; at the
+  ends the page says `B2_6 is the last one` and moves nothing (the buttons do not wrap). With no
+  object at all they say `no object to go to yet: click the mosaic to add one`.
+
+- **Click an object smc did not find** on the mosaic: it is marked, **ticked**, `<well>_<n>` (`B4_1`, `B4_2`, ...), a circle
   with its name on the mosaic, and the line says where and at which Z
   (`B4_1 marked at (12035, -8410) µm, Z 2150.3 µm`). A mark keeps **the Z the map's scan read with
   the frame it lies in**: a click where no frame of the scan is (the dark grey) marks nothing
   (`No frame of the scan here: mark on an imaged part of the well`).
-- **At most 48 marks** (what the time-lapse takes): the 49th click says `48 marks are the most a
-  time-lapse takes: click a mark to remove it before marking another object` and marks nothing.
-  The marks cannot be changed once *Marked: go on* is pressed, so the limit is said here.
-- **Click a mark** (within its circle, 12 screen pixels whatever the zoom) to remove it. Its
-  number is never given again on this plate: `B4_1` removed, the next mark of B4 is `B4_3`, so a
-  name the time-lapse wrote a folder for designates one place.
+- **At most 48 ticked objects** (what the time-lapse takes): a click that would make a 49th, or a
+  tick on the 49th, says `48 marks are the most a time-lapse takes: click a mark to remove it
+  before marking another object` and changes nothing; an object that is not ticked does not count.
+  The choice cannot be changed once *Chosen: go on* is pressed, so the limit is said here.
+- **Click a mark** (within its circle, 12 screen pixels whatever the zoom) to remove it, whether
+  smc found it or you placed it. Its number is never given again on this plate: `B4_1` removed,
+  the next mark of B4 is `B4_3`, so a name the time-lapse wrote a folder for designates one place.
+  Removing a found object is the way to say that smc was wrong; ticking nothing is the way to say
+  that you do not want it.
 - **Drive**: switch it on, then click a mark: the stage goes to its X, Y and Z (`goto-point`, the
   autofocus switched off before the move as *Go to* does), and Drive switches itself off. A click
   off every mark with Drive on moves nothing (`Drive is on: click a mark to go to it`). While Live

@@ -315,7 +315,19 @@ def _the_dark_profile_is_not_read(
         return folder / "p-dark.toml"
 
     monkeypatch.setattr(snap, "dark_profile", fake)
+    # The embryos' copy (timelapse §4.4 D54) reads the profile as well: the same stand-in, its
+    # calls kept in `EMBRYO_CALLS` for the test that serves `demo-zeiss`.
+    EMBRYO_CALLS.clear()
+
+    def embryos(profile: Path, folder: Path) -> Path:
+        EMBRYO_CALLS.append((profile, folder))
+        return folder / "p-embryos.toml"
+
+    monkeypatch.setattr(snap, "embryo_profile", embryos)
     return calls
+
+
+EMBRYO_CALLS: list[tuple[Path, Path]] = []
 
 
 def _drive(snap, tmp_path: Path, page: MagicMock, run_chain):
@@ -555,8 +567,10 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
     # §37 D9 (#1056): the choice's second view, `tool-shift` and `tool-shift-620`, after
     # `tool-choice-band` on the same server, the second at the stand's height.
     # timelapse §4.3 D44 (#1067): `tool-mark-driven` after `tool-marks`, on the same server: a
-    # click on a mark with Drive armed, which sends the stage there. m5 §36 D15 (#1074): the field
-    # editor's three after the shift's, on the same server: their edits change no state before.
+    # click on a mark with Drive armed, which sends the stage there. §4.4 D54 (#1068):
+    # `tool-mark-visited` between them: the proposals ticked and *Next* pressed. m5 §36 D15
+    # (#1074): the field editor's three after the shift's, on the same server: their edits
+    # change no state before.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-ask-plane",
@@ -587,15 +601,19 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-focus-condenser",
         "tool-dry-end",
     )
-    assert snap.TOOL_LAPSE_STATES == ("tool-marks", "tool-mark-driven")
+    assert snap.TOOL_LAPSE_STATES == (
+        "tool-marks",
+        "tool-mark-visited",
+        "tool-mark-driven",
+    )
     assert (
         *snap.TOOL_SCAN_STATES,
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-25:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-26] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 42
+    assert snap.STATE_NAMES[-26:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-27] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 43
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
@@ -636,6 +654,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-focus-short": "tool-focus",
         "tool-focus-condenser": "tool-focus",
         "tool-dry-end": "tool-focus",
+        "tool-mark-visited": "tool-marks",
         "tool-mark-driven": "tool-marks",
     }
 
@@ -647,7 +666,7 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
     # every other tool state is reached.
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-25:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-26:]] == [
         (
             name,
             name != "tool-lacks",
@@ -663,8 +682,8 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-25:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-25:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-26:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-26:]
         ]
 
 
@@ -785,7 +804,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-25:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-26:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -810,11 +829,12 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-focus-condenser", False, snap.NEEDS_REFUSED),
         ("tool-dry-end", False, snap.NEEDS_REFUSED),
         ("tool-marks", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-mark-visited", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-mark-driven", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-25:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-25:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-26:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-26:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -829,10 +849,10 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # are as on `demo-sample` (nothing is judged on a closed stand's autofocus), `tool-lacks`
     # presses Connect and photographs the refusal, and every state of the first two servers that
     # goes on from a press is named `NEEDS_REFUSED`. The time-lapse recipe is not refused there
-    # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its two states, `tool-marks`
-    # and the drive to a mark that goes on from it, are reached on the third server.
+    # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its three states, `tool-marks`
+    # and the visit and the drive to a mark that go on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-25:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-26:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
         ("tool-going-scan", False, snap.NEEDS_REFUSED),
@@ -857,6 +877,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-focus-condenser", False, snap.NEEDS_REFUSED),
         ("tool-dry-end", False, snap.NEEDS_REFUSED),
         ("tool-marks", True, None),
+        ("tool-mark-visited", True, None),
         ("tool-mark-driven", True, None),
     ]
     assert {"demo", "demo-zeiss"} == snap.REFUSED_STANDS
@@ -974,6 +995,22 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert PLATE_TO_NIS.title == snap.TOOL_RECIPE_NIS
     assert PLATE_TO_TIMELAPSE.title == snap.TOOL_RECIPE_LAPSE
     assert snap.TOOL_MARKED == tool.LABEL_MARKED
+    assert snap.TOOL_NEXT == tool_page.NEXT_LABEL
+    assert snap.TOOL_NEXT_CLASS == tool_page.NEXT_NAME
+    assert snap.TOOL_SHEET_CLASS == tool_page.SHEET_NAME
+    assert snap.TOOL_CARD_CLASS == tool_page.CARD_NAME
+    assert tool_page.CARD_TICK.format(name="B2_1") == f"B2_1:{snap.TOOL_CARD_TICK}"
+    # The two lines the walk reads (D52, D53) are found by the page's own words.
+    visit = tool_page.MARK_AT.format(
+        name="B2_1", i=1, n=6, state=tool_page.MARK_TO_IMAGE
+    )
+    assert snap.TOOL_MARK_AT.search(visit)
+    assert snap.TOOL_MARK_AT.search(
+        tool_page.MARK_AT.format(
+            name="B2_1", i=1, n=6, state=tool_page.MARK_NOT_TO_IMAGE
+        )
+    )
+    assert snap.TOOL_TICKED_LINE.search(tool_page.TICKED_LINE.format(k=2, n=6))
     assert ASK_MARKS.headline.startswith(snap.TOOL_MARKS_ASKED)
     # The card of a stand that lacks something the recipe needs (m5 §35 D4, D6, #868): found by
     # the words its headline ends with, after the recipe's title.
@@ -1281,6 +1318,7 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
         "tool-recipe",
         "tool-lacks",
         "tool-marks",
+        "tool-mark-visited",
         "tool-mark-driven",
     ]
     assert snap.STAND_CANNOT == {
@@ -1412,6 +1450,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # The time-lapse recipe's marks screen, on a server of its own, last (timelapse D36), and
         # a click on a mark with Drive armed that sends the stage there (timelapse §4.3 D44).
         "tool-marks",
+        "tool-mark-visited",
         "tool-mark-driven",
     ]
     assert list(snap.STATE_NAMES) == names
@@ -1458,16 +1497,16 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # Connect (the condenser's among them, #745, and the two folder states, #950) need a recipe
     # that is not refused, `demo-sample` only; the time-lapse's marks screen and the drive to a
     # mark, on their own server, need the sample to register too.
-    failed_seed = [*[True] * 16, False, *[True] * 9]
+    failed_seed = [*[True] * 16, False, *[True] * 10]
     failed_seed_demo = [
         *[True],
         *[False] * 12,
         *[False] * 3,
         *[True],
         *[False] * 7,
-        *[False] * 2,
+        *[False] * 3,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 26
+    assert len(failed_seed) == len(failed_seed_demo) == 27
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -1510,7 +1549,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     assert [p.reason for p in skipped[12:]] == [
         *[None] * 20,
         snap.NOTHING_LACKS,
-        *[None] * 9,
+        *[None] * 10,
     ]
 
     failed = snap.plan_states(
@@ -3996,12 +4035,18 @@ def test_the_zeiss_like_demo_serves_the_bench_the_dry_run_and_the_time_lapse_ser
     assert all(s.sample is snap.DEMO_ZEISS_SAMPLE for s in made)
     assert all(s.images_sample for s in made)
     assert [s.holds_a_lock for s in made] == [False] * 3
+    # Only the time-lapse server's profile carries the embryos' pair: the tool has no preset
+    # control, so the walk serves a copy (the deviation from D54 the Report names).
+    assert [(call[0], call[1].name) for call in EMBRYO_CALLS] == [
+        (Path("/p"), "tool-lapse")
+    ]
     reached = (
         "tool-closed",
         "tool-closed-short",
         "tool-recipe",
         "tool-lacks",
         "tool-marks",
+        "tool-mark-visited",
         "tool-mark-driven",
     )
     for name in snap.TOOL_STATES:
@@ -6286,9 +6331,12 @@ def test_the_marks_state_is_read_by_the_button_the_well_select_the_plate_and_the
         "well select",
         "whole plate",
         "picture",
+        "first card",
     ]
     found = dict(parts)
     assert found[snap.TOOL_MARKED].name == snap.TOOL_MARKED
+    assert found["first card"].selector == ".smc-tool-sheet .smc-card"
+    assert found["first card"].which == "first"
     assert found["well select"].which == "first"
     assert found["well select"].selector == f".{snap.TOOL_MOSAIC_WELL_CLASS}"
     # The whole plate is the first drawn figure and the picture the last one.
@@ -6330,6 +6378,13 @@ def _marks_walk(
     monkeypatch.setattr(snap, "_confirm_the_plane", recorder("plane confirmed"))
     monkeypatch.setattr(snap, "_wait_for_the_marks", recorder("marks waited"))
     monkeypatch.setattr(snap, "_mark_a_well", mark)
+
+    def proposals(page_: Any) -> int:
+        page.order.append("proposals waited")
+        return 6
+
+    monkeypatch.setattr(snap, "_wait_for_the_proposals", proposals)
+    monkeypatch.setattr(snap, "_ticked_line", lambda page_: "0 of 6 ticked")
     return page, stand
 
 
@@ -6365,7 +6420,7 @@ def test_the_marks_walk_on_a_stand_that_holds_no_lock_presses_none_and_answers_t
     # autofocus* beside it and no second plane follows: a press of the lock would be refused,
     # and the wait for a plane that is never asked would run to its bound.
     page, stand = _marks_walk(snap, monkeypatch, holds_a_lock=False)
-    snap._act_tool_marks(page, stand)
+    readings = snap._act_tool_marks(page, stand)
     assert page.order == [
         "recipe",
         "click:Connect the stand",
@@ -6376,10 +6431,15 @@ def test_the_marks_walk_on_a_stand_that_holds_no_lock_presses_none_and_answers_t
         "wait:In focus: go on@240000",
         "click:In focus: go on",
         "marks waited",
-        "mark:B2",
-        "mark:B3",
+        "proposals waited",
     ]
-    assert stand.mark_taps == {"B2": (0.1, 0.0), "B3": (0.1, 0.0)}
+    # Timelapse §4.4 D54, #1068: where the wells hold embryos the recipe proposes them, so the
+    # walk waits for the sheet and clicks nothing (a click on a circle would remove it).
+    assert readings == [
+        ("proposals (cards in the sheet)", "6"),
+        ("line over the sheet", "0 of 6 ticked"),
+    ]
+    assert stand.mark_taps == {}
 
 
 def test_a_mark_keeps_the_click_that_placed_it_so_that_the_drive_state_clicks_the_same_point(
@@ -6490,14 +6550,36 @@ def test_the_drive_wait_goes_on_while_drive_still_reads_armed_beside_the_line_th
     assert dict(readings)["Drive after the click"] == "disarmed"
 
 
-def test_the_drive_state_without_a_kept_click_says_that_tool_marks_kept_none(
+def test_the_drive_state_without_a_kept_click_clicks_the_first_circle_the_mosaic_draws(
+    snap, monkeypatch
+) -> None:
+    # Timelapse §4.4 D54: on `demo-zeiss` the proposals are not a click's, so the state clicks
+    # where BokehJS draws the first circle: 0.2 of the picture's width right of its middle and
+    # 0.1 of its height above it.
+    clock = _Clock()
+    page = _drive_page(
+        snap,
+        monkeypatch,
+        [["Going to B2_1"], ["Go to a mark done in 1 s"]],
+        [True, False, False],
+        clock,
+    )
+    monkeypatch.setattr(snap, "_first_spot_offset", lambda page_: (0.2, -0.1))
+
+    snap._act_tool_mark_driven(page, _fake_stand())
+
+    assert "tap:380,170" in page.order
+
+
+def test_the_drive_state_with_no_kept_click_and_no_circle_fails_at_once_and_says_so(
     snap, monkeypatch
 ) -> None:
     page = _drive_page(snap, monkeypatch, [["strip"]], [])
+    page.evaluate = lambda script, args=None: {"spots": []}
     with pytest.raises(snap.ChainFailedError) as raised:
         snap._act_tool_mark_driven(page, _fake_stand())
-    assert "tool-marks kept no click of B2's mark" in str(raised.value)
-    assert page.order == []
+    assert "draws no circle to drive to" in str(raised.value)
+    assert not any(entry.startswith(("click:", "tap:")) for entry in page.order)
 
 
 def test_a_click_that_missed_every_mark_fails_the_drive_state_at_once_not_after_the_bound(
@@ -9183,3 +9265,315 @@ def test_the_drive_bars_part_is_its_last_control_the_drive_toggle(snap) -> None:
     assert snap._DRIVE_TOGGLE.search("Drive (click moves the stage)")
     # (*Drive to* is a select, not a button: the role filter leaves it out.)
     assert not snap._DRIVE_TOGGLE.search("Light off")
+
+
+# --- the proposals' review on `demo-zeiss`: the preset's pair, the copy of the profile and the circle's place (timelapse §4.4 D54, #1068) ---
+
+
+def test_the_tool_walk_on_demo_zeiss_scans_the_wells_with_the_pair_of_the_zeiss_embryos_preset(
+    snap, tmp_path
+) -> None:
+    # The tool has no preset control, so the walk serves a copy of the profile whose scan-plan
+    # suggestion is the preset's pair: the copy and the preset are one fact, pinned here.
+    from smc.hardware.profile import Profile
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover - exercised on the 3.10 CI job
+        import tomli as tomllib
+
+    preset = tomllib.loads(
+        (snap.PROFILES_DIR / "presets" / f"{snap.EMBRYO_PRESET}.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert preset["stand"] == "demo-zeiss"
+    assert tuple(preset["params"]["scan-plan"]) == snap.EMBRYO_SCAN_PLAN
+    assert preset["wells"] == ",".join(snap.TOOL_WELLS)
+    assert "demo-zeiss" in snap.ONE_SHOT_STANDS
+
+    copy = snap.embryo_profile(snap.stand_profile("demo-zeiss"), tmp_path)
+
+    loaded = Profile.load(copy)
+    assert tuple(loaded.suggest["scan-plan"].params) == snap.EMBRYO_SCAN_PLAN
+    # What the repository's file suggests is not changed, and the rest of the copy is the file's.
+    original = Profile.load(snap.stand_profile("demo-zeiss"))
+    assert tuple(original.suggest["scan-plan"].params) == ("coverage=0.09",)
+    assert loaded.sample == original.sample
+    assert (tmp_path / "demo-zeiss.cfg").is_file()
+    assert loaded.microscope.name == "demo-zeiss"
+
+
+def test_the_embryos_copy_of_a_profile_with_no_scan_plan_suggestion_is_refused_with_the_reason(
+    snap, tmp_path
+) -> None:
+    bare = tmp_path / "bare.toml"
+    bare.write_text('[microscope]\nname = "bare"\n', encoding="utf-8")
+
+    with pytest.raises(snap.ChainFailedError, match="no single"):
+        snap.embryo_profile(bare, tmp_path)
+
+
+def _spots(**overrides):
+    found = {
+        "spots": [{"text": "[B2_1]", "x": 300.0, "y": 100.0}],
+        "frame_x": 50.0,
+        "frame_y": 10.0,
+        "frame_width": 600.0,
+        "frame_height": 400.0,
+        "x0": 0.0,
+        "x1": 600.0,
+        "y0": 400.0,
+        "y1": 0.0,
+        "canvas_width": 700.0,
+        "canvas_height": 450.0,
+    }
+    found.update(overrides)
+    return found
+
+
+def test_a_circles_place_is_the_fraction_of_the_canvas_from_its_middle_that_a_click_is_given_in(
+    snap,
+) -> None:
+    # y runs down the picture here (row 0 on top: the range starts at the bottom edge, 400).
+    # x 300 of 0..600 is the middle of the plot area, 50 + 300 = 350 of 700: the canvas's middle.
+    # y 100 of 400..0 is a quarter of the way down: 10 + 100 = 110 of 450.
+    dx, dy = snap.spot_offset(_spots())
+    assert dx == pytest.approx(0.0)
+    assert dy == pytest.approx(110.0 / 450.0 - 0.5)
+    # The same circle where the y range runs the usual way (start 0 at the bottom): the same place
+    # for the point that is three quarters of the way up.
+    dx2, dy2 = snap.spot_offset(
+        _spots(y0=0.0, y1=400.0, spots=[{"text": "a", "x": 300.0, "y": 300.0}])
+    )
+    assert (dx2, dy2) == pytest.approx((dx, dy))
+    # The second circle is asked for by its index.
+    two = _spots(
+        spots=[{"text": "a", "x": 0.0, "y": 0.0}, {"text": "b", "x": 600.0, "y": 400.0}]
+    )
+    assert snap.spot_offset(two, 1) == pytest.approx(
+        (650.0 / 700.0 - 0.5, 410.0 / 450.0 - 0.5)
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"spots": []},
+        {"spots": [{"text": "a", "x": 900.0, "y": 100.0}]},
+        {"frame_width": 0.0},
+        {"x1": 0.0},
+        {"canvas_width": None},
+        {"x0": None},
+    ],
+    ids=[
+        "no circle",
+        "off the plot area",
+        "no plot area",
+        "empty range",
+        "no canvas",
+        "no range",
+    ],
+)
+def test_a_circle_with_no_place_gives_none_and_never_a_guess(snap, override) -> None:
+    assert snap.spot_offset(_spots(**override)) is None
+
+
+def test_the_visited_state_names_the_next_button_the_well_select_the_plate_the_picture_and_the_sheet(
+    snap,
+) -> None:
+    parts = snap._tool_parts(_parts_page(), "tool-mark-visited")
+
+    assert [name for name, _ in parts] == [
+        "STOP",
+        snap.TOOL_NEXT,
+        "well select",
+        "whole plate",
+        "picture",
+        "first card",
+    ]
+
+
+class _SheetPage(_ToolPage):
+    """A marks screen whose sheet holds cards of the wells: ``cards`` is the count of each well's boxes by poll (the last stays), ``panes`` the page's lines, a tick on a box draws the next line of ``ticks``."""
+
+    def __init__(
+        self,
+        cards: list[dict[str, int]],
+        *,
+        checked: bool = False,
+        ticks: tuple[str, ...] = (),
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.cards = cards
+        self.card_polls: dict[str, int] = {}
+        self.checked = checked
+        self.ticks = list(ticks)
+        self.labels: list[str] = []
+
+    def locator(self, selector: str) -> MagicMock:
+        if selector != ".smc-tool-sheet .smc-card":
+            return super().locator(selector)
+        sheet = MagicMock()
+
+        def filtered(*, has_text: Any) -> MagicMock:
+            # The cards of one well, read by the words of their checkbox (the text engine reads
+            # through the shadow root; ``get_by_label`` and ``inner_text`` do not, #1068).
+            pattern = has_text.pattern
+            self.labels.append(pattern)
+            well = pattern[:2]
+            found = MagicMock()
+
+            def count() -> int:
+                at = self.card_polls.get(well, 0)
+                self.card_polls[well] = at + 1
+                return self.cards[min(at, len(self.cards) - 1)].get(well, 0)
+
+            def check(**kw: Any) -> None:
+                self.order.append(f"check:{well}")
+                if self.ticks:
+                    self.script.append([self.ticks.pop(0)])
+                    self.polls = len(self.script) - 1
+
+            def box(selector: str) -> MagicMock:
+                self.order.append(f"box:{selector}")
+                found_box = MagicMock()
+                found_box.is_checked.side_effect = lambda: self.checked
+                found_box.check.side_effect = check
+                return found_box
+
+            found.count.side_effect = count
+            found.first.locator.side_effect = box
+            return found
+
+        sheet.filter.side_effect = filtered
+        return sheet
+
+
+def test_the_proposals_wait_polls_until_each_well_has_a_card_and_counts_them(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _SheetPage([{}, {"B2": 3}, {"B2": 3, "B3": 3}], clock=clock)
+
+    assert snap._wait_for_the_proposals(page) == 6
+
+    # A card is found by the words of its checkbox, `<well>_<n>: image it`, with the text engine:
+    # Panel draws a widget in a shadow root, which `inner_text` and `get_by_label` do not read
+    # (the first runs of `tool-marks` counted six cards and none of their words).
+    assert re.match(page.labels[0], "B2_1: image it")
+    assert not re.match(page.labels[0], "B3_1: image it")
+    assert page.waits == [500, 500]
+
+
+def test_the_proposals_wait_ends_at_its_bound_and_says_which_well_had_no_card(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=1000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _SheetPage([{"B2": 3}], panes=[["strip", "Choose the objects"]], clock=clock)
+
+    with pytest.raises(snap.ChainFailedError) as raised:
+        snap._wait_for_the_proposals(page)
+
+    text = str(raised.value)
+    assert f"within {snap.TOOL_SCAN_TIMEOUT_S} s" in text
+    assert "'B3': 0" in text
+    assert "Choose the objects" in text
+    assert clock.now >= snap.TOOL_SCAN_TIMEOUT_S
+
+
+def test_a_tick_on_the_first_card_of_a_well_waits_for_the_line_over_the_sheet_to_change(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _SheetPage(
+        [{"B2": 3}],
+        ticks=("1 of 6 ticked: the time-lapse images them in this order",),
+        panes=[["0 of 6 ticked: the time-lapse images them in this order"]],
+        clock=clock,
+    )
+
+    assert snap._tick_the_first_card_of(page, "B2") is True
+
+    assert page.order == ["box:input[type=checkbox]", "check:B2"]
+    assert snap._ticked_line(page).startswith("1 of 6 ticked")
+
+
+def test_a_card_that_is_ticked_already_is_left_alone_and_a_well_with_no_card_fails_the_state(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    ticked = _SheetPage([{"B2": 3}], checked=True, clock=clock)
+    assert snap._tick_the_first_card_of(ticked, "B2") is False
+    assert "check:B2" not in ticked.order
+
+    none = _SheetPage([{}], clock=clock)
+    with pytest.raises(snap.ChainFailedError) as raised:
+        snap._tick_the_first_card_of(none, "B3")
+    assert "no card of B3" in str(raised.value)
+
+
+def test_a_tick_the_page_never_draws_fails_at_the_bound_with_the_line_it_still_reads(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _SheetPage(
+        [{"B2": 3}], panes=[["0 of 6 ticked: the time-lapse images them"]], clock=clock
+    )
+
+    with pytest.raises(snap.ChainFailedError) as raised:
+        snap._tick_the_first_card_of(page, "B2")
+
+    assert f"within {snap.TOOL_SCAN_TIMEOUT_S} s" in str(raised.value)
+    assert "0 of 6 ticked" in str(raised.value)
+
+
+def test_the_visit_wait_polls_for_the_pages_own_line_and_names_the_panes_at_its_bound(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(
+        panes=[["strip"], ["strip", "B2_1: 1 of 2, to image"]], clock=clock
+    )
+    assert snap._wait_for_the_visit(page) == "B2_1: 1 of 2, to image"
+    assert page.waits == [500]
+
+    late = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", late.namespace())
+    never = _ToolPage(panes=[["strip", "Going to B2_1"]], clock=late)
+    with pytest.raises(snap.ChainFailedError) as raised:
+        snap._wait_for_the_visit(never)
+    assert f"within {snap.TOOL_SCAN_TIMEOUT_S} s" in str(raised.value)
+    assert "Going to B2_1" in str(raised.value)
+
+
+def test_the_visited_state_ticks_a_card_in_each_well_presses_next_and_reads_where_the_stage_is(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    ticked: list[str] = []
+    monkeypatch.setattr(
+        snap, "_tick_the_first_card_of", lambda page_, well: ticked.append(well) or True
+    )
+    page = _ToolPage(
+        panes=[["strip", "B2_1: 1 of 2, to image", "2 of 6 ticked: images them"]],
+        clock=clock,
+    )
+
+    readings = snap._act_tool_mark_visited(page, _fake_stand())
+
+    assert ticked == ["B2", "B3"]
+    assert page.order == ["click:Next"]
+    assert readings == [
+        ("boxes ticked by the walk", "2"),
+        ("line of the visit", "B2_1: 1 of 2, to image"),
+        ("line over the sheet", "2 of 6 ticked: images them"),
+    ]

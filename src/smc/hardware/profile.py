@@ -112,6 +112,11 @@ MAX_SAMPLE_CELLS = 50_000
 _MAX_SAMPLE_POSITION_UM = 1e6
 _MAX_CELLS_PER_WELL = 500
 _MAX_CELL_RADIUS_UM = 50.0
+#: The most embryos a ``[sample]`` draws in one well, and their largest radius in µm (timelapse
+#: §4.4 D50): an embryo is a few hundred µm across, a larger disc would cover a 24-well's
+#: field of view and no longer be an object in a well.
+_MAX_EMBRYOS_PER_WELL = 10
+_MAX_EMBRYO_RADIUS_UM = 1000.0
 #: The most counts a ``[sample]`` cell may add to (or take from) the background at its centre:
 #: a camera frame is 16 bits, so a value beyond this is a unit mistake, not a sample (m5 §34 D14).
 #: ``smc.testing.sample_stand.CELL_INTENSITY`` is the default (a test pins that the two agree).
@@ -1464,6 +1469,13 @@ class SampleSection(_Section):
     #: out of the table, the renderer takes ``sample_stand.CELL_INTENSITY``, which a test
     #: may set.
     cell_intensity: float = 3000.0
+    #: Dark discs the size of an embryo, this many in each well, drawn from their own random
+    #: stream so that the cells do not move (timelapse §4.4 D50); 0: none, as before.
+    embryos_per_well: int = 0
+    embryo_radius_um: float = 350.0
+    #: Counts an embryo adds at its centre: dark on the well's 3000, like ``cell_intensity``'s
+    #: negative values.
+    embryo_intensity: float = -2500.0
     seed: int = 0
     #: Turret label -> ``[x, y]`` µm: under that objective the camera images the
     #: sample as if the stage stood at its position minus this, so a feature is
@@ -1501,6 +1513,9 @@ class SampleSection(_Section):
         "doublet_fraction",
         "cell_radius_um",
         "cell_intensity",
+        "embryos_per_well",
+        "embryo_radius_um",
+        "embryo_intensity",
         "seed",
         "drift_um_per_s",
         mode="before",
@@ -1621,6 +1636,36 @@ class SampleSection(_Section):
         if not (math.isfinite(value) and abs(value) <= _MAX_CELL_INTENSITY):
             raise ValueError(
                 f"cell_intensity must be a finite number of counts with an absolute "
+                f"value of at most {_MAX_CELL_INTENSITY:g}, got {value}"
+            )
+        return value
+
+    @field_validator("embryos_per_well")
+    @classmethod
+    def _embryos_bounded(cls, value: int) -> int:
+        if not 0 <= value <= _MAX_EMBRYOS_PER_WELL:
+            raise ValueError(
+                f"embryos_per_well must be a whole number in [0, "
+                f"{_MAX_EMBRYOS_PER_WELL}], got {value}"
+            )
+        return value
+
+    @field_validator("embryo_radius_um")
+    @classmethod
+    def _embryo_radius_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 < value <= _MAX_EMBRYO_RADIUS_UM):
+            raise ValueError(
+                f"embryo_radius_um must be a finite number of µm above 0 and at most "
+                f"{_MAX_EMBRYO_RADIUS_UM:g}, got {value}"
+            )
+        return value
+
+    @field_validator("embryo_intensity")
+    @classmethod
+    def _embryo_intensity_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and abs(value) <= _MAX_CELL_INTENSITY):
+            raise ValueError(
+                f"embryo_intensity must be a finite number of counts with an absolute "
                 f"value of at most {_MAX_CELL_INTENSITY:g}, got {value}"
             )
         return value

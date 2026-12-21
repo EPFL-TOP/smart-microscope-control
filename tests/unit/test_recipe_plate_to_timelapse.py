@@ -48,8 +48,9 @@ from smc.recipes.plate_to_timelapse import (
     FOCUS_NOT_AT_THE_MAP,
     MAP_EYE_AGAIN,
     NO_MAP_OBJECTIVE,
-    NO_MARK,
+    NO_TICK,
     NOT_AT_THE_MAP,
+    PROPOSALS_AGAIN,
     ROOT_COMPANION,
     SHARED_STEPS,
     SKIP_CALIBRATION,
@@ -99,7 +100,16 @@ def _facts(**overrides: Any) -> RecipeFacts:
     return RecipeFacts(**values)
 
 
-def _mark(well: str, number: int, x_um: float, y_um: float, z_um: float) -> Mark:
+def _mark(
+    well: str,
+    number: int,
+    x_um: float,
+    y_um: float,
+    z_um: float,
+    *,
+    ticked: bool = True,
+    proposed: bool = False,
+) -> Mark:
     return Mark(
         name=f"{well}_{number}",
         well=well,
@@ -107,6 +117,8 @@ def _mark(well: str, number: int, x_um: float, y_um: float, z_um: float) -> Mark
         y_um=y_um,
         z_um=z_um,
         field=f"{well}_0001",
+        ticked=ticked,
+        proposed=proposed,
     )
 
 
@@ -132,9 +144,16 @@ def _record(
     )
 
 
-def _document(*records: StageRecord, marks: tuple[Mark, ...] = ()) -> RunDocument:
+def _document(
+    *records: StageRecord,
+    marks: tuple[Mark, ...] = (),
+    proposed_from: str | None = None,
+) -> RunDocument:
     return RunDocument(
-        created_utc=T0, stages={r.plugin: r for r in records}, marks=marks
+        created_utc=T0,
+        stages={r.plugin: r for r in records},
+        marks=marks,
+        marks_proposed_from=proposed_from,
     )
 
 
@@ -201,6 +220,7 @@ def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
         "register",
         "map-eye",
         "map",
+        "proposals",
         "marks",
         "timelapse",
     ]
@@ -236,7 +256,7 @@ def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
     assert eye_runs[0] is own_plan
     assert (PLATE_TO_TIMELAPSE.name, PLATE_TO_TIMELAPSE.version) == (
         "plate-to-timelapse",
-        2,
+        3,
     )
 
 
@@ -463,7 +483,8 @@ def test_the_wells_step_comes_before_the_map_so_a_dry_run_ends_after_the_map_on_
         keys.index("focus-map") < keys.index("focus-eye") < keys.index("calibrate-map")
     )
     assert keys.index("register") < keys.index("map-eye") < keys.index("map")
-    assert keys.index("map") + 1 == keys.index("marks")
+    assert keys.index("map") + 1 == keys.index("proposals")
+    assert keys.index("proposals") + 1 == keys.index("marks")
 
 
 def test_the_timelapse_focus_question_refuses_an_answer_without_a_lock() -> None:
@@ -538,7 +559,62 @@ def test_the_plate_step_is_closed_with_a_plate_and_a_well() -> None:
     assert plate_on.closed(_facts(wells=())) == NO_WELLS
 
 
-def test_the_marks_step_is_closed_only_with_a_mark() -> None:
+def _objects_record(
+    *, status: StageStatus = StageStatus.done, profile: str = "nikon-ti2"
+) -> StageRecord:
+    return _record("well-objects", {}, status=status, profile=profile)
+
+
+def test_the_proposals_step_runs_well_objects_again_unless_the_marks_were_written() -> (
+    None
+):
+    # D45, D47, D49: the session writes the proposed marks at the run's end and names the
+    # attempt it wrote them from; a usable record whose attempt is not that one was never adopted.
+    step = _step("proposals")
+    [run] = step.actions
+    assert isinstance(run, Run)
+    assert run.plugin == "well-objects"
+    assert run.rerun_unless_closed is True
+    assert run.proposes_marks is True
+    assert step.title(_facts()) == f"The objects found at {TEN_X}"
+    record = _objects_record()
+
+    none = _facts()
+    adopted = _facts(
+        document=_document(
+            record,
+            marks=(_mark("B2", 1, 1.0, 2.0, 3.0, ticked=False),),
+            proposed_from=record.attempt,
+        )
+    )
+    unwritten = _facts(document=_document(record))
+    another = _facts(document=_document(record, proposed_from="well-objects-9"))
+    failed = _facts(
+        document=_document(_objects_record(status=StageStatus.failed)),
+    )
+
+    assert step.closed(none) == none.unusable("well-objects")
+    assert step.closed(none) is not None
+    assert step.closed(failed) == failed.unusable("well-objects")
+    assert step.closed(failed) is not None
+    assert step.closed(unwritten) == PROPOSALS_AGAIN
+    assert step.closed(another) == PROPOSALS_AGAIN
+    assert step.closed(adopted) is None
+
+
+def test_the_proposals_step_in_a_dry_run_asks_only_that_the_record_is_usable() -> None:
+    # D14: a dry run ends after the map and reaches no proposals; were it asked, the plugin's
+    # own dry-run record is usable and nothing is written as marks.
+    step = _step("proposals")
+    dry = _facts(dry_run=True, document=_document(_objects_record()))
+
+    assert step.closed(dry) is None
+    assert step.closed(_facts(dry_run=True)) == _facts(dry_run=True).unusable(
+        "well-objects"
+    )
+
+
+def test_the_marks_step_is_closed_only_with_a_ticked_mark() -> None:
     marks = _step("marks")
     [ask] = marks.actions
     assert isinstance(ask, Ask)
@@ -547,10 +623,11 @@ def test_the_marks_step_is_closed_only_with_a_mark() -> None:
     assert ask.request is not None
     assert ask.request(_facts()) == ASK_MARKS.format()
     assert ask.request(_facts()) == AskText(
-        headline="Mark the objects to follow",
+        headline="Choose the objects to image",
         steps=(
-            "click each object to follow on its well's mosaic",
-            "with Drive on, a click on a mark takes the stage to it",
+            "the objects found are circled on each well's mosaic and shown below it",
+            "Next and Previous take the stage to each in turn; tick the ones to image",
+            "a click on the mosaic adds an object, a click on a circle removes it",
         ),
     )
     assert ask.text(_facts()) == ASK_MARKS.format().sentence()
@@ -558,9 +635,24 @@ def test_the_marks_step_is_closed_only_with_a_mark() -> None:
 
     none = _facts()
     one = _facts(document=_document(marks=(_mark("B2", 1, 10.0, 20.0, 30.0),)))
+    proposed = _facts(
+        document=_document(marks=(_mark("B2", 1, 10.0, 20.0, 30.0, ticked=False),))
+    )
+    mixed = _facts(
+        document=_document(
+            marks=(
+                _mark("B2", 1, 10.0, 20.0, 30.0, ticked=False),
+                _mark("B2", 2, 11.0, 21.0, 31.0),
+            )
+        )
+    )
 
-    assert marks.closed(none) == NO_MARK
+    assert marks.closed(none) == NO_TICK
     assert marks.closed(one) is None
+    # D49: an object that is proposed and not ticked is not imaged, so it does not close the step.
+    assert marks.closed(proposed) == NO_TICK
+    assert marks.closed(mixed) is None
+    assert marks.title(_facts()) == "The objects to image"
 
 
 def test_every_ask_of_the_timelapse_recipe_carries_parts_the_scrub_leaves_alone() -> (
@@ -597,12 +689,14 @@ def _pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     return run.pairs(facts)
 
 
-def test_the_timelapse_pairs_are_one_position_per_mark_in_order_with_its_z() -> None:
+def test_the_timelapse_pairs_are_one_position_per_ticked_mark_in_the_plates_order_with_its_z() -> (
+    None
+):
     document = _document(
         marks=(
             _mark("B3", 2, -1000.5, 2000.25, 111.5),
-            _mark("B2", 1, 10.0, 20.0, 30.0),
             _mark("B2", 3, 11.0, 21.0, 31.0),
+            _mark("B2", 1, 10.0, 20.0, 30.0),
         )
     )
 
@@ -612,11 +706,32 @@ def test_the_timelapse_pairs_are_one_position_per_mark_in_order_with_its_z() -> 
     [pair] = pairs
     key, _, value = pair.partition("=")
     assert key == "positions"
-    # The document's order, not the wells' or the names': the plan visits them as given.
+    # D51: the plate's order and then the mark's number, whatever the order of the file: the
+    # sheet, Next and Previous and the time-lapse's visits are one order.
     assert json.loads(value) == [
-        {"name": "B3_2", "x_um": -1000.5, "y_um": 2000.25, "z_um": 111.5},
         {"name": "B2_1", "x_um": 10.0, "y_um": 20.0, "z_um": 30.0},
         {"name": "B2_3", "x_um": 11.0, "y_um": 21.0, "z_um": 31.0},
+        {"name": "B3_2", "x_um": -1000.5, "y_um": 2000.25, "z_um": 111.5},
+    ]
+
+
+def test_the_timelapse_images_the_ticked_marks_only() -> None:
+    # D49: B3_1 is placed and ticked, B2_2 is ticked, B2_1 is proposed and not ticked.
+    document = _document(
+        marks=(
+            _mark("B3", 1, 3.0, 3.0, 3.0),
+            _mark("B2", 2, 2.0, 2.0, 2.0),
+            _mark("B2", 1, 1.0, 1.0, 1.0, ticked=False, proposed=True),
+        )
+    )
+
+    pairs = _pairs(_facts(document=document))
+
+    assert isinstance(pairs, tuple)
+    [pair] = pairs
+    assert [stop["name"] for stop in json.loads(pair.partition("=")[2])] == [
+        "B2_2",
+        "B3_1",
     ]
 
 
@@ -640,8 +755,12 @@ def test_the_recipe_gives_positions_and_nothing_else() -> None:
     assert [m for m in merged if m.startswith("positions=")] == list(own)
 
 
-def test_the_timelapse_refuses_with_no_mark() -> None:
-    assert _pairs(_facts()) == NO_MARK
+def test_the_timelapse_refuses_with_no_ticked_mark() -> None:
+    assert _pairs(_facts()) == NO_TICK
+    proposed = _document(
+        marks=(_mark("B2", 1, 10.0, 20.0, 30.0, ticked=False, proposed=True),)
+    )
+    assert _pairs(_facts(document=proposed)) == NO_TICK
 
 
 def test_the_timelapse_refuses_while_the_turret_reads_another_objective() -> None:
@@ -749,8 +868,9 @@ def test_a_dry_run_ends_after_the_map() -> None:
     keys = [step.key for step in PLATE_TO_TIMELAPSE.steps]
 
     assert PLATE_TO_TIMELAPSE.dry_run_ends_after == "map"
-    # The marks come after the map: a dry run's map takes no frame, so there is nothing to mark.
-    assert keys.index("marks") == keys.index("map") + 1
+    # The proposals and the marks come after the map: a dry run's map takes no frame, so there
+    # is nothing to find and nothing to tick (D14).
+    assert keys[keys.index("map") + 1 :][:2] == ["proposals", "marks"]
     assert keys[-1] == "timelapse"
 
 

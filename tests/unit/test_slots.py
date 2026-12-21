@@ -78,6 +78,8 @@ from smc.plugins.slots import (
     WallImages,
     WallTouch,
     WellFit,
+    WellObject,
+    WellObjectsResult,
     WellPlane,
     WellPlanesCheckpoint,
     WellPlanesResult,
@@ -713,6 +715,26 @@ _TIMELAPSE = {
     "pixel_size_um": 0.65,
     "calibration_objective": "Nikon 10X S Fluor",
 }
+_WELL_OBJECT: dict[str, Any] = {
+    "well": "B2",
+    "x_um": -7003.0,
+    "y_um": 3282.0,
+    "diameter_um": 480.0,
+    "depth": 0.96,
+}
+#: The objects of each scanned well (timelapse §4.4 D45): the detection with its defaults
+#: resolved, the scan's objective, the wells looked at and what was not looked at.
+_WELL_OBJECTS: dict[str, Any] = {
+    "assumed": ["the objects are the dark parts that the detection finds"],
+    "detector": {
+        "name": "dark-objects",
+        "params": {"background_sigma_um": 500.0, "min_contrast": 0.15},
+    },
+    "objective": "Fluar 5x/0.25 M27",
+    "wells": ["B2", "B3"],
+    "objects": [_WELL_OBJECT, {**_WELL_OBJECT, "well": "B3", "depth": 0.5}],
+    "notes": ["B3: 2 frames could not be read"],
+}
 
 #: Every model of ``smc.plugins.slots`` with a full and a sparse sample. A module
 #: that lands later adds its rows here (the first test fails until it does).
@@ -1015,6 +1037,19 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "tracked": {"B4_1": "off", "B4_2": "off"},
             "pixel_size_um": None,
             "calibration_objective": None,
+        },
+    ),
+    # The scan did not say its objective, no well was looked at (a dry run) and nothing found.
+    WellObject: (_WELL_OBJECT, _WELL_OBJECT),
+    WellObjectsResult: (
+        _WELL_OBJECTS,
+        {
+            **_WELL_OBJECTS,
+            "assumed": [],
+            "objective": None,
+            "wells": [],
+            "objects": [],
+            "notes": [],
         },
     ),
 }
@@ -2583,6 +2618,9 @@ SLOTS_MAP = {
     "TimelapseResult",
     "TrackStepRecord",
     "Visit",
+    # timelapse §4.4 D45: the objects found on each well's picture (#1068).
+    "WellObject",
+    "WellObjectsResult",
 }
 
 

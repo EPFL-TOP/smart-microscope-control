@@ -1,0 +1,9 @@
+# A preset of smc: the Zeiss-like demo stand's two wells with embryos, each scanned whole, so that
+# the objects `well-objects` proposes are on the mosaics (docs/design/timelapse.md, section 4.4,
+# D54). The profile's own coverage (0.09) serves the photographs; the embryos need the whole well.
+stand = "demo-zeiss"
+plate = "24-well"
+wells = "B2,B3"
+
+[params]
+scan-plan = ["coverage=1.0"]

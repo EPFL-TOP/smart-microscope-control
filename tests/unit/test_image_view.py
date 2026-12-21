@@ -1354,3 +1354,84 @@ def test_the_other_pictures_are_emptied_before_the_colour_one_is_written() -> No
     _coloured(view)
 
     assert order == ["grey", "boxes", "colour"]
+
+
+def test_a_view_makes_room_for_a_sheet_by_a_class_of_its_own_that_the_shift_room_does_not_share() -> (
+    None
+):
+    # Timelapse §4.4 D53: the marks screen's sheet of cards is drawn under the picture, whose
+    # box is `sheet_room_px` shorter while the class is on, never while enlarged; the shift
+    # view's room is another state, and the two classes are written apart.
+    view = ImageView(
+        height_px=360,
+        enlargeable=True,
+        fit_window_below_px=150,
+        room_below_px=60,
+        sheet_room_px=260,
+    )
+    root = view.panel()
+    assert list(root.css_classes) == ["smc-image-fit"]
+
+    view.make_room_for_sheet(True)
+
+    assert list(root.css_classes) == ["smc-image-fit", "smc-image-sheet"]
+    view.make_room_below(True)
+    assert list(root.css_classes) == [
+        "smc-image-fit",
+        "smc-image-room",
+        "smc-image-sheet",
+    ]
+    view.make_room_below(False)
+    view.enlarge_toggle.value = True
+    assert list(root.css_classes) == [
+        "smc-image-fit",
+        "smc-image-sheet",
+        "smc-image-enlarged",
+    ]
+    view.enlarge_toggle.value = False
+    view.make_room_for_sheet(False)
+    assert list(root.css_classes) == ["smc-image-fit"]
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    assert (
+        ":host(.smc-image-fit.smc-image-sheet:not(.smc-image-enlarged)) .smc-image-box"
+        in stylesheet
+    )
+    assert "height: calc(100vh - 410px) !important" in stylesheet
+    # The shift view's room and the fit rule are the ones they were.
+    assert "height: calc(100vh - 210px) !important" in stylesheet
+    assert "height: calc(100vh - 150px) !important" in stylesheet
+
+
+def test_the_sheet_room_asked_before_the_root_is_built_is_there_when_it_is_and_is_written_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    view = ImageView(height_px=360, fit_window_below_px=150, sheet_room_px=260)
+    view.make_room_for_sheet(True)
+
+    root = view.panel()
+
+    assert list(root.css_classes) == ["smc-image-fit", "smc-image-sheet"]
+    written: list[bool] = []
+    original = view._classes
+    monkeypatch.setattr(
+        view,
+        "_classes",
+        lambda enlarged: written.append(enlarged) or original(enlarged),
+    )
+    view.make_room_for_sheet(True)
+    assert written == []
+    view.make_room_for_sheet(False)
+    assert written == [False]
+    assert list(root.css_classes) == ["smc-image-fit"]
+
+
+def test_a_view_with_no_sheet_room_or_no_fit_writes_no_sheet_rule_and_keeps_its_classes() -> (
+    None
+):
+    plain = ImageView(height_px=360, fit_window_below_px=150)
+    assert "smc-image-sheet" not in "".join(str(s) for s in plain.panel().stylesheets)
+    bench = ImageView(height_px=360, sheet_room_px=260)
+    bench_root = bench.panel()
+    bench.make_room_for_sheet(True)
+    assert list(bench_root.css_classes) == []
+    assert "calc(100vh" not in "".join(str(s) for s in bench_root.stylesheets)

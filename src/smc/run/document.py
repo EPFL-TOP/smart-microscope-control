@@ -353,6 +353,11 @@ class Mark(BaseModel):
     designated a place never designates another. ``z_um`` is the Z read back with the map's
     field the mark lies in, ``field`` that field's name: the stage owns Z in the
     time-lapse's skeleton (D4), so the map's focus is the mark's.
+
+    ``ticked`` says the time-lapse images it (§4.4 D48): a mark placed by a click is
+    ticked, a proposed one (``proposed``) waits for the operator's tick. A document
+    written by version 2 holds neither key and reads with the defaults, so its marks stay
+    the time-lapse's positions; an older smc refuses a document that holds them (FM-107).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
@@ -363,6 +368,8 @@ class Mark(BaseModel):
     y_um: float
     z_um: float
     field: str
+    ticked: bool = True
+    proposed: bool = False
 
     @model_validator(mode="after")
     def _the_name_is_the_wells_and_a_number(self) -> Mark:
@@ -454,6 +461,35 @@ class FieldEdits(BaseModel):
     added_given: dict[str, int] = {}
 
 
+def _well_sort_key(well: str) -> tuple[int, str, int, str]:
+    # The row's letters (a longer row name, AA, comes after Z), then the column's number as an
+    # integer, so A2 comes before A10; a name that is not letters and digits keeps a stable
+    # place at the end rather than raising in a sort.
+    letters = well.rstrip("0123456789")
+    digits = well[len(letters) :]
+    if (
+        letters.isalpha()
+        and letters.isascii()
+        and digits.isascii()
+        and digits.isdigit()
+    ):
+        return (len(letters), letters.upper(), int(digits), well)
+    return (1 << 30, well, 0, well)
+
+
+def ordered_marks(marks: Sequence[Mark]) -> tuple[Mark, ...]:
+    """The marks in the order the time-lapse images them (timelapse §4.4 D51).
+
+    By well in the plate's order (the row's letters, then the column's number as an integer:
+    ``A2`` before ``A10`` before ``B1``), in a well by the mark's number. One function that the
+    recipe and the page both import, so that the sheet's order, Next and Previous, and the
+    time-lapse's positions cannot part.
+    """
+    return tuple(
+        sorted(marks, key=lambda mark: (_well_sort_key(mark.well), mark_number(mark)))
+    )
+
+
 class RunDocumentError(Exception):
     """The run document could not be read or written; ``reason`` says what to do.
 
@@ -505,6 +541,9 @@ class RunDocument(BaseModel):
     #: The user's edits of the 40x fields the selector proposed (m5 §36.2 D2), written only
     #: by ``write_field_edits``; ``None`` for a document whose fields were never edited.
     field_edits: FieldEdits | None = None
+    #: The ``well-objects`` attempt whose objects were written as marks (§4.4 D47), written
+    #: only by ``write_proposed_marks``; ``None`` until a proposal was adopted.
+    marks_proposed_from: str | None = None
 
     @model_serializer(mode="wrap")
     def _leave_out_what_is_not_set(
@@ -526,6 +565,8 @@ class RunDocument(BaseModel):
             data.pop("marks_given", None)
         if self.field_edits is None:
             data.pop("field_edits", None)
+        if self.marks_proposed_from is None:
+            data.pop("marks_proposed_from", None)
         return data
 
     @classmethod
@@ -803,6 +844,27 @@ def write_marks(path: Path, marks: Sequence[Mark]) -> RunDocument:
         RunDocumentError: The document cannot be read (it is left as it is, and never
             replaced), two marks share a name, or the file cannot be written.
     """
+    return _write_marks(path, marks, proposed_from=None)
+
+
+def write_proposed_marks(
+    path: Path, marks: Sequence[Mark], attempt: str
+) -> RunDocument:
+    """``write_marks``, and name the ``well-objects`` attempt the marks were proposed from.
+
+    The session's write of a proposal (timelapse §4.4 D47): the marks and
+    ``marks_proposed_from`` go into one atomic write, so the recipe's step cannot see the
+    attempt without the marks that came from it. ``write_marks`` keeps the value it reads.
+
+    Raises:
+        RunDocumentError: As ``write_marks``.
+    """
+    return _write_marks(path, marks, proposed_from=attempt)
+
+
+def _write_marks(
+    path: Path, marks: Sequence[Mark], *, proposed_from: str | None
+) -> RunDocument:
     current = RunDocument.load_or_new(path)
     names = [mark.name for mark in marks]
     twice = sorted({name for name in names if names.count(name) > 1})
@@ -813,7 +875,10 @@ def write_marks(path: Path, marks: Sequence[Mark]) -> RunDocument:
     given = dict(current.marks_given)
     for mark in marks:
         given[mark.well] = max(given.get(mark.well, 0), mark_number(mark))
-    written = current.model_copy(update={"marks": tuple(marks), "marks_given": given})
+    update: dict[str, Any] = {"marks": tuple(marks), "marks_given": given}
+    if proposed_from is not None:
+        update["marks_proposed_from"] = proposed_from
+    written = current.model_copy(update=update)
     _write_document(path, written)
     return written
 

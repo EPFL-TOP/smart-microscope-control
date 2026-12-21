@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import gc
+import io
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from typing import Any, ClassVar, cast
 import numpy as np
 import pytest
 import tifffile
+from PIL import Image
 
 if os.environ.get("SMC_REQUIRE_UI"):
     import panel as pn  # CI must fail, not skip, when the extra is missing
@@ -109,7 +111,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
-from smc.ui.marks import NO_FRAME_HERE
+from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, TextPane, plate_drawing
@@ -142,7 +144,7 @@ from smc.ui.tool import (
     LACKS_WHY_CHOOSE,
     LACKS_WHY_STARTED,
     MODE_WORDS,
-    NO_MARK_YET,
+    NO_TICK_YET,
     STILL_LINE,
     RequestCard,
     ToolState,
@@ -171,6 +173,7 @@ from smc.ui.tool_page import (
     CHOOSING,
     CHOOSING_FIRST,
     COMPANION_LABEL,
+    CURRENT_CARD_NAME,
     DONE_DRY_RUN,
     DONE_FALLBACK,
     DRIVE_LABEL,
@@ -184,12 +187,15 @@ from smc.ui.tool_page import (
     GOING_NO_FRAME,
     LAYERS_LEGEND,
     LEFT_ABOVE_MAPS_PX,
+    MARK_SPOT_COLOUR,
+    MARK_UNTICKED_COLOUR,
     MARKS_HINT,
     MODE_CHIP_NAME,
     MODE_CHIP_PX,
     MOSAIC_MISSING_OUTLINED,
     MOSAIC_NO_FIELD,
     NO_FRAME_YET,
+    NO_MARK_TO_VISIT,
     NO_MOSAIC,
     NO_WELLS_YET,
     PLATE_MAP_PX,
@@ -2955,10 +2961,12 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
     # the well select and the layers' toggles, then the recipe's select (timelapse D35), and
     # *Focus {first} again* (m5 §30.13.8 D89), then the shift view's three (m5 §37): the switch,
-    # the edge's select and the toggle, then the field editor's eleven (m5 §36): *Look at the
-    # fields at the 40x*, its eight buttons, its *Save* and *Back to the band*.
+    # the edge's select and the toggle, the marks screen's *Previous* and *Next* (timelapse
+    # D52), then the field editor's eleven (m5 §36): *Look at the fields at the 40x*, its eight
+    # buttons, its *Save* and *Back to the band*. The sheet's cards are built at a draw and
+    # walked by their own test.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 44
+    assert len(ours) == 46
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -5269,7 +5277,7 @@ def test_the_marks_screen_shows_the_well_drive_and_live_and_waits_for_a_mark(
     # No radio: the right half follows Live by itself.
     assert not view.right_view.visible
     assert view.button.disabled
-    assert view.button.description == NO_MARK_YET
+    assert view.button.description == NO_TICK_YET
 
 
 @pytest.mark.parametrize(
@@ -5540,7 +5548,7 @@ def test_marks_are_placed_while_live_goes_and_a_press_ends_live_then_goes_on(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Live is how the operator looks for the embryos (D27): it does not hold the marks back,
-    # and *Marked: go on* ends it and goes on at the first tick that finds nothing going.
+    # and *Chosen: go on* ends it and goes on at the first tick that finds nothing going.
     view, plan = _marks_view(page, monkeypatch)
     page.live(True)
     view.tick()
@@ -5567,6 +5575,501 @@ def test_marks_are_placed_while_live_goes_and_a_press_ends_live_then_goes_on(
         time.sleep(0.05)
     assert not page.is_live
     assert [e for e in events(page) if e.kind == "answered"]
+
+
+# --- the proposals' review: the sheet, the ticks and the visits (timelapse §4.4, #1068) ---------
+
+
+def _put_marks(
+    page: PlatePage, plan: ScanPlanResult, specs: list[tuple[str, str, bool]]
+) -> None:
+    """Marks written into the run document by hand: ``(name, field, ticked)``, each at its field's centre and Z.
+
+    A mark that is not ticked is a proposal, as the session writes them (D47).
+    """
+    marks = []
+    for name, field_name, ticked in specs:
+        field = _field(plan, field_name)
+        marks.append(
+            Mark(
+                name=name,
+                well=field.well,
+                x_um=field.x_um,
+                y_um=field.y_um,
+                z_um=_z_of(plan)[field_name],
+                field=field_name,
+                ticked=ticked,
+                proposed=not ticked,
+            )
+        )
+    write_marks(page.run_doc, marks)
+
+
+def _circles(view: ToolView) -> dict[str, str]:
+    """The circles drawn on the mosaic: each one's text (its name, in brackets while it is the current mark) and colour."""
+    data = view.image_view.spots_source.data
+    return dict(zip(data["text"], data["colour"], strict=True))
+
+
+def _card_names(view: ToolView) -> list[str]:
+    """The marks' names in the sheet's order, read from each card's checkbox label."""
+    return [card[1].label.removesuffix(": image it") for card in view.sheet.objects]
+
+
+THREE_MARKS = [
+    ("B3_1", "B3_0001", True),
+    ("B2_2", "B2_0005", False),
+    ("B2_1", "B2_0001", True),
+]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_sheet_has_a_card_per_mark_in_the_plates_order_with_its_ticks(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+
+    view.tick()
+
+    # D51: the plate's order and then the mark's number, whatever the file's order.
+    assert _card_names(view) == ["B2_1", "B2_2", "B3_1"]
+    assert [card[1].value for card in view.sheet.objects] == [True, False, True]
+    assert [card[2].label for card in view.sheet.objects] == [
+        "Go to B2_1",
+        "Go to B2_2",
+        "Go to B3_1",
+    ]
+    assert view.sheet_box.visible
+    assert view.ticked_line.object == (
+        "2 of 3 ticked: the time-lapse images them in this order"
+    )
+    assert view.mark_at_line.object == ""
+    # The proposals' circles: cyan when ticked, amber when not.
+    assert _circles(view) == {"B2_1": MARK_SPOT_COLOUR, "B2_2": MARK_UNTICKED_COLOUR}
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_screen_makes_the_picture_shorter_so_that_the_sheet_starts_in_the_window(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Measured by /ui-check at 1280 x 800 (#1068): the mosaic filled the window and the sheet
+    # started under it, so a newcomer saw no card and no line of ticks.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+
+    view.tick()
+
+    assert view.sheet_box.visible
+    assert "smc-image-sheet" in list(view.image_view.panel().css_classes)
+
+
+def test_a_screen_that_is_not_the_marks_screen_keeps_the_picture_as_high_as_the_page_says(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    view.tick()
+
+    assert not view.sheet_box.visible
+    assert "smc-image-sheet" not in list(view.image_view.panel().css_classes)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_card_shows_the_crop_of_its_well_cut_from_the_picture_in_memory(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145: no file is read to draw a card; D53: a card's PNG is kept while the picture, the
+    # mark's point and the flips are the same, so a tick cuts nothing again.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    first = view.sheet.objects[0]
+    image = Image.open(io.BytesIO(first[0].object))
+
+    assert image.size == (THUMB_PX, THUMB_PX)
+    assert image.mode == "L"
+    assert np.asarray(image).max() > 0
+    kept = view._thumbs["B2_1"][4]
+
+    view.sheet.objects[1][1].value = True
+
+    assert view._thumbs["B2_1"][4] is kept
+    assert view.sheet.objects[0][0].object is not None
+
+
+def _png_of(crop: np.ndarray) -> list[list[int]]:
+    """A card's crop as the browser gets it: encoded as a PNG and decoded again."""
+    buffer = io.BytesIO()
+    Image.fromarray(crop).save(buffer, format="PNG")
+    return np.asarray(Image.open(io.BytesIO(buffer.getvalue()))).tolist()  # type: ignore[no-any-return]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    "flips",
+    [MapFlips(), MapFlips(x=True), MapFlips(y=True), MapFlips(x=True, y=True)],
+    ids=["none", "x", "y", "both"],
+)
+def test_a_card_is_the_crop_of_the_picture_as_drawn_under_the_maps_flips(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, flips: MapFlips
+) -> None:
+    # D53: the card shows the object as the mosaic beside it does, so its crop is cut from the
+    # picture flipped as the maps are, around the mark's point placed with the same flips. The
+    # pure `thumbnail` is tested under each flip; this is the page's wiring of it (mutants that
+    # dropped the flipped picture or the flips of the call passed every page test, which all ran
+    # with the identity).
+    view, plan = _marks_view(page, monkeypatch, flips)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    distinct = 0
+    for card, name in zip(view.sheet.objects, ["B2_1", "B2_2", "B3_1"], strict=True):
+        mark = next(m for m in page.marks() if m.name == name)
+        picture = mosaics.picture(mark.well)
+        assert picture is not None
+        expected = thumbnail(
+            drawn_grey(picture, flips), picture.canvas, flips, mark.x_um, mark.y_um
+        )
+        shown = np.asarray(Image.open(io.BytesIO(card[0].object))).tolist()
+        assert shown == _png_of(expected), name
+        plain = thumbnail(
+            drawn_grey(picture, NO_FLIPS),
+            picture.canvas,
+            NO_FLIPS,
+            mark.x_um,
+            mark.y_um,
+        )
+        distinct += _png_of(plain) != _png_of(expected)
+    # Not vacuous: under a flip at least one card differs from the identity's.
+    assert distinct > 0 or flips == NO_FLIPS
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_cards_crop_is_cut_again_for_a_new_picture_a_moved_point_or_other_flips(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D53: kept while the picture, the mark's point and the flips are the same, and only then.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    mark = next(m for m in page.marks() if m.name == "B2_1")
+    picture = mosaics.picture(mark.well)
+    assert picture is not None
+    first = view._thumb_png(mark, mosaics, NO_FLIPS, {})
+    assert first is not None
+    assert view._thumb_png(mark, mosaics, NO_FLIPS, {}) is first
+
+    # A picture that is another array (a map scanned again) gives another crop. One array, held
+    # by the test, so that the picture is the same one at every call below.
+    turned = dataclasses.replace(
+        picture, grey=np.ascontiguousarray(picture.grey[::-1, ::-1])
+    )
+    other = SimpleNamespace(picture=lambda well: turned)
+    again = view._thumb_png(mark, other, NO_FLIPS, {})
+    assert again is not None
+    assert again is not first
+    expected = thumbnail(
+        np.ascontiguousarray(picture.grey[::-1, ::-1]),
+        picture.canvas,
+        NO_FLIPS,
+        mark.x_um,
+        mark.y_um,
+    )
+    assert np.asarray(Image.open(io.BytesIO(again))).tolist() == _png_of(expected)
+
+    # The same picture and flips with the mark's point moved: cut again, around the new point.
+    moved = mark.model_copy(update={"x_um": mark.x_um + 300.0})
+    assert view._thumb_png(moved, other, NO_FLIPS, {}) is not again
+
+    # The same picture and point under other flips: cut again (the picture is drawn flipped).
+    flipped = view._thumb_png(moved, other, MapFlips(x=True), {})
+    assert flipped is not None
+    assert flipped != view._thumb_png(moved, other, NO_FLIPS, {})
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_mark_of_a_well_with_no_picture_has_a_card_that_says_so(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, [("B2_1", "B2_0001", True)])
+    stray = Mark(name="B4_1", well="B4", x_um=0.0, y_um=0.0, z_um=1.0, field="B4_0001")
+    write_marks(page.run_doc, [*page.marks(), stray])
+
+    view.tick()
+
+    assert _card_names(view) == ["B2_1", "B4_1"]
+    assert view.sheet.objects[1][0].object == "no picture of B4"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_ticking_a_card_ticks_the_mark_in_the_document_and_redraws_the_sheet_and_the_mosaic(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    assert view.button.disabled is False
+
+    view.sheet.objects[1][1].value = True
+
+    assert [
+        m.ticked for m in RunDocument.load(page.run_doc).marks if m.name == "B2_2"
+    ] == [True]
+    assert view.mark_note.object == "B2_2 will be imaged"
+    assert view.ticked_line.object.startswith("3 of 3 ticked")
+    assert _circles(view) == {"B2_1": MARK_SPOT_COLOUR, "B2_2": MARK_SPOT_COLOUR}
+
+    view.sheet.objects[1][1].value = False
+
+    assert view.mark_note.object == "B2_2 will not be imaged"
+    assert view.ticked_line.object.startswith("2 of 3 ticked")
+    assert _circles(view) == {"B2_1": MARK_SPOT_COLOUR, "B2_2": MARK_UNTICKED_COLOUR}
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_button_that_goes_on_waits_until_one_mark_is_ticked(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D49: the proposals alone are nothing to image; a tick is what the time-lapse takes.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, [("B2_1", "B2_0001", False), ("B2_2", "B2_0005", False)])
+    view.tick()
+
+    assert view.button.disabled
+    assert view.button.description == NO_TICK_YET
+
+    view.sheet.objects[0][1].value = True
+
+    assert not view.button.disabled
+    view.sheet.objects[0][1].value = False
+    assert view.button.disabled
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_next_and_previous_go_through_the_marks_in_order_and_stop_at_each_end(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    visited: list[str] = []
+    monkeypatch.setattr(page, "goto_mark", visited.append)
+
+    view.next_button.clicks += 1
+    assert visited == ["B2_1"]
+    assert page.current_mark() == "B2_1"
+    assert view.mark_at_line.object == "B2_1: 1 of 3, to image"
+
+    view.next_button.clicks += 1
+    assert visited == ["B2_1", "B2_2"]
+    assert view.mark_at_line.object == "B2_2: 2 of 3, not to image"
+    # The current mark is in brackets on the mosaic and its card has the current class.
+    assert _circles(view) == {"B2_1": MARK_SPOT_COLOUR, "[B2_2]": MARK_UNTICKED_COLOUR}
+    assert [CURRENT_CARD_NAME in card.css_classes for card in view.sheet.objects] == [
+        False,
+        True,
+        False,
+    ]
+
+    # The next mark is in the other well: the well shown follows the visit (D52).
+    view.next_button.clicks += 1
+    assert visited == ["B2_1", "B2_2", "B3_1"]
+    assert view._mosaic_well == "B3"
+    assert view.mosaic_well.value == "B3"
+    assert _title(view).startswith("B3")
+    assert view.mark_at_line.object == "B3_1: 3 of 3, to image"
+
+    # No wrap: at the last one nothing moves and the line says so.
+    view.next_button.clicks += 1
+    assert visited == ["B2_1", "B2_2", "B3_1"]
+    assert view.mark_note.object == "B3_1 is the last one"
+    assert page.current_mark() == "B3_1"
+
+    view.previous_button.clicks += 1
+    view.previous_button.clicks += 1
+    assert visited[-2:] == ["B2_2", "B2_1"]
+    view.previous_button.clicks += 1
+    assert visited[-1] == "B2_1"
+    assert len(visited) == 5
+    assert view.mark_note.object == "B2_1 is the first one"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_previous_with_no_current_mark_goes_to_the_first_and_next_with_no_mark_says_so(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    visited: list[str] = []
+    monkeypatch.setattr(page, "goto_mark", visited.append)
+
+    view.next_button.clicks += 1
+
+    assert visited == []
+    assert view.mark_note.object == NO_MARK_TO_VISIT
+
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    view.previous_button.clicks += 1
+
+    assert visited == ["B2_1"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_visit_the_guard_refuses_says_why_and_keeps_the_current_mark(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    monkeypatch.setattr(page, "goto_mark", lambda name: None)
+    view.next_button.clicks += 1
+    assert page.current_mark() == "B2_1"
+    monkeypatch.delattr(page, "goto_mark")
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: True))
+
+    view.next_button.clicks += 1
+
+    assert "End Live" in view.message.object
+    assert page.current_mark() == "B2_1"
+    assert view._driving is None
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_cards_go_to_button_is_a_visit_and_shows_the_marks_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    visited: list[str] = []
+
+    def drive(name: str) -> None:
+        visited.append(name)
+        page.run("slow", [])
+
+    monkeypatch.setattr(page, "goto_mark", drive)
+
+    view.sheet.objects[2][2].clicks += 1
+
+    assert visited == ["B3_1"]
+    assert page.current_mark() == "B3_1"
+    assert view._mosaic_well == "B3"
+    assert view.mark_note.object == "Going to B3_1"
+    Slow.release.set()
+    assert page.join(WAIT_S)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_card_of_a_mark_another_tab_removed_says_so_and_changes_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-169: the card is of the document as it was drawn; the handler reads it again.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    stale = view.sheet.objects[0]
+    page.session.remove_mark("B2_1")
+    before = RunDocument.load(page.run_doc).marks
+
+    stale[1].value = False
+    assert view.mark_note.object == "B2_1 is not a mark of this plate"
+    assert RunDocument.load(page.run_doc).marks == before
+
+    stale[2].clicks += 1
+    assert "B2_1 is not a mark of this plate" in view.message.object
+    assert page.current_mark() is None
+    view.tick()
+    assert _card_names(view) == ["B2_2", "B3_1"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_tick_the_session_refuses_puts_the_box_back_to_the_documents_truth(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+
+    view.sheet.objects[1][1].value = True
+
+    assert "slow is running" in view.mark_note.object
+    assert [m.ticked for m in page.marks() if m.name == "B2_2"] == [False]
+    # The sheet was built again from the document: the box reads unticked once more.
+    assert view.sheet.objects[1][1].value is False
+    Slow.release.set()
+    assert page.join(WAIT_S)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_every_handler_of_the_cards_is_guarded(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-171: the cards are built at a draw, so the registered-handlers walk of the view does
+    # not see them.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+
+    for card in view.sheet.objects:
+        ours = [
+            watcher.fn
+            for widget in card.select(pn.widgets.Widget)
+            for by_name in widget.param.watchers.values()
+            for watchers in by_name.values()
+            for watcher in watchers
+            if getattr(watcher.fn, "__module__", "") == tool_page.__name__
+        ]
+        assert len(ours) == 2
+        assert all(hasattr(fn, "__wrapped__") for fn in ours)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_new_plate_forgets_the_sheet_the_current_mark_and_the_thumbnails(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    monkeypatch.setattr(page, "goto_mark", lambda name: None)
+    view.next_button.clicks += 1
+    assert page.current_mark() == "B2_1"
+
+    page.new_plate()
+    view.tick()
+
+    assert page.current_mark() is None
+    assert list(view.sheet.objects) == []
+    assert view._thumbs == {}
+    assert view.mark_at_line.object == ""
+    assert view.ticked_line.object == ""
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_visit_sets_the_current_mark_only_once_the_stage_was_sent(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+
+    def refuse(name: str) -> None:
+        raise RuntimeError("goto-point: the stand is not connected")
+
+    monkeypatch.setattr(page, "goto_mark", refuse)
+    with pytest.raises(RuntimeError, match="not connected"):
+        page.visit_mark("B2_1")
+    assert page.current_mark() is None
+
+    monkeypatch.setattr(page, "goto_mark", lambda name: None)
+    page.visit_mark("B2_1")
+    assert page.current_mark() == "B2_1"
 
 
 def _scan_record(result: dict[str, Any] | None) -> StageRecord:
@@ -8203,6 +8706,20 @@ def test_walk_shows_the_editor_columns_and_back_the_band(
     assert not view.edit_column.visible
     assert view.choice_column.visible
     assert calls == [("visit_field", "A1_r000")]
+
+
+def test_the_editors_previous_and_next_name_their_keys_and_the_marks_screens_do_not(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1135 and #1136 each brought a NEXT_LABEL and a PREVIOUS_LABEL into this module: the
+    # marks screen's own shadowed the editor's import, which names the key (N, P).
+    from smc.ui import field_editor
+
+    view, _calls_made = _editing(page, monkeypatch)
+    assert view.edit_buttons["next"].label == field_editor.NEXT_LABEL == "Next (N)"
+    assert view.edit_buttons["previous"].label == field_editor.PREVIOUS_LABEL
+    assert view.next_button.label == tool_page.NEXT_LABEL == "Next"
+    assert view.previous_button.label == tool_page.PREVIOUS_LABEL == "Previous"
 
 
 def test_lives_last_frame_no_tick_drew_is_titled_ended_and_ts_frame_read_early_is_the_fields(

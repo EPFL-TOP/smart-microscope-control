@@ -349,10 +349,11 @@ stand (list at the end).
   from the bench, then *Light off*, the TL shutter read closed and the lamp off
   on the plate, the outcome saying `closed too: the shutter of channel BF`; the
   same with STOP, whose note ends `Closed: ...`. Measured on `demo-zeiss` only.
-- *The time-lapse recipe at this stand* (`plate-to-timelapse` version 2: the
-  operator focuses by eye and the wells are scanned at that focus with the
-  autofocus off, timelapse §4.3 D37 to D44, #1067). Measured on `demo-zeiss`
-  only; four things to check at the stand:
+- *The time-lapse recipe at this stand* (`plate-to-timelapse` version 3: the
+  operator focuses by eye, the wells are scanned at that focus with the
+  autofocus off, the embryos are found on each well's picture and the operator
+  ticks the ones to image, timelapse §4.3 D37 to D44, #1067, and §4.4, #1068).
+  Measured on `demo-zeiss` only; five things to check at the stand:
   - A turn with nothing on the stage **before smc starts** (Z's frame, #968):
     otherwise the drive to a mark is refused and the page says so.
   - The focus by eye at the 5x, on the tool's *Live* in the first well, then
@@ -366,7 +367,17 @@ stand (list at the end).
     `map-eye` its scan line, to compare with the 66.2 s of two wells measured
     above (`scan`, `autofocus=off`).
   - A click on a mark with *Drive* armed lands the embryo in the field of the
-    camera.
+    camera, and so does *Next* on each proposed object, at the 10x (the
+    proposals land within 100 µm of the object on the demo; on the 5x
+    survey's well the picture's centre of an object is the darkest part of a
+    head, an eye or the yolk).
+  - On a plate with embryos, the proposals of each well **counted against the
+    eye's** (how many embryos the operator sees on the well's picture, how many
+    circles smc draws, which are false and which are missed), with the
+    parameters used: the stage's `well-objects` record names them
+    (`detector`, with every default resolved). The 6 of 6 larvae of session 2's
+    well were measured on frames, not at the stand with the plate in the
+    recipe.
 
 ## System
 
