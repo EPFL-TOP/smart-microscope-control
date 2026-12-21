@@ -247,6 +247,41 @@ is drawn in the map objective's frame, over the cells each field holds. Only the
 here: the detector, the selector and its parameters are the recipe's, as before. A dry run takes
 no frame and never reaches this screen.
 
+### Looking at the fields at the 40x
+
+**Look at the fields at the 40x**, on the choice screen, opens the editor (m5 §36): the stage goes
+to the first field of the well the select names, at the stop plus the shift the list adds, and
+its 40x frame is drawn large on the right. The left column shows the well's picture with every
+field (the one visited in white, a field that overlaps another in red, one that reaches into the
+band in the band's colour) and where the stage is, then the field's line, the buttons and Save.
+
+| Key | Button | What it does |
+|---|---|---|
+| `N`, `PageDown` | *Next (N)* | the next field in the list's order |
+| `P`, `PageUp` | *Previous (P)* | the previous field |
+| `D`, `Delete` | *Delete (D)* | delete this field, go to the next |
+| `A` | *Add here (A)* | add a field where the stage is |
+| arrows, `Shift` + arrow | the step select | move this field toward that side of the image, by the step or five |
+| `Z`, `Y` | *Undo (Z)*, *Redo (Y)* | undo or redo the last edit |
+| `T` | *Take again (T)* | take the frame again, after focusing with the stand's knob |
+| `L` | *Live (L)* | Live on or off |
+| `Escape` | *Back to the band* | back to the choice screen, nothing lost |
+
+A click in the 40x frame makes that point the field's centre; a click on the well's picture
+visits the field clicked, or takes the stage to a point off every field, where **A** adds one.
+A key or a click while the stage still goes to a field is dropped and the time line says so: a
+held arrow never piles up moves. The editor moves no Z, selects no channel and switches no light:
+the frame is the stand's own snap, and the light line says which channel the stand is set to.
+Every relative move keeps the jog limit; an edit is written only when the stage reached its
+target, so a STOP or a refused move leaves the list as it was.
+
+The edits are kept in the run document apart from the selector's proposal (`field_edits`); a
+page opened again shows the edited list, and *Save* writes it (`fields-edit`, then
+`nis-export`). Overlaps and fields outside the allowed area are counted and named over Save and
+never block it. *Choose again* with edits asks first: a second press within 10 s throws them
+away. The time line says how long a field took from the key to its image on the server, the
+first (cold) and the median of the others (warm); the target is 2 s a field.
+
 ### Looking at the shift between the objectives
 
 The list *adds* a shift to every field: the one measured between the two objectives, so that the
