@@ -333,10 +333,14 @@ def make_zeiss_page(
             opened.append(stand)
             return stand
 
+        # A document that already follows the recipe (a reload) is not asked to choose it again:
+        # the page says so, and that is what the reload test relies on.
+        followed = run_doc.exists() and RunDocument.load(run_doc).recipe is not None
         page = PlatePage.closed(
             Profile.load(DEMO_ZEISS), run_doc, dry_run=dry_run, opener=opener
         )
-        assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+        if not followed:
+            assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
         pages.append(page)
         return page, opened
 
@@ -629,6 +633,37 @@ def test_proposals_of_a_new_map_replace_the_unticked_and_keep_the_ticked(
     assert all(m.proposed for m in fresh)
     assert {m.name for m in fresh}.isdisjoint({"B2_1", "B2_3", "B3_1", "B3_2", "B3_3"})
     assert len(after) == 7
+
+
+def test_a_reloaded_page_shows_the_marks_the_ticks_and_the_detectors_name_and_params_again(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # D48: everything the page shows of the proposals is in the run document: a new page on the
+    # same file (the operator closed the browser, or smc was restarted) reads the same marks, the
+    # same ticks and the record that says which detector, with which parameters, found them.
+    page, opened = make_zeiss_page()
+    assert page.load_preset("zeiss-embryos").mismatches == ()
+    _zeiss_to_the_marks(page, opened)
+    assert page.tick_mark("B3_2", True) == "B3_2 will be imaged"
+    before = [(m.name, m.ticked, m.proposed) for m in ordered_marks(page.marks())]
+    assert len(before) == 6
+    assert sum(ticked for _, ticked, _ in before) == 1
+
+    again, _ = make_zeiss_page(run_doc=page.run_doc)
+
+    assert [
+        (m.name, m.ticked, m.proposed) for m in ordered_marks(again.marks())
+    ] == before
+    record = RunDocument.load(again.run_doc).stages["well-objects"]
+    assert record.result is not None
+    found = WellObjectsResult.model_validate(record.result)
+    assert found.detector.name == "dark-objects"
+    assert found.detector.params["min_contrast"] == 0.15
+    assert found.detector.params["background_sigma_um"] == 500
+    assert record.params["max_per_well"] == 24
+    assert (
+        again.session.unusable(RunDocument.load(again.run_doc), "well-objects") is None
+    )
 
 
 def test_a_record_that_cannot_be_adopted_leaves_the_marks_and_the_attempt_as_they_were_and_says_why(
