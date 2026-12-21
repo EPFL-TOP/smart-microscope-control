@@ -19,7 +19,7 @@ from typing import Any, cast
 import pytest
 
 import smc.hardware.microscope as microscope_module
-from smc.hardware.capabilities import Camera, XYStage
+from smc.hardware.capabilities import Autofocus, Camera, XYStage, ZStage
 from smc.hardware.errors import CoreError, ProfileError
 from smc.hardware.microscope import Microscope
 from smc.hardware.profile import Profile, RoughSection, SampleSection
@@ -805,6 +805,75 @@ def test_a_core_of_the_callers_own_keeps_the_profiles_sample_as_written() -> Non
     try:
         assert microscope.profile.sample is not None
         assert microscope.profile.sample.depth_of_field_um == {TEN: 12.0}
+    finally:
+        microscope.close()
+
+
+# --- the lock through the layer (D11 to D13) ------------------------------------------------
+
+
+def test_the_profiles_law_equals_the_catalogues() -> None:
+    # The pin of D13: the kept law the profile declares is the one the fake's law is moved
+    # from, so that the layer's seed and the stand's lock are one line, `plate` apart.
+    law = Profile.load(ROUGH).autofocus.offset_law[TEN]
+
+    assert law.intercept_um == LAW_INTERCEPT_UM
+    assert law.um_per_unit == LAW_UM_PER_UNIT
+
+
+def _first_lock_on(plate: int, *off: str) -> tuple[float, float]:
+    """Open the shipped profile on ``plate``, lock the autofocus once, and say where Z and the offset ended."""
+    microscope = Microscope.open(_rough_profile_of(_section(*off, plate=plate)))
+    try:
+        autofocus = microscope.require(Autofocus)
+        assert autofocus.engage() is True
+        return microscope.require(ZStage).position_um(), autofocus.offset_native()
+    finally:
+        microscope.close()
+
+
+def test_the_first_lock_ends_about_below_um_under_the_focus_on_each_plate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The layer seeds a first lock from the profile's kept law and makes two locks (m2
+    # 12.14.4): the first aimed probe_below_um (80 um) under Z by eye, whose Z read gives the
+    # plate's constant; the second below_um (10 um) under from it. Measured 2026-12-21: Z ends
+    # -10.11 at offset 7845 on plate 1 and -10.12 at 7064 on plate 2, the constants -1245.70
+    # and -1122.70. The lock that does not come is left off here: it has a test of its own.
+    _no_adapter(monkeypatch)
+    ended = {plate: _first_lock_on(plate, "lock-refused-once") for plate in (1, 2)}
+
+    constants = {}
+    for plate, (z_um, offset) in ended.items():
+        assert z_um == pytest.approx(-10.0, abs=0.5), plate
+        constants[plate] = z_um - LAW_UM_PER_UNIT * offset
+    assert constants[1] == pytest.approx(-1245.70, abs=0.5)
+    assert constants[2] == pytest.approx(-1122.70, abs=0.5)
+    # The plates differ by 123 um, the size of #1047's reads, and the offsets by what that is.
+    assert constants[2] - constants[1] == pytest.approx(123.0, abs=0.5)
+    assert ended[1][1] - ended[2][1] == pytest.approx(123.0 / LAW_UM_PER_UNIT, abs=3.0)
+
+
+def test_the_first_lock_is_refused_once_then_comes_with_the_autofocus_off_and_z_unmoved(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Measured 2026-12-21: the first engage() ends False after lock_timeout_s with the
+    # autofocus off and Z where it was; the second ends locked about below_um under.
+    _no_adapter(monkeypatch)
+    microscope = Microscope.open(ROUGH)
+    try:
+        autofocus = microscope.require(Autofocus)
+        z = microscope.require(ZStage)
+        with caplog.at_level(logging.WARNING):
+            assert autofocus.engage() is False
+        assert autofocus.is_engaged() is False
+        assert z.position_um() == 0.0
+        # The profile's own 2 s, not the layer's 5 s default.
+        assert any("no lock within 2 s" in r.getMessage() for r in caplog.records)
+
+        assert autofocus.engage() is True
+        assert autofocus.is_locked() is True
+        assert z.position_um() == pytest.approx(-10.0, abs=0.5)
     finally:
         microscope.close()
 

@@ -1,10 +1,17 @@
 # demo-sample.toml, over a fake that misbehaves as the Ti2-E does: the misbehaviours that
-# have a fake today, all on at once (docs/design/m1-hardware-layer.md §8, "The rough
-# demo-sample stand", #1066). Everything below is demo-sample.toml's but this header,
-# [microscope], the three [safety] lines the Ti2-E's profile declares for what is switched on
-# (stop_refused_by, max_segment_um, max_z_segment_um) and the [rough] table at the end; a test
-# (tests/unit/test_profile_rough.py) keeps the copy equal, so a key added to demo-sample.toml
-# alone turns it red, which is meant. No device adapter is loaded: the core is FakeCore's.
+# have a fake, all on at once (docs/design/m1-hardware-layer.md §8, "The rough demo-sample
+# stand", #1066, #1070). Everything below is demo-sample.toml's but this header, [microscope],
+# and these keys, each with its comment where it is set: in [safety] stop_refused_by,
+# max_segment_um and max_z_segment_um (what the Ti2-E's profile declares for what is switched
+# on), max_autofocus_offset_jog, autofocus_offset_soft_limits, max_engage_excursion_um,
+# first_lock_max_rise_um and z_away_from_sample; in [autofocus] offset_unit,
+# engage_drives_z_to_offset, lock_timeout_s, offset_per_um and [autofocus.offset_law] (the
+# declarations that the offset law needs, so that the layer seeds a first lock and makes its two
+# locks as at the stand: without them the law would be a knob that nothing reads); and the
+# [rough] table at the end. A test (tests/unit/test_profile_rough.py) pins each key by name, so
+# a key added to demo-sample.toml alone turns it red, which is meant. No device adapter is
+# loaded: the core is FakeCore's. [sample] depth_of_field_um is not written here: a key in the
+# file could not be switched off by [rough] off (m1 §8 D10).
 
 [microscope]
 name = "demo-sample-rough"
@@ -28,23 +35,53 @@ max_jog_um = 5000.0            # a relative move above this is refused unless fo
 max_z_jog_um = 100.0           # a relative Z move above this is refused unless forced
 z_soft_limits_um = [-1000.0, 1000.0]
 turret_requires_confirm = true
-# max_autofocus_offset_jog = 50.0                # in [autofocus] offset_unit; omitted: every relative offset change needs force=True
-# autofocus_offset_soft_limits = [0.0, 15000.0]  # in [autofocus] offset_unit; not forceable
+max_autofocus_offset_jog = 50.0                  # in [autofocus] offset_unit; the Ti2-E's (nikon-ti2.toml: chosen from session 1, #208, for the owner to confirm)
+autofocus_offset_soft_limits = [0.0, 20000.0]    # in [autofocus] offset_unit, not forceable; the Ti2-E's (measured, session 3, #401: 20000 reads back as written, 30000 clamps)
 stop_refused_by = ["xy_stage", "focus"]  # measured, session 1 (#208): "Unsupported device command (11)", still and moving (the Ti2-E's also names autofocus_offset: the demo has no such role)
 max_segment_um = 5000.0        # chosen (m2 §11.12 D1, #221): equal to max_jog_um; not measured
 max_z_segment_um = 100.0       # chosen (m2 §11.12 D1, #221): equal to max_z_jog_um; not measured
-# max_engage_excursion_um = 50.0  # how far Z may move while the autofocus engages, beyond where it starts or held; omitted: only z_soft_limits_um bound it (m2 §12)
+max_engage_excursion_um = 50.0  # how far Z may move while the autofocus engages, beyond where it starts or held; the Ti2-E's (chosen, m2 §12.2 D2, for the owner to confirm)
+# Chosen (m2 §12.11 D8, #402), the Ti2-E's: a first lock asks for a drop, and a rise above this ends it. With
+# z_away_from_sample below, the layer reads a rise as Z going toward the sample.
+first_lock_max_rise_um = 5.0
+# Seen from the side by the owner at the Ti2-E, session 3 (2026-11-10, #98, #401): a falling Z moves the
+# objective away from the sample. The demo has no such direction; it is declared so that the first lock's
+# guards run as at the stand.
+z_away_from_sample = "decreasing"
 
 [autofocus]
-# The demo's DAutoFocus measures nothing, so every key is left unknown.
-# offset_unit = ""          # what the offset's numbers are ("PFS offset steps"); "" = unknown, shown as "device units"
-# lock_timeout_s = 5.0      # engage() and the Z interlock wait this long for a lock; omitted: 5 s, assumed
-# offset_per_um = {}        # objective label -> offset change per µm of focus, measured with the autofocus locked; sign included
+# The demo's DAutoFocus measures nothing, so the keys the Ti2-E's profile measured for the offset law are the
+# Ti2-E's, and the rest are left unknown. A fake that follows the law (offset-constant-per-plate) needs them
+# declared, or the layer would never seed a first lock and the law would be a knob that nothing reads (D13).
+offset_unit = "PFS offset units"  # what the offset's numbers are; the Ti2-E's own reads whole units (7927.5 reads 7927, #207)
+# lock_timeout_s: engage() and the Z interlock wait this long for a lock. Chosen, not the Ti2-E's: its
+# default is 5 s (assumed), and a lock that does not come (lock-refused-once) costs this much in every walk
+# that meets it, so the rough stand waits 2 s.
+lock_timeout_s = 2.0
 # in_range_property = ""    # a property of the autofocus device that says whether its reference is in range; "" = the stand does not say
 # in_range_values = []      # the values of that property that mean "in range"; any other value means out of range
-# engage_drives_z_to_offset = false  # engaging drives Z to the plane the stored offset names; then the layer engages only at an offset it has seen locked (m2 §12)
+# Engaging drives Z to the plane the stored offset names (measured at the Ti2-E, session 1, #208): the layer then
+# engages only at an offset it has seen locked, and a first lock is seeded from the offset law below.
+engage_drives_z_to_offset = true
 # settle_s = 0.0                     # after the first locked read, engage() waits until Z has been still this long; 0: the lock is taken as read
 # settle_tolerance_um = 0.5          # how far apart the Z reads of that window may lie
+# The Ti2-E's, the smallest measured (5.9 units/µm at the 10x, #208): under lock a larger offset gives a larger Z.
+offset_per_um = { "Nikon 10X S Fluor" = 5.9 }
+
+# Where the lock holds Z at the 10x, as a line of its offset: Z = intercept_um + um_per_unit x offset. The Ti2-E's
+# (nikon-ti2.toml, session 8, #836, #839: intercept 3020.3 µm, 0.1575 µm per unit) moved into the demo's Z by
+# -4200 µm, by construction, because the Ti2-E's cells lie at 4126 to 4260 µm on the plates of #1047 and the
+# demo's at 0. smc.testing.rough_stand.LAW_INTERCEPT_UM and LAW_UM_PER_UNIT are the same numbers, and a test
+# pins the two equal. This is the *kept* law: the stand's own constant is moved by the plate on the stage
+# ([rough] plate), by -66 or +57 µm, so the first lock is two locks (m2 §12.14.4): the first aimed probe_below_um
+# under the Z by eye, whose Z read gives this plate's constant, the second below_um under from it.
+[autofocus.offset_law."Nikon 10X S Fluor"]
+intercept_um = -1179.7
+um_per_unit = 0.1575
+z_range_um = [-1181.2, 59.7]  # the Ti2-E's [3018.8, 4259.7] moved by the same -4200 µm
+below_um = 10.0  # the owner, 2026-12-09 (#912, #925), as the Ti2-E's
+probe_below_um = 80.0  # the owner, 2026-12-16 (#1047), as the Ti2-E's
+measured = "by construction: the Ti2-E's 10x law (session 8, #836, #839; the constant moved by -66 to +57 um on the plates of #1047) moved into the demo's Z by -4200 um (m1 section 8, D11, D13)"
 
 [camera]
 # µm per pixel per objective label, at binning 1 and a magnification factor of
@@ -128,3 +165,8 @@ why = "the time-lapse of the demo walk: three time points back to back, a stack 
 [rough]
 like = "nikon-ti2"             # the catalogue: the stand whose measured misbehaviours are on
 off = []                       # catalogue names left off, each at most once, to isolate one misbehaviour; e.g. ["stop-refused"]
+# Which of the catalogue's plates is on the stage, from 1: the offset law's constant is the kept one moved by that
+# plate's shift (offset-constant-per-plate). Plate 1 is 2026-12-15 C3 (-66 um), plate 2 is 2026-12-10 B3 (+57 um),
+# the two extremes of the four reads of #1047; one above the catalogue's is refused at open. The plate is per open:
+# two plates are two opens, and a second walk takes a copy of this file with plate = 2.
+plate = 1

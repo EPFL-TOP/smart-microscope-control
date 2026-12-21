@@ -244,7 +244,8 @@ NIKON_TI2: tuple[Misbehaviour, ...] = (
         name="forty-sharp-near-plane",
         does=(
             "a frame under the 40x is blurred by 2 px 3 µm from the well's plane, more "
-            "beyond: it is sharp only within a few µm of it, and the operator focuses by eye"
+            "beyond: it is sharp only within a few µm of it, and the operator focuses by "
+            "eye ([sample] depth_of_field_um, which this entry sets)"
         ),
         measured=(
             "the 40x frame blurred out of the plane, the operator's focus by eye the "
