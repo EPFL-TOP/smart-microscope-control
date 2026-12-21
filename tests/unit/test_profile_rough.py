@@ -20,6 +20,7 @@ PROFILES = Path(__file__).resolve().parents[2] / "profiles"
 HEAD = '[microscope]\nname = "t"\n'
 CFG = '[micromanager]\nconfig = "stand.cfg"\n'
 ROUGH = '[rough]\nlike = "nikon-ti2"\n'
+ROUGH_ZEISS = '[rough]\nlike = "zeiss-observer7"\n'
 
 
 def _write(tmp_path: Path, body: str) -> Path:
@@ -150,12 +151,91 @@ def test_rough_plate_refuses_zero_negative_and_a_bool(
     assert words in problem
 
 
-def test_a_catalogue_that_is_not_nikon_ti2_is_refused(tmp_path: Path) -> None:
+def test_the_unknown_catalogue_message_lists_both(tmp_path: Path) -> None:
     body = '[sample]\n[rough]\nlike = "zeiss-axio"\n'
 
     problem = _problem(_error(tmp_path, body), "rough.like")
 
     assert "nikon-ti2" in problem
+    assert "zeiss-observer7" in problem
+
+
+def test_the_zeiss_catalogue_loads_over_a_cfg_a_fake_mtb_and_a_sample(
+    tmp_path: Path,
+) -> None:
+    # m1 section 8 D15, rule 1: the Zeiss's rough stand is the Zeiss-like demo's three tables
+    # and its own; the .cfg is [fake_mtb]'s own validator's business, so a .cfg is accepted here.
+    body = CFG + "[sample]\n[fake_mtb]\n" + ROUGH_ZEISS
+
+    profile = Profile.load(_write(tmp_path, body))
+
+    assert profile.rough == RoughSection(like="zeiss-observer7")
+    assert profile.rough is not None
+    assert profile.rough.off == ()
+    assert profile.fake_mtb is not None
+
+
+def test_the_zeiss_catalogue_loads_the_names_left_off(tmp_path: Path) -> None:
+    body = (
+        CFG
+        + "[sample]\n[fake_mtb]\n"
+        + '[rough]\nlike = "zeiss-observer7"\noff = ["login-hangs"]\n'
+    )
+
+    profile = Profile.load(_write(tmp_path, body))
+
+    assert profile.rough is not None
+    assert profile.rough.off == ("login-hangs",)
+
+
+def test_the_zeiss_catalogue_is_refused_without_a_fake_mtb(tmp_path: Path) -> None:
+    # The demo configuration with a sample and no [fake_mtb]: the catalogue's devices are the
+    # Python ones over a fake, and without [fake_mtb] there is none to serve them.
+    problem = _problem(_error(tmp_path, "[sample]\n" + ROUGH_ZEISS), "rough")
+
+    assert "[rough]" in problem
+    assert "[fake_mtb]" in problem
+    assert "zeiss-observer7" in problem
+
+
+def test_the_zeiss_catalogue_is_refused_without_a_sample(tmp_path: Path) -> None:
+    problem = _problem(_error(tmp_path, CFG + "[fake_mtb]\n" + ROUGH_ZEISS), "rough")
+
+    assert "[rough] needs [sample]" in problem
+
+
+def test_the_zeiss_catalogue_is_refused_beside_a_replay(tmp_path: Path) -> None:
+    # `[replay]` and `[fake_mtb]` cannot both load (a replay needs the demo configuration and
+    # `[fake_mtb]` a .cfg), so the replay is what [rough] sees here, and what it names first.
+    body = '[replay]\nruns = ["run.json"]\n' + ROUGH_ZEISS
+
+    problem = _problem(_error(tmp_path, body), "rough")
+
+    assert "[rough] cannot go with [replay]" in problem
+
+
+def test_the_zeiss_catalogue_leaves_a_fake_mtb_that_failed_its_own_error_alone(
+    tmp_path: Path,
+) -> None:
+    # `[fake_mtb]` over the demo configuration is refused by its own validator; [rough]
+    # must not add "needs [fake_mtb]" to an error about the fake itself (as for `[sample]`).
+    body = "[sample]\n[fake_mtb]\n" + ROUGH_ZEISS
+
+    msg = _error(tmp_path, body)
+
+    assert any(line.startswith("  - fake_mtb") for line in msg.splitlines())
+    assert not any(line.startswith("  - rough") for line in msg.splitlines())
+
+
+def test_the_ti2_catalogue_is_still_refused_beside_a_fake_mtb(tmp_path: Path) -> None:
+    # The Zeiss's rule must not have loosened the Ti2's: its catalogue is FakeCore's, and a
+    # [fake_mtb] makes it two stands, whichever catalogue the [rough] names.
+    body = CFG + "[sample]\n[fake_mtb]\n" + ROUGH
+
+    problem = _problem(_error(tmp_path, body), "rough")
+
+    assert "[rough] cannot go with [fake_mtb]" in problem
+    assert "remove [rough] or [fake_mtb]" in problem
 
 
 def test_a_rough_table_needs_its_catalogue(tmp_path: Path) -> None:
