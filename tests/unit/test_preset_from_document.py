@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
 from pydantic import Field, model_validator
@@ -638,6 +638,19 @@ CASES: dict[str, list[dict[str, Any]]] = {
         {"wells": "all", "fields_from": "C:\\runs\\a b\\run-10x.json"},
     ],
     "stage-report": [{"samples": 5, "interval_ms": 100.0, "include_z": False}],
+    # The objects of each well (timelapse §4.4 D45): the detector's own parameters as JSON
+    # (FM-190), the band of sizes, the merge, the wall's margin and the most kept. `detector`
+    # has one name today, so no case can give it a value of its own.
+    "well-objects": [
+        {
+            "detector_params": {"k_noise": 4.0, "min_contrast": 0.2},
+            "min_diameter_um": 200.0,
+            "max_diameter_um": 900.0,
+            "merge_um": 500.0,
+            "wall_margin_um": 250.0,
+            "max_per_well": 12,
+        }
+    ],
     "well-planes": [
         {
             "wells": ["B2", "B3"],
@@ -743,6 +756,12 @@ def test_the_round_trip_cases_cover_every_plugin_and_every_field_with_a_non_defa
                 else to_jsonable_python(field.get_default(call_default_factory=True))
             )
             seen = [_recorded(plugin, **given)[key] for given in cases]
+            if (
+                get_origin(field.annotation) is Literal
+                and len(get_args(field.annotation)) == 1
+            ):
+                # One name exists: a value of its own cannot be given, only the default.
+                continue
             assert field.is_required() or any(value != default for value in seen), (
                 f"{plugin}.{key} is at its default in every case"
             )

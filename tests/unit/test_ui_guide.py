@@ -4476,6 +4476,7 @@ def test_tool_title_names_every_built_in_tool_and_a_third_partys_by_its_plugin_n
     )
     assert shipped <= set(TOOL_TITLES), sorted(shipped - set(TOOL_TITLES))
     assert tool_title("goto-well") == "Go to"
+    assert tool_title("well-objects") == "Find the objects"
     assert tool_title("plate-registration") == "Registration"
     assert tool_title("scan") == "Scan"
     # A name nobody listed is its own, and so is an activity that is no tool.
