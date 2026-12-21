@@ -383,11 +383,11 @@ def _ended_text(page: PlatePage, step: str, action: str) -> list[str]:
     ]
 
 
-#: The stands the walk runs on (#867): the Nikon-shaped demo. The Zeiss-shaped one is no longer
-#: walked here: the recipe has the operator lock the autofocus and engages it for the map's
-#: scan, which Definite Focus 2 cannot do, so the recipe is refused on it before its first
-#: step (#868, ``test_the_recipe_is_refused_on_demo_zeiss_before_its_first_step``), and its own
-#: recipe is #1067's.
+#: The stands the walk runs on (#867): the Nikon-shaped demo. The Zeiss-shaped one is not walked
+#: here: this recipe has the operator lock the autofocus and engages it for the map's scan,
+#: which Definite Focus 2 cannot do, so it is refused on it before its first step (#868,
+#: ``test_the_recipe_is_refused_on_demo_zeiss_before_its_first_step``). The time-lapse recipe is
+#: walked on it, at the operator's focus, in ``test_recipe_timelapse_demo.py`` (#1067).
 WALKS = [
     pytest.param(SAMPLE_WALK, id="demo-sample"),
     pytest.param(ROUGH_WALK, id="demo-sample-rough"),

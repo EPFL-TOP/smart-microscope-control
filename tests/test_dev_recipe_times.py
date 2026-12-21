@@ -726,6 +726,34 @@ def test_the_time_of_each_scan_is_printed_under_its_step(
     assert captured.err == ""
 
 
+def test_the_wells_step_at_the_operators_focus_has_its_scan_line(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # timelapse §4.3 D40, D43 (#1067): at a stand whose autofocus does not hold focus the wells'
+    # scan is ``map-eye``'s, and it keeps no focus map: its time is the run document's own
+    # ``scan`` record, whose line goes under the step as the map's does.
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "map-eye", None, None),
+        (120, "ended", "map-eye", None, "done"),
+    )
+    write_stage(run_doc, _scan_record(_ten_frames(), finished_s=110))
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        "recipe plate-to-nis v1",
+        "step      minutes  recovery  operator  ends",
+        "map-eye       2.0       0.0       0.0  done",
+        f"  {MAP_SENTENCE}",
+        _total("2.0 min", 0),
+        _wall("2.0", "2.0", "0.0", "0.0"),
+    ]
+    assert captured.err == ""
+
+
 def test_a_scan_with_no_timing_has_no_line_and_its_row_is_as_before(
     rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
