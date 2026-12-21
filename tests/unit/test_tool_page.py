@@ -877,6 +877,14 @@ def test_the_lock_is_offered_at_the_map_focus_and_at_each_wells_plane_only() -> 
         assert not shows_the_lock(other), other
 
 
+def test_the_eye_focus_question_shows_the_hint_and_no_lock() -> None:
+    # timelapse §4.3 D39 (#1067): the focus by eye of a stand whose autofocus does not hold
+    # focus is the operator's, with Live and the Z buttons, and the tool draws no *Lock the
+    # autofocus* for it: there is none to lock, and the hint says how to judge the focus.
+    assert shows_the_lock("focus-eye") is False
+    assert shows_the_hint("focus-eye") is True
+
+
 def _ask_plane(page: PlatePage, well: str) -> None:
     """The map step's ``well-planes`` ended waiting in ``well`` and asked there (m5 §30.13 D63), with B2 then B3 clicked."""
     page.choose_plate("96-well")

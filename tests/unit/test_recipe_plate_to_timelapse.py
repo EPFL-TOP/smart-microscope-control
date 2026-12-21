@@ -23,15 +23,18 @@ from smc.plugins.timelapse.companion import COMPANION_NAME
 from smc.recipes import (
     AUTOFOCUS_HOLDS,
     HOLDER_CENTRE,
+    LACK_AUTOFOCUS_HOLDS,
     MAP_OBJECTIVE,
     PLATE_TO_NIS,
     PLATE_TO_TIMELAPSE,
     SCAN_OBJECTIVE,
     Ask,
     Connect,
+    GoTo,
     RecipeFacts,
     Run,
     StandSide,
+    Turn,
     lacks,
     merge_pairs,
     next_position,
@@ -39,13 +42,19 @@ from smc.recipes import (
 )
 from smc.recipes.plate_to_nis import ASK_PLATE_ON, NO_PLATE, NO_WELLS
 from smc.recipes.plate_to_timelapse import (
+    ASK_FOCUS_EYE,
     ASK_MARKS,
+    EYE_STEPS,
+    FOCUS_NOT_AT_THE_MAP,
+    MAP_EYE_AGAIN,
     NO_MAP_OBJECTIVE,
     NO_MARK,
     NOT_AT_THE_MAP,
     ROOT_COMPANION,
     SHARED_STEPS,
     SKIP_CALIBRATION,
+    SKIP_EYE,
+    SKIP_LOCK,
     timelapse_companion,
     timelapse_notes,
 )
@@ -169,10 +178,12 @@ def _step(key: str) -> Any:
 
 
 def test_the_shared_steps_are_plate_to_nis_version_10s_own_objects() -> None:
-    # D29: the seven shared steps are ``PLATE_TO_NIS``'s own objects. A change of one of them
-    # is a change of this recipe, so the version of the recipe they come from is pinned: the
-    # developer who raises it reads every shared step's title, ask and check against this
-    # recipe (none may name the scan objective) and raises this recipe's version.
+    # D29, amended by timelapse §4.3 D38: the seven shared steps are ``PLATE_TO_NIS``'s own
+    # objects, five of them the very steps and two (``focus-map``, ``map``) copies with a skip
+    # whose ``actions`` and ``closed`` are the same objects. A change of one of them is a change
+    # of this recipe, so the version of the recipe they come from is pinned: the developer who
+    # raises it reads every shared step's title, ask and check against this recipe (none may name
+    # the scan objective) and raises this recipe's version.
     assert PLATE_TO_NIS.version == 10, (
         "plate-to-nis changed: check the steps plate-to-timelapse shares, and raise its version"
     )
@@ -180,28 +191,61 @@ def test_the_shared_steps_are_plate_to_nis_version_10s_own_objects() -> None:
     assert [step.key for step in PLATE_TO_TIMELAPSE.steps] == [
         "stand",
         "plate-on",
-        *SHARED_STEPS,
+        "map-objective",
+        "focus-map",
+        "focus-eye",
+        "calibrate-map",
+        "register-objective",
+        "calibrate-register",
+        "register",
+        "map-eye",
+        "map",
         "marks",
         "timelapse",
     ]
+    assert set(SHARED_STEPS) == {
+        "map-objective",
+        "focus-map",
+        "calibrate-map",
+        "register-objective",
+        "calibrate-register",
+        "register",
+        "map",
+    }
+    assert EYE_STEPS == ("focus-eye", "map-eye")
+    replaced = {"focus-map", "map"}
     for key in SHARED_STEPS:
-        assert _step(key) is own[key], key
+        if key in replaced:
+            # The step carries the skip; what it does and when it is closed are theirs.
+            assert _step(key) is not own[key], key
+            assert _step(key).actions is own[key].actions, key
+            assert _step(key).closed is own[key].closed, key
+            assert _step(key).title is own[key].title, key
+            assert own[key].skip_when is None, key
+        else:
+            assert _step(key) is own[key], key
     # The two it owns are not its shared ones'.
     assert _step("stand") is not own["stand"]
     assert _step("plate-on") is not own["plate-on"]
+    # The wells' scan plans its fields with the map's own run, not a copy of its pairs.
+    map_runs = [a for a in own["map"].actions if isinstance(a, Run)]
+    [own_plan] = [a for a in map_runs if a.plugin == "scan-plan"]
+    eye_runs = [a for a in _step("map-eye").actions if isinstance(a, Run)]
+    assert [a.plugin for a in eye_runs] == ["scan-plan", "scan"]
+    assert eye_runs[0] is own_plan
     assert (PLATE_TO_TIMELAPSE.name, PLATE_TO_TIMELAPSE.version) == (
         "plate-to-timelapse",
-        1,
+        2,
     )
 
 
-def test_plate_to_timelapse_declares_the_map_objective_the_holder_and_an_autofocus_that_holds() -> (
-    None
-):
-    # m5 §35 D2: it shares `focus-map` and `map`, whose Engage a one-shot autofocus refuses,
-    # and `register`'s holder; it never turns to the scan objective, so it needs none (and a
-    # stand that names the map objective alone is not refused for the scan's).
-    assert PLATE_TO_TIMELAPSE.needs == (MAP_OBJECTIVE, HOLDER_CENTRE, AUTOFOCUS_HOLDS)
+def test_plate_to_timelapse_declares_the_map_objective_and_the_holder() -> None:
+    # m5 §35 D2, amended by timelapse §4.3 D41: where the autofocus does not hold focus the
+    # eye's path runs, so no autofocus that holds is needed; it never turns to the scan
+    # objective, so it needs none (a stand that names the map objective alone is not refused for
+    # the scan's).
+    assert PLATE_TO_TIMELAPSE.needs == (MAP_OBJECTIVE, HOLDER_CENTRE)
+    assert AUTOFOCUS_HOLDS not in PLATE_TO_TIMELAPSE.needs
     assert SCAN_OBJECTIVE not in PLATE_TO_TIMELAPSE.needs
     # Both recipes are judged on one stand value, and only the scan objective tells them apart.
     stand = StandSide(
@@ -213,6 +257,212 @@ def test_plate_to_timelapse_declares_the_map_objective_the_holder_and_an_autofoc
     )
     assert lacks(PLATE_TO_TIMELAPSE.needs, stand) == ()
     assert lacks(PLATE_TO_NIS.needs, stand) == (SCAN_OBJECTIVE.lacking,)
+    # A one-shot autofocus lacks nothing for this recipe; the NIS recipe still lacks it.
+    one_shot = StandSide(
+        connected=True,
+        map_objective=TEN_X,
+        scan_objective=FORTY_X,
+        holder_centre_um=(0.0, 0.0),
+        autofocus_can_engage=False,
+    )
+    assert lacks(PLATE_TO_TIMELAPSE.needs, one_shot) == ()
+    assert lacks(PLATE_TO_NIS.needs, one_shot) == (LACK_AUTOFOCUS_HOLDS,)
+
+
+def test_a_one_shot_stand_skips_the_lock_steps_and_a_holding_stand_skips_the_eye_steps() -> (
+    None
+):
+    # D38: the capability chooses the path, read as the page reads it at each press.
+    one_shot = _facts(autofocus_can_engage=False)
+    holding = _facts(autofocus_can_engage=True)
+    for key in ("focus-map", "map"):
+        skip = _step(key).skip_when
+        assert skip is not None, key
+        assert skip(one_shot) == SKIP_LOCK, key
+        assert skip(holding) is None, key
+    for key in EYE_STEPS:
+        skip = _step(key).skip_when
+        assert skip is not None, key
+        assert skip(one_shot) is None, key
+        assert skip(holding) == SKIP_EYE, key
+    # The words are ASCII (FM-20), as the tool's card and the timeline say them.
+    assert SKIP_LOCK.isascii()
+    assert SKIP_EYE.isascii()
+    assert SKIP_LOCK == (
+        "this stand's autofocus does not hold focus: the wells are scanned at the "
+        "operator's focus"
+    )
+    assert SKIP_EYE == (
+        "this stand's autofocus holds focus: the wells are mapped under its lock"
+    )
+    # The five other steps have no skip of their own: the objects are PLATE_TO_NIS's.
+    assert [
+        step.key for step in PLATE_TO_TIMELAPSE.steps if step.skip_when is not None
+    ] == ["focus-map", "focus-eye", "map-eye", "map"]
+
+
+def test_a_closed_stand_skips_neither_path() -> None:
+    # The press opens the stand before any step (m5 §35 D5): a stand that is not connected has no
+    # autofocus to read, and unknown is not lacking.
+    closed = _facts(connected=False, autofocus_can_engage=False)
+    for key in ("focus-map", "focus-eye", "map-eye", "map"):
+        skip = _step(key).skip_when
+        assert skip is not None, key
+        assert skip(closed) is None, key
+    closed_holding = _facts(connected=False, autofocus_can_engage=True)
+    for key in ("focus-map", "focus-eye", "map-eye", "map"):
+        skip = _step(key).skip_when
+        assert skip is not None, key
+        assert skip(closed_holding) is None, key
+
+
+def test_the_eye_focus_question_names_the_first_well_and_the_map_objective_and_no_lock() -> (
+    None
+):
+    # D39: the question of the focus by eye, in the first well clicked at the map objective.
+    step = _step("focus-eye")
+    assert step.title(_facts()) == f"The focus at {TEN_X}"
+    assert isinstance(step.actions[0], GoTo)
+    ask = step.actions[1]
+    assert isinstance(ask, Ask)
+    assert ask.key == "focus-eye"
+    assert ask.request is not None
+    parts = ask.request(_facts(wells=("B3", "B2")))
+
+    assert parts == ASK_FOCUS_EYE.format(well="B3", map=TEN_X)
+    assert parts == AskText(
+        headline=f"Focus on the cells in B3 at {TEN_X}",
+        steps=("find the cells with Live and the Z buttons",),
+        why="smc scans the wells at this focus.",
+    )
+    assert (
+        ask.text(_facts())
+        == AskText(
+            headline=f"Focus on the cells in B2 at {TEN_X}",
+            steps=("find the cells with Live and the Z buttons",),
+            why="smc scans the wells at this focus.",
+        ).sentence()
+    )
+    assert len(ask.text(_facts())) <= RECIPE_TEXT_CHARS
+    # No part says to lock: the autofocus is not held here, and the tool draws no button for it.
+    for part in (parts.headline, *parts.steps, parts.why):
+        assert "lock" not in part.lower(), part
+    # The check is the answer itself, as ``focus-map``'s.
+    assert step.closed(_facts()) is None
+    assert step.closed(_facts(connected=False)) is None
+    # With no well clicked yet, the words still read.
+    assert "the first well clicked" in ask.text(_facts(wells=()))
+
+
+def test_the_eye_focus_answer_is_refused_while_the_turret_reads_another_objective() -> (
+    None
+):
+    # D39, FM-169: read at the click, so that a focus made at another objective is not taken as
+    # the focus the wells are scanned at.
+    ask = _step("focus-eye").actions[1]
+    assert isinstance(ask, Ask)
+    assert ask.refuse_when is not None
+
+    other = ask.refuse_when(_facts(objective=FORTY_X))
+    unread = ask.refuse_when(_facts(objective=None))
+    closed = ask.refuse_when(_facts(connected=False))
+    at_the_map = ask.refuse_when(_facts(objective=TEN_X))
+
+    assert other == FOCUS_NOT_AT_THE_MAP.format(
+        why=f"the turret reads {FORTY_X}, not {TEN_X}", well="B2", map=TEN_X
+    )
+    assert other == (
+        f"the turret reads {FORTY_X}, not {TEN_X}: focus on the cells in B2 at {TEN_X}, "
+        "then go on"
+    )
+    assert unread == FOCUS_NOT_AT_THE_MAP.format(
+        why=f"the turret reads no objective, not {TEN_X}", well="B2", map=TEN_X
+    )
+    assert closed == FOCUS_NOT_AT_THE_MAP.format(
+        why="the stand is not connected", well="B2", map=TEN_X
+    )
+    assert at_the_map is None
+    # A dry run focuses nothing, turns no turret and refuses nothing.
+    assert ask.refuse_when(_facts(objective=FORTY_X, dry_run=True)) is None
+    assert ask.refuse_when(_facts(connected=False, dry_run=True)) is None
+    assert FOCUS_NOT_AT_THE_MAP.isascii()
+
+
+def _wells_scan() -> Run:
+    run = _step("map-eye").actions[-1]
+    assert isinstance(run, Run)
+    assert run.plugin == "scan"
+    return run
+
+
+def test_the_wells_scan_runs_with_the_autofocus_off_in_a_real_run_and_a_dry_run() -> (
+    None
+):
+    # D40: on a one-shot autofocus the scan uses none in either mode, and the wells and the
+    # objective are the map's own ``scan-plan``'s. It is the map's scan in every other respect.
+    run = _wells_scan()
+
+    assert run.pairs(_facts()) == ("autofocus=off",)
+    assert run.pairs(_facts(dry_run=True)) == ("autofocus=off",)
+    assert run.mosaic is True
+    assert run.rerun_unless_closed is True
+    # The step turns to the map objective first, then plans, then scans: no drive of its own and
+    # no engage (nothing moves Z between the focus and the scan, D37).
+    kinds = [type(action).__name__ for action in _step("map-eye").actions]
+    assert kinds == ["Turn", "Run", "Run"]
+    assert _step("map-eye").actions[0] == Turn("map")
+
+
+def _scan_record(
+    objective: str | None, *, status: StageStatus = StageStatus.done
+) -> StageRecord:
+    result = {} if objective is None else {"objective": objective}
+    return _record("scan", result, status=status)
+
+
+def test_the_wells_step_is_refused_when_its_scan_is_not_at_the_map_objective() -> None:
+    # D40, FM-166, FM-236: a ``scan`` from before the step, at another objective, is not the
+    # wells' map; the step does not close on it, and the next click scans again.
+    step = _step("map-eye")
+    at_the_map = _facts(document=_document(_scan_record(TEN_X)))
+    elsewhere = _facts(document=_document(_scan_record(FORTY_X)))
+    unnamed = _facts(document=_document(_scan_record(None)))
+    none = _facts()
+    failed = _facts(document=_document(_scan_record(TEN_X, status=StageStatus.failed)))
+
+    assert step.closed(at_the_map) is None
+    assert step.closed(elsewhere) == MAP_EYE_AGAIN.format(map=TEN_X)
+    assert step.closed(unnamed) == MAP_EYE_AGAIN.format(map=TEN_X)
+    assert MAP_EYE_AGAIN.format(map=TEN_X) == (
+        f"the wells were not scanned at {TEN_X}: press Try again to scan them again"
+    )
+    # A scan that is not usable at all says why, in the layer's words.
+    assert step.closed(none) == none.unusable("scan")
+    assert step.closed(none) is not None
+    assert step.closed(failed) == failed.unusable("scan")
+    assert step.closed(failed) is not None
+    # A dry run takes no frame: it asks only that the scan is usable, as the map's own check
+    # does (D14), whatever objective the record names.
+    dry = _facts(dry_run=True, document=_document(_scan_record(FORTY_X)))
+    assert dry.unusable("scan") is None
+    assert step.closed(dry) is None
+    assert step.closed(_facts(dry_run=True)) == _facts(dry_run=True).unusable("scan")
+    assert step.closed(_facts(dry_run=True)) is not None
+
+
+def test_the_wells_step_comes_before_the_map_so_a_dry_run_ends_after_the_map_on_both_paths() -> (
+    None
+):
+    # D38: a step skipped whole ends ``done``, which is what a dry run's end reads, so
+    # ``map-eye`` before ``map`` keeps ``dry_run_ends_after="map"`` true on both paths.
+    keys = [step.key for step in PLATE_TO_TIMELAPSE.steps]
+
+    assert PLATE_TO_TIMELAPSE.dry_run_ends_after == "map"
+    assert (
+        keys.index("focus-map") < keys.index("focus-eye") < keys.index("calibrate-map")
+    )
+    assert keys.index("register") < keys.index("map-eye") < keys.index("map")
+    assert keys.index("map") + 1 == keys.index("marks")
 
 
 def test_the_timelapse_focus_question_refuses_an_answer_without_a_lock() -> None:
@@ -325,7 +575,12 @@ def test_every_ask_of_the_timelapse_recipe_carries_parts_the_scrub_leaves_alone(
         for action in step.actions
         if isinstance(action, Ask)
     ]
-    assert [ask.key for ask in asks] == ["plate-on", "focus-map", MARKS_ASK]
+    assert [ask.key for ask in asks] == [
+        "plate-on",
+        "focus-map",
+        "focus-eye",
+        MARKS_ASK,
+    ]
     for ask in asks:
         assert ask.request is not None, ask.key
         parts = ask.request(_facts())
@@ -629,6 +884,7 @@ def test_the_recipe_module_imports_no_ui_no_backend_and_no_plugin() -> None:
 
     assert found <= {
         "__future__",
+        "dataclasses",
         "json",
         "typing",
         "pydantic",
