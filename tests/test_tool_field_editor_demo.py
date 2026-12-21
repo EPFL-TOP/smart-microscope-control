@@ -262,14 +262,22 @@ def test_live_in_the_editor_draws_the_newest_frame_and_t_takes_the_fields_again(
         # A click in Live's frame edits nothing: the editor says so in its words.
         view._on_image_tap(1.0, 1.0)
         assert view.message.object == END_LIVE_FIRST
+        # Live's thread takes a frame after the last tick and before L ends it, as it does on a
+        # stand whose Live is faster than the tick: the race that Windows' CI met by chance.
+        _live_frame_after(view, view._edit_frame.number)
     finally:
         view.keys._handle_msg({"key": "l", "shift": False})
     assert view.page.join(WAIT_S), "Live did not end"
     assert not view.page.is_live
     # Live's last frame stays, and its title says that Live ended: L would start it again.
+    # That last frame is the newest one, even when no tick drew it while Live went.
     view.frame_tick()
     assert LIVE_ENDED_TITLE.format(title="") in _title(view)
     assert LIVE_TITLE.format(title="") not in _title(view)
+    newest = view.page.frame()
+    assert newest is not None
+    assert view._edit_frame is not None
+    assert view._edit_frame.number == newest.number
     view._on_image_tap(1.0, 1.0)
     assert view.message.object == LIVE_FRAME_CLICK
     edits, _ = view.page.field_edits()

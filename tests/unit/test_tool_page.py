@@ -8205,6 +8205,45 @@ def test_walk_shows_the_editor_columns_and_back_the_band(
     assert calls == [("visit_field", "A1_r000")]
 
 
+def test_lives_last_frame_no_tick_drew_is_titled_ended_and_ts_frame_read_early_is_the_fields(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1135: Live's thread takes frames faster than the tick, so its last frame is often one
+    # that no tick drew; the pane kept the Live title with Live ended (Windows' CI met it).
+    from smc.ui.field_editor import LIVE_ENDED_TITLE, LIVE_TITLE
+
+    visit = [_visit_of("A1_r000", frame=7)]
+    view, _calls_made = _editing(page, monkeypatch)
+    monkeypatch.setattr(page, "field_visit", lambda: visit[0])
+    number = _live_frames(page, monkeypatch, side_px=64)
+    live = {"on": True}
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: live["on"]))
+
+    def title() -> str:
+        return str(view.image_view.figure.title.text)
+
+    number[0] = 8
+    view.frame_tick()
+    assert LIVE_TITLE.format(title="") in title()
+
+    # Frame 9 comes after the last tick, then Live ends.
+    number[0] = 9
+    live["on"] = False
+    view.frame_tick()
+    assert view._edit_frame is not None
+    assert view._edit_frame.number == 9
+    assert LIVE_ENDED_TITLE.format(title="") in title()
+
+    # T's frame, read before the visit names it, is Live's last for one tick, then the field's.
+    number[0] = 10
+    view.frame_tick()
+    visit[0] = _visit_of("A1_r000", frame=10)
+    view.frame_tick()
+    assert view._edit_frame.number == 10
+    assert not view._edit_frame_is_live
+    assert "Live" not in title()
+
+
 def test_each_key_of_the_table_reaches_its_handler_and_none_off_the_editor(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

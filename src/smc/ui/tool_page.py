@@ -2934,21 +2934,36 @@ class ToolView:
         is sharp only near the plane (#1070), so a pane held on the visit's frame would be a
         stale picture that nothing names as such. Once Live has ended, its last frame stays,
         titled so (``LIVE_ENDED_TITLE``), until T takes the field's frame again.
+
+        Live's last frame is often one that no tick drew: Live's thread takes frames faster
+        than the tick, so one lands between the last tick and the end of Live. It is drawn
+        as Live's last frame all the same; otherwise the pane kept the Live title, with
+        Live ended, until T (#1135, met on Windows' CI).
         """
         visit = self.page.field_visit()
         frame = self.page.frame()
         if visit is None or frame is None:
             return
-        if self._edit_frame is not None and self._edit_frame.number == frame.number:
-            if (
-                self._edit_frame_is_live
-                and not self._edit_live_ended
-                and not self.page.is_live
-            ):
+        drawn = self._edit_frame
+        if self.page.is_live:
+            if drawn is None or drawn.number != frame.number:
+                self._draw_edit_frame(visit, frame, live=True)
+            return
+        if (
+            drawn is not None
+            and self._edit_frame_is_live
+            and frame.number != visit.frame_number
+        ):
+            if not self._edit_live_ended or drawn.number != frame.number:
                 self._draw_edit_frame(visit, frame, live=True, ended=True)
             return
-        if self.page.is_live:
-            self._draw_edit_frame(visit, frame, live=True)
+        # A frame drawn as Live's last one that turns out to be the visit's (T's frame, read
+        # before the visit named it) is drawn again as the field's.
+        if (
+            drawn is not None
+            and drawn.number == frame.number
+            and not self._edit_frame_is_live
+        ):
             return
         if visit.frame_number is None or frame.number != visit.frame_number:
             return
