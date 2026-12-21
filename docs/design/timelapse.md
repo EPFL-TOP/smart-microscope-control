@@ -1078,6 +1078,15 @@ against the eye's, D43's list).
   the step not taken; a dry run), `tests/test_cli_recipes.py` (`recipes check` on `demo-zeiss` and
   `zeiss-observer7`), `tests/test_dev_recipe_times.py` (`map-eye`'s scan line), `tests/test_dev_ui_snap.py`
   (`tool-marks` without a lock, `tool-mark-driven`).
+- **#1068** `tests/unit/test_run_document.py` (`ticked`, `proposed`, `marks_proposed_from`, `ordered_marks`),
+  `tests/unit/test_sample_stand.py`, `tests/unit/test_profile.py` and `tests/test_well_objects_demo.py` (the embryos
+  `demo-zeiss` draws and the proposals landing on them), `tests/unit/test_well_objects.py` (the pure half and the plugin),
+  `tests/unit/test_ui_marks.py` (adoption, `neighbour`, `thumbnail`), `tests/unit/test_recipe_plate_to_timelapse.py`
+  (version 3: the `proposals` step, the ticked pairs, `NO_TICK`), `tests/unit/test_tool_page.py` (the sheet, a
+  tick, Next and Previous, a visit refused), `tests/unit/test_image_view.py` (the sheet's room),
+  `tests/test_recipe_timelapse_demo.py` (the walk on `demo-zeiss` with the `zeiss-embryos` preset: proposals,
+  visits, ticks, a click that adds one, a time-lapse of the ticked), `tests/test_dev_ui_snap.py`
+  (`tool-marks` as proposed, `tool-mark-visited`, `tool-mark-driven` on a proposal).
 
 ## 6. Failure modes
 
