@@ -2212,7 +2212,8 @@ together before a visit does (the skeleton of #1054's form A). It models
 nothing new: #912's rejection of a faithful simulated Ti2-E (2026-12-09) holds;
 the misbehaviours that no knob shows yet are #1070's, the second part below
 (D7 to D14): a 40x sharp only near the plane, an offset constant that moves
-from plate to plate, a lock that does not come once.
+from plate to plate, a lock that does not come once. The Zeiss's rough stand,
+on `demo-zeiss`, is the third part, below (D15 to D22, #1069).
 
 **Decided by `/plan 1066` (2026-12-18):**
 
@@ -2623,6 +2624,263 @@ through the facade and the recipe's *go on* refused until the second press; the
 profile's declarations equal to the kept law (D13); the walks of D14, on both
 plates, and the two that do not focus nor lock, each stopping in the recipe's
 own words (`tests/test_recipe_demo.py`).
+
+### The rough demo-zeiss stand (`profiles/demo-zeiss-rough.toml`, #1069)
+
+The Zeiss's sessions 2 and 3 (#966, #1036) found four behaviours that no demo
+stand shows together: the plate's rows run toward +Y (#1037), XY restarts at each
+power-on (#1038), a login to a stuck MTB server waits for ever (#1039) and Z is in
+a frame of its own until the first turn after a power-on (#968). `demo-zeiss` is
+kind about three of them: since #1037 it lays its rows toward +Y as the stand
+does, but it starts in the absolute Z frame, never hangs and has its plate where
+its profile says. The third part of the rough stand does for the Zeiss what the
+first two did for the Ti2-E: **`demo-zeiss-rough` switches all four on at once**,
+under the launcher of `demo-zeiss`, so that the January checklist of the Zeiss
+(the tool at `/`: two wells scanned whole, the objects proposed, a click that
+lands the embryo in the field, #1054, #1071) is rehearsed on a stand that is not
+kind. It models nothing new (#912's rejection holds): each behaviour is one that
+a fake or a key of a table shows today.
+
+**Measured 2026-12-21** (pymmcore-plus 0.19.0, Python 3.13.0, macOS), by
+`/plan 1069`, with throwaway patches of `FakeMTB` and of `Profile.load` over
+`profiles/demo-zeiss.toml` (nothing committed):
+
+- **Rows.** `demo-zeiss` has `holder.stage_mirrored` `True` (#1037) and no
+  `[sample] a1_center_xy_um`. Its `FakeMTB` has every knob the Zeiss's four
+  behaviours need except the XY's: `login_hangs` and `login_released` (#1039),
+  `focus_origin_um` and `first_turn_origin_um` (#968).
+- **Z in doubt.** With `FakeMTB` patched to `focus_origin_um=0.0` (as
+  `tests/test_z_frame_demo_zeiss.py` does), the time-lapse recipe's walk on
+  `demo-zeiss` (the page's own calls, the `zeiss-embryos` preset) reaches the marks
+  question in 25 s, as on the absolute stand. The press that drives to the first
+  mark ends `Go to a mark failed: Z move to -3.0 µm refused: the frame of Z is in
+  doubt (Focus reports Frame = 'in doubt'). Until the first objective turn after
+  the stand's power-on, the Zeiss counts Z from where it stood at power-on. Make
+  one objective turn with nothing on the stage (from smc or the touch screen),
+  then start smc again: a process that was open during the turn, the page
+  included, keeps the old frame, and Disconnect then Connect is not enough. Jogs
+  ... stay allowed ...`; Z stays at -3.0 µm. `Microscope.state().errors` is empty,
+  so `smc doctor` still passes.
+- **XY restarted.** `[sample] a1_center_xy_um` is the centred A1 of the mirrored
+  24-well plate, (-47500.0, -28500.0) µm, moved by (+8688.8, -4152.5) µm (D18), the
+  holder's centre still (0, 0): the same walk ends at its first step, in 4 s: `Run
+  the recipe stopped at The plate registered at Fluar 10x/0.50: Registration from
+  the walls failed: plate-walls: no registration: 0 of 2 wells measured, 5 passed
+  over: check that the light is on and the plate lies in its holder, then run
+  again. Started where the holder puts each well and searched within 3900 µm of
+  that; passed over: A1 (no wall on the +X side); ... If it fails again, an expert
+  registers the plate on the bench.` The words do not say that the holder's
+  position may be older than the stand's last power-on. The holder's centre moved
+  the other way with the plate unmoved ends the same, in the same words.
+- **A login that hangs.** `login_hangs` set on the second of three opens of
+  `demo-zeiss`, `LOGIN_TIMEOUT_S` cut to 0.3 s: the second `Microscope.open` raises a
+  `CoreError` after 0.32 s, whose text holds unicore's own error for the `.cfg`'s
+  last line (`Property,Colibri,LED,475nm`) and then `MTB STUCK: MTB's login did not
+  return within 0.3 s ... paste these lines as they are ...` with the recovery
+  block; the third open connects (12 devices, one login), and no `mtb-login` thread
+  is left once the hung fake's `login_released` is set. Through the page (Connect,
+  Disconnect, Connect, Connect) the second Connect ends `connect: CoreError: could
+  not load ...; MTB STUCK: ...` on one line, the block's line breaks gone (#1102),
+  and the third connects.
+- **A turn does not change the frame in the process** (#968: the `FakeMTB`'s
+  `next_process()` is the next process's): no turn of the walk brings the absolute
+  frame to the page that made it.
+
+**Decided by `/plan 1069` (2026-12-21), the third part:**
+
+- **D15. One `[rough]` table, two catalogues.** `RoughSection.like` is
+  `Literal["nikon-ti2", "zeiss-observer7"]`, the name of the real stand's
+  microscope: #1071's `rehearse.py rough` finds a microscope's rough stand by it
+  (that plan's note of 2026-12-21) and needs no edit. `CATALOGUES["zeiss-observer7"]`
+  is `ZEISS_OBSERVER7`, four entries (the table below). The stand's profile is
+  `profiles/demo-zeiss-rough.toml`: `demo-zeiss.toml` copied, with its own
+  `[microscope] name = "demo-zeiss-rough"`, the `[holder] measured` text of D18,
+  `[sample] a1_center_xy_um` (D18) and `[rough] like = "zeiss-observer7"`, `off =
+  []`. `demo-zeiss.toml`, `demo-zeiss.cfg`, `FakeMTB`'s defaults and every test of
+  `demo-zeiss` do not change. The rough stand is a stand of its own for the kept
+  measurements (`demo-zeiss-rough`). Rejected: a table in `demo-zeiss.toml` (D1's
+  reason).
+- **D16. Over the Zeiss's own devices, not over `FakeCore`.** The login and the
+  frame of Z are `FakeMTB`'s and the unicore devices' (§8, "The Zeiss-like demo
+  stand"); a `FakeCore` copy would re-model them. `Microscope.open` enters
+  `rough_mtb_session` in place of `fake_mtb_session` for a `[rough]` profile that
+  has a `[fake_mtb]`, loads the `.cfg` as it does for `demo-zeiss`, and keeps the
+  loaded profile as the stand's. `FakeMTB` does not change. The stand needs
+  Micro-Manager's demo adapters (the camera), as `demo-zeiss` does.
+- **D17. Where each entry lives, and what `[rough] off` can name.** Two entries are
+  keys of the file and two are knobs of the fake:
+
+  | entry | lives in | switched off by |
+  |---|---|---|
+  | `rows-toward-plus-y` | the file: `[holder] back`, `right`, `directions_measured` | removing the keys |
+  | `xy-restarts-at-power-on` | the file: `[sample] a1_center_xy_um` | removing the key |
+  | `login-hangs` | `FakeMTB.login_hangs` on a counted open (D19) | `[rough] off` |
+  | `z-frame-in-doubt` | `FakeMTB(focus_origin_um=0.0, first_turn_origin_um=6251.949)` | `[rough] off` |
+
+  Why the two are the file's: the page reads **its own** profile's `[holder]` and
+  `[sample]` (`StandSession._profile`, `PlatePage`'s `session.profile`: the layout
+  of the recipe's facts, the A1 corner, the known references), not the facade's.
+  A key merged by `Microscope.open` (as D10 merges `depth_of_field_um`, which only
+  the camera reads) would be seen by the camera and not by the page, and the page
+  would lay the rows and draw the known references on the other plate. So the keys
+  are in the file, and **`[rough] off` naming one of those two is refused at open**
+  with the keys to remove. `rough_stand.isolate(profile, name)` is how a test or a
+  rehearsal switches one entry on alone: the profile with the two fake entries
+  other than `name` in `off` and the file's keys of the other file entry removed;
+  the same profile goes to the page and to `Microscope.open`.
+- **D18. The XY restart is a plate that is not where the profile says.** Session 3
+  (#1036 F8, #1038): the first XY read after a power-on was (5.1, 26.8) µm in
+  session 2 and in session 3, though session 2 had left the stage at (-8683.69,
+  4179.27) µm; C4 minus B4 fits "XY is counted from where the stage stands at
+  power-on" to 0.3 mm. So after a power-on the plate lies, in the new frame,
+  `-(x0, y0) + (5.1, 26.8)` = **(+8688.8, -4152.5) µm** (`XY_RESTART_SHIFT_UM`) from
+  where it lay in the old one, and what was written down in the old frame (the
+  profile's `[holder] plate_centre_xy_um`, a registration of an earlier run) is
+  that far off, with no message. `[sample] a1_center_xy_um` (an existing key) is the
+  centred A1 plus that shift: **(-38811.2, -32652.5) µm** for the mirrored 24-well
+  plate, a number a test derives from `centred_a1_um("24-well", mirrored=True)` and
+  pins. `[holder] plate_centre_xy_um` stays (0, 0), with a `measured` that says it
+  is the centre in the frame before the power-on. Assumed, and labelled so:
+  session 2's last position is the shift's source, and the holder's centre is the
+  one written before the power-on. Not known: why (#1038 waits for the stand). The
+  real profile leaves `plate_centre_xy_um` unset, and the time-lapse recipe is
+  refused for it before its first step (#1067); the rough profile sets it, so that
+  the walk reaches the first step that meets the shift.
+- **D19. The login hangs on every second open of a process.** The stand's own
+  rate is 2 in 70 connections (#1039); a rehearsal that opens the stand once
+  would never meet it, and one that hung the first open would hang every command
+  of a 60-line checklist for a minute. `LOGIN_HANGS_EVERY = 2`, assumed: a page
+  that connects, disconnects and connects meets it once; a command line, which
+  opens once, never does. `rough_mtb_session` counts the opens of each stand name
+  in module state (`reset_open_counts()` clears it; `tests/conftest.py` clears it
+  after every test, as it forgets the MTB session's state), sets
+  `FakeMTB.login_hangs` on the counted open, and sets `login_released` when its block
+  ends, so that no `mtb-login` thread outlives the open (FM-44). The result is
+  `LOGIN_TIMEOUT_S`'s (60 s, #1039 D1), unchanged: a `CoreError` whose text holds
+  `MTB STUCK` and the recovery block, and the next open starts clean. A test cuts
+  the bound to a fraction of a second **only where it hangs the login** (#1039's
+  lesson), and the build measures the real 60 s once. A walk that opens the stand
+  before the open it studies (the kept calibration) clears the count after it.
+- **D20. Z in its own frame.** `FakeMTB(focus_um=section.focus_um,
+  focus_origin_um=0.0, first_turn_origin_um=6251.949)`: the stand after a power-on
+  and before its first turn, and the value the next process reads after it (#1036).
+  The layer then refuses an absolute Z move in its own words (measured above). The
+  words say to turn and **start smc again**, which a page cannot do: the world after
+  that turn is `[rough] off = ["z-frame-in-doubt"]`, which the walks and a rehearsal
+  use for "a turn with nothing on the stage before smc starts" (the January
+  checklist's first line, #1067).
+- **D21. The walks, and what they are for.** The recipe is the time-lapse one, as
+  `demo-zeiss`'s (#1067, version 3). (1) All four on: the walk ends at the plate's
+  registration (D18, measured above), in the recipe's own words; the walk that must
+  reach the marks and a click that goes is a strict `xfail` naming #1038, whose
+  second acceptance criterion (a position kept before the last power-on is not used
+  as current) is what the words would say, and a second test pins where it stops.
+  (2) The XY entry removed: the walk reaches the marks, and the click that goes is
+  refused in the layer's words, Z and XY unmoved. (3) The XY entry removed and
+  `z-frame-in-doubt` off: the walk reaches the marks and the click lands. (4) The
+  hang through the page and through `smc doctor`, each ending in a result with the
+  diagnosis in the bound. The page's Connect outcome that flattens the recovery
+  block is a strict `xfail` naming #1102. A walk of the tool's states by
+  `ui_snap.py --stand demo-zeiss-rough` is not part of this: the shipped stand
+  stops at the plate, so the states after it are unreachable until #1038 is
+  answered, and the isolated stands (D17) are the walk's.
+- **D22. What `smc doctor` says.** `rough_lines(section, profile=None)` prints the
+  catalogue's header, each entry on or off with its source (the entry whose file
+  keys are not in the profile given reads `off`, with the keys named), the
+  `LOGIN_TIMEOUT_S` the hang ends at, and what is not faked: the first XY read of
+  (5.1, 26.8) µm and the cause of the restart (#1038), the cause of the hang and the
+  logout that hangs with the note a stuck process leaves (#967, #1039:
+  `FakeMTB.logout_hangs`), and the absolute frame that the next process reads after
+  the first turn (#968: `FakeMTB.next_process`). ASCII apart from `µ` (FM-20).
+
+```python
+# smc/hardware/profile.py
+class RoughSection(_Section):
+    like: Literal["nikon-ti2", "zeiss-observer7"]  # D15
+    off: tuple[str, ...] = ()
+    plate: int = 1  # the Ti2-E's plates (D11); the Zeiss's catalogue has none: 1 only
+```
+
+```python
+# smc/testing/rough_stand.py, beside the Ti2's (Misbehaviour gains two fields)
+@dataclass(frozen=True)
+class Misbehaviour:
+    ...
+    #: D16: switch it on on the FakeMTB the stand serves; the argument is the open's number
+    #: (D19). None for an entry that is a FakeCore knob or a key of the file.
+    apply_mtb: Callable[[FakeMTB, int], None] | None = None
+    #: D17: the profile tables' keys that are the entry, by table: ("holder", (...)). Empty
+    #: for the entries that are a knob; `[rough] off` cannot name one that is not empty.
+    file_keys: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+XY_RESTART_SHIFT_UM: tuple[float, float] = (8688.8, -4152.5)  # D18
+LOGIN_HANGS_EVERY: int = 2  # D19, read at call time
+FIRST_TURN_ORIGIN_UM: float = 6251.949  # D20: what the next process reads (#1036)
+ZEISS_OBSERVER7: tuple[Misbehaviour, ...]  # the four, in the table's order
+
+
+def rough_mtb_session(profile: Profile) -> AbstractContextManager[FakeMTB]:
+    """D16, D19, D20: a new FakeMTB with the entries not in [rough] off on, served by
+    session.use_api_factory while the block runs; login_released is set when it ends.
+
+    Raises:
+        ProfileError: [rough] off names no entry, or names one that is a key of the file
+            (D17), or plate is above 1; nothing is entered, nothing is counted.
+    """
+
+
+def reset_open_counts() -> None:
+    """D19: forget how many times each rough stand was opened in this process."""
+
+
+def isolate(profile: Profile, name: str) -> Profile:
+    """D17: the profile with only the entry ``name`` of its catalogue on."""
+
+
+def rough_lines(
+    section: RoughSection, profile: Profile | None = None
+) -> tuple[str, ...]: ...
+```
+
+**The catalogue** (`ZEISS_OBSERVER7`, in this order):
+
+| name | where | measured at the Zeiss | assumed |
+|---|---|---|---|
+| `rows-toward-plus-y` | `[holder] back = "-Y"`, `right = "+X"` (the sample is drawn by them) | C4's back wall, on row B's side, read the lower Y (10999.99 against 25926.71 µm), and the owner confirmed column 6 at the operator's right with row A at the back: session 3 (#1036 F9, #1037) | |
+| `xy-restarts-at-power-on` | `[sample] a1_center_xy_um` moved by `XY_RESTART_SHIFT_UM` (D18) | the first XY read after a power-on was (5.1, 26.8) µm twice, the stage having been left at (-8683.69, 4179.27): session 3 (#1036 F8, #1038) | the shift's source is session 2's last position; the holder's centre was written before the power-on; the cause is not known |
+| `login-hangs` | `FakeMTB.login_hangs` on every second open (D19) | a login to a server stuck in an earlier client's logout waited more than 2 min: 2 hangs in 70 connections, session 3 (#1036 F11, #1039), session 2 (#966, #967) | every second open, so that a page that reconnects meets it once |
+| `z-frame-in-doubt` | `FakeMTB(focus_origin_um=0.0, ...)` (D20) | the screen's Z is smc's Z minus `GetMeasurementOrigin`, which reads 0.0 until the first turn after a power-on: session 2 (#966 F6, #968), session 3 (#1036 F4) | the stand starts in that state at every open |
+
+Rules:
+
+1. **The profile.** `[rough] like = "zeiss-observer7"` needs `[fake_mtb]` (so a
+   `.cfg` that has Python devices) and `[sample]`, and is refused beside `[replay]`;
+   `like = "nikon-ti2"` keeps its rules (the demo configuration, no `[fake_mtb]`).
+   Each refusal names `[rough]` and the key to change. A name twice in `off` is
+   refused at load; a name that is no entry, a name that is a key of the file (D17)
+   or a `plate` above 1 for the Zeiss, at open, before anything is entered.
+2. **The open.** `Microscope.open` enters `rough_mtb_session(loaded)` in place of
+   `fake_mtb_session` and builds the core with `open_core` as for every
+   `[fake_mtb]` stand; the Ti2's `FakeCore` branch is the `[rough]` profile with no
+   `[fake_mtb]`. A failed open leaves the session and releases the login (FM-46,
+   FM-49). Each open gets a new `FakeMTB`; one INFO line names the stand, the
+   open's number and the entries on.
+3. **`smc doctor -p demo-zeiss-rough`** prints `rough_lines(section, profile)` after
+   the sample's lines and before `fake_mtb_lines`, and passes on a stand opened
+   once; on an open that hangs it ends exit 1 with the diagnosis.
+4. **The launcher.** `smc ui -p demo-zeiss-rough` serves the operator's tool on it,
+   as for `demo-zeiss`.
+
+**Tests.** The Zeiss catalogue's four entries, each with its sources; the two file
+entries' keys in the shipped profile and the profile equal to `demo-zeiss.toml` but
+for its name, its `[holder] measured`, the plate and `[rough]` (unit); the count of
+opens, the release of the login, the frame, `off`, `isolate`, the lines (unit); the
+profile's rules by catalogue; the open on the demo adapters: the frame in doubt and
+the move refused in the layer's words, the second open that gives up within the
+bound with the diagnosis and the third that connects, no session and no thread left;
+`smc doctor` on the stand once and on an open that hangs; the walks of D21, each on
+its own profile (`tests/test_recipe_rough_zeiss_demo.py`).
 
 ## 9. CLI — `smc/cli.py` (#11)
 
