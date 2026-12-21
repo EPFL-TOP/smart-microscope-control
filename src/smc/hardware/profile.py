@@ -68,6 +68,7 @@ __all__ = [
     "Profile",
     "RecipeSection",
     "RolesSection",
+    "RoughSection",
     "SafetySection",
     "SampleSection",
     "StageDirection",
@@ -1982,6 +1983,36 @@ class ReplaySection(_Section):
         return value
 
 
+class RoughSection(_Section):
+    """The Ti2-E's misbehaviours that have a fake, on at once (m1 §8, "The rough demo-sample stand", #1066).
+
+    Present only on ``profiles/demo-sample-rough.toml``: ``Microscope.open`` then
+    builds the demo's copy over ``FakeCore`` with the catalogue's misbehaviours
+    switched on, in place of the demo adapters. Which entries a catalogue holds,
+    and where each was measured, is ``smc.testing.rough_stand``'s: this pure
+    module cannot import it, so a name in ``off`` is checked when the stand
+    opens, not when the profile loads.
+    """
+
+    #: The catalogue: the stand whose measured misbehaviours are switched on.
+    like: Literal["nikon-ti2"]
+    #: Entries of the catalogue left off, by name; each name at most once.
+    off: tuple[str, ...] = ()
+
+    @field_validator("off")
+    @classmethod
+    def _off_names_each_entry_once(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        seen: set[str] = set()
+        for name in value:
+            if name in seen:
+                raise ValueError(
+                    f"off names {name!r} twice: name each entry once, or remove "
+                    "the second"
+                )
+            seen.add(name)
+        return value
+
+
 def check_pairs(items: Sequence[str]) -> None:
     """Refuse ``items`` unless each is a ``key=value`` pair with a key of its own.
 
@@ -2188,6 +2219,10 @@ class Profile(_Section):
     #: ``None`` on every stand but a replay one (m1 §8, "The replay stand"). After
     #: ``micromanager`` and ``sample``: ``_replay_only_on_the_demo`` reads both.
     replay: ReplaySection | None = None
+    #: ``None`` on every stand but the rough demo-sample one (m1 §8, "The rough
+    #: demo-sample stand"). After ``micromanager``, ``fake_mtb``, ``sample`` and
+    #: ``replay``: ``_rough_only_on_the_sample_stand`` reads all four.
+    rough: RoughSection | None = None
     #: Per plugin name; allowed on every stand, since what a real stand
     #: suggests is the owner's call after a session there (m5 §8.1).
     suggest: dict[str, SuggestSection] = Field(default_factory=dict)
@@ -2334,6 +2369,46 @@ class Profile(_Section):
             raise ValueError(
                 "[replay] and [sample] both replace the demo camera's pixels: "
                 "a stand has one of them; remove [sample] to replay a recording"
+            )
+        return value
+
+    @field_validator("rough")
+    @classmethod
+    def _rough_only_on_the_sample_stand(
+        cls, value: RoughSection | None, info: ValidationInfo
+    ) -> RoughSection | None:
+        # The rough stand is the demo's copy over `FakeCore` that misbehaves, so it
+        # needs the demo configuration (no `.cfg` to load) and the sample the camera
+        # renders; a real stand's profile with `[rough]` would show a fake as it, and
+        # a replay or a Zeiss-like fake is another stand. A field validator, as
+        # `_sample_only_on_the_demo`: the error is located at `rough`, and a section
+        # that failed is absent from `info.data`, so that its own error stands alone.
+        if value is None:
+            return value
+        if info.data.get("fake_mtb") is not None:
+            raise ValueError(
+                "[rough] cannot go with [fake_mtb]: the rough stand is the demo "
+                "devices that misbehave, and [fake_mtb] serves a .cfg's Python "
+                "devices; remove [rough] or [fake_mtb]"
+            )
+        if info.data.get("replay") is not None:
+            raise ValueError(
+                "[rough] cannot go with [replay]: the rough stand renders the "
+                "sample, and a replay serves recorded frames; remove [rough] or "
+                "[replay]"
+            )
+        micromanager = info.data.get("micromanager")
+        if micromanager is not None and micromanager.config != "":
+            raise ValueError(
+                "[rough] is built over the demo configuration and cannot go with "
+                f'micromanager.config {micromanager.config!r}: set config = "" or '
+                "remove [rough]"
+            )
+        if "sample" in info.data and info.data["sample"] is None:
+            raise ValueError(
+                "[rough] needs [sample]: the camera renders the plate the rough "
+                "stand is walked on; add [sample] (profiles/demo-sample.toml has "
+                "one) or remove [rough]"
             )
         return value
 

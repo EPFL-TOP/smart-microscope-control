@@ -269,12 +269,16 @@ def test_the_command_line_picks_serve_or_seed_and_refuses_anything_else(
 class _Stand:
     """What ``Microscope.open`` answers: it records the turret's moves and that it was closed."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, velocity: bool = True) -> None:
         self.selected: list[tuple[str, bool]] = []
         self.properties: list[tuple[str, str, str]] = []
         self.closed = False
+        # The demo's XY has a Velocity; the rough stand's FakeCore's has none (#1066).
         self.core = SimpleNamespace(
-            setProperty=lambda *args: self.properties.append(args)
+            hasProperty=lambda device, name: (
+                velocity and (device, name) == ("XY", "Velocity")
+            ),
+            setProperty=lambda *args: self.properties.append(args),
         )
 
     def require(self, capability: object) -> SimpleNamespace:
@@ -291,6 +295,7 @@ def _seeding(
     *,
     statuses: list[str] | None = None,
     map_label: str | None = TEN,
+    velocity: bool = True,
 ) -> tuple[_Stand, list[tuple[Any, ...]]]:
     """The fakes ``seed`` reaches through its imports: a profile, a stand, the plugin and its runs."""
     import smc.hardware
@@ -298,7 +303,7 @@ def _seeding(
     import smc.plugins
     from smc.run import StageStatus
 
-    stand = _Stand()
+    stand = _Stand(velocity=velocity)
     ran: list[tuple[Any, ...]] = []
     outcomes = iter(statuses if statuses is not None else ["done", "done"])
     profile = SimpleNamespace(
@@ -345,6 +350,21 @@ def test_seeding_keeps_a_calibration_at_the_scan_objective_and_at_the_map_object
     ] * 2
     # The demo moves at 10 mm/s: the seed asks the simulator for a fast stage.
     assert stand.properties == [("XY", "Velocity", "100000")]
+    assert stand.closed
+
+
+def test_seeding_a_stand_whose_xy_has_no_velocity_writes_no_property(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rough stand's FakeCore moves at once and its XY has no Velocity (measured, #1066):
+    # the write would raise, and the seed would end before its first calibration.
+    monkeypatch.setattr(dark, "smooth_glass", lambda: None)
+    stand, ran = _seeding(monkeypatch, velocity=False)
+
+    assert dark.seed(Path("p.toml"), Path("scratch.json")) == 0
+
+    assert stand.properties == []
+    assert len(ran) == 2
     assert stand.closed
 
 

@@ -49,6 +49,7 @@ from smc.hardware.errors import (
 from smc.hardware.microscope import MicroscopeState
 from smc.hardware.profile import Profile
 from smc.hardware.roles import Role
+from smc.testing.rough_stand import NIKON_TI2
 
 runner = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None})
 
@@ -625,6 +626,95 @@ def test_doctor_prints_the_sample_under_cp1252(tmp_path: Path) -> None:
     text = out.read_bytes().decode("cp1252")
     assert "Sample: a synthetic 96-well plate, A1 at (-49500.0, 31500.0) µm" in text
     assert "turned 0°" in text
+
+
+DEMO_SAMPLE_ROUGH_TOML = (
+    Path(__file__).resolve().parents[1] / "profiles" / "demo-sample-rough.toml"
+)
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_doctor_on_the_rough_stand_names_each_misbehaviour_and_its_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(DEMO_SAMPLE_ROUGH_TOML.parent.parent)  # `-p ...` is a name
+
+    result = runner.invoke(app, ["doctor", "-p", "demo-sample-rough"])
+
+    assert result.exit_code == 0, result.output
+    assert "Profile demo-sample-rough" in result.output
+    assert "Rough: FakeCore's copy of the demo devices (no adapter is loaded)" in (
+        result.output
+    )
+    lines = result.output.splitlines()
+    for entry in NIKON_TI2:
+        line = next(ln for ln in lines if ln.startswith(f"  on   {entry.name}: "))
+        # Not wrapped: its source is on the same line (FM-37).
+        assert f"(measured: {entry.measured}" in line
+    assert "  not faked yet: " in result.output
+    # After the sample's lines: the plate is what it misbehaves on.
+    assert result.output.index("Sample:") < result.output.index("Rough:")
+    # The Ti2-E's stop refusal is declared (D5), and said as for the Ti2-E.
+    assert "! the profile declares that this stand refuses stop() on" in result.output
+    # The kind stand says nothing of it.
+    kind = runner.invoke(app, ["doctor", "-p", "demo-sample"])
+    assert kind.exit_code == 0, kind.output
+    assert "Rough:" not in kind.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_doctor_says_off_for_a_misbehaviour_the_profile_names_in_rough_off(
+    tmp_path: Path,
+) -> None:
+    # The case `[rough] off` exists for: walking one misbehaviour at a time. Doctor is where
+    # the person checks which are on, so it must carry the profile's `off` through.
+    text = DEMO_SAMPLE_ROUGH_TOML.read_text(encoding="utf-8")
+    assert "\noff = []" in text
+    copy = tmp_path / "rough-without-stop-refused.toml"
+    copy.write_text(
+        text.replace("\noff = []", '\noff = ["stop-refused"]'), encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["doctor", "-p", str(copy)])
+
+    assert result.exit_code == 0, result.output
+    assert "  off  stop-refused: named in [rough] off" in result.output
+    assert "  on   stop-refused" not in result.output
+    assert "  on   z-lands-off: " in result.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_doctor_prints_the_rough_stand_under_cp1252(tmp_path: Path) -> None:
+    # `µ` has a byte in cp1252, and the lines of the catalogue carry it (FM-20, FM-42).
+    out = tmp_path / "doctor.txt"
+    with out.open("wb") as handle:
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "smc.cli",
+                "doctor",
+                "-p",
+                str(DEMO_SAMPLE_ROUGH_TOML),
+            ],
+            stdout=handle,
+            stderr=subprocess.PIPE,
+            env={
+                **os.environ,
+                "PYTHONIOENCODING": "cp1252",
+                "PYTHONUTF8": "0",
+                "COLUMNS": "200",
+            },
+            check=False,
+            timeout=120,
+        )
+
+    assert done.returncode == 0, done.stderr.decode("utf-8", errors="replace")
+    text = out.read_bytes().decode("cp1252")
+    assert "  on   z-lands-off: one Z move in 8 ends with two reads 8.0 µm off" in text
 
 
 @pytest.mark.demo

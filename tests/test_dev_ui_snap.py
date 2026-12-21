@@ -345,7 +345,7 @@ def _drive(snap, tmp_path: Path, page: MagicMock, run_chain):
         str(ROOT / "profiles" / "nikon-ti2.toml"),
     ],
 )
-def test_the_guard_refuses_every_stand_but_the_three_demos(snap, name) -> None:
+def test_the_guard_refuses_every_stand_but_the_four_demos(snap, name) -> None:
     with pytest.raises(snap.RefusedStandError, match="not one of the demo stands"):
         snap.stand_profile(name, profiles_dir=_Untouchable())
 
@@ -387,7 +387,9 @@ def test_the_guard_refuses_a_stand_whose_file_is_missing_or_does_not_load(
         snap.stand_profile("demo", profiles_dir=tmp_path)
 
 
-@pytest.mark.parametrize("name", ["demo", "demo-sample", "demo-zeiss"])
+@pytest.mark.parametrize(
+    "name", ["demo", "demo-sample", "demo-zeiss", "demo-sample-rough"]
+)
 def test_the_guard_returns_the_repos_own_file_by_absolute_path(snap, name) -> None:
     path = snap.stand_profile(name)
     assert path.is_absolute()
@@ -396,8 +398,14 @@ def test_the_guard_returns_the_repos_own_file_by_absolute_path(snap, name) -> No
     assert path.is_file()
 
 
-def test_the_allowed_stands_are_the_three_demos_and_nothing_else(snap) -> None:
-    assert snap.ALLOWED_STANDS == ("demo-sample", "demo", "demo-zeiss")
+def test_the_allowed_stands_are_the_four_demos_and_nothing_else(snap) -> None:
+    # `demo-sample-rough` (#1066) is `demo-sample` over a FakeCore that misbehaves: no adapter.
+    assert snap.ALLOWED_STANDS == (
+        "demo-sample",
+        "demo",
+        "demo-zeiss",
+        "demo-sample-rough",
+    )
 
 
 def _zeiss_like_copy(
@@ -631,6 +639,52 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
         assert [(p.name, p.reachable, p.reason) for p in plans[-19:]] == [
             (p.name, p.reachable, p.reason) for p in sample[-19:]
         ]
+
+
+def test_the_rough_stand_names_the_four_states_that_go_on_from_the_map_scans_stop(
+    snap,
+) -> None:
+    # #1066: the rough stand's XY moves at once, so the map's scan has ended when
+    # `tool-going-scan`'s STOP comes and there is no Resume for `tool-well-mosaic` to press: its
+    # first run timed out ten seconds on the button and left the three after it `needs ...`.
+    # The four are named with that reason, never dropped, and every other state of the page and
+    # of the tool is as on `demo-sample`.
+    stop_states = (
+        "tool-well-mosaic",
+        "tool-going-offline",
+        "tool-choice",
+        "tool-choice-band",
+    )
+    assert stop_states == snap.TOOL_STOP_STATES
+    assert {"demo-sample-rough"} == snap.INSTANT_XY_STANDS
+    rough = snap.plan_states("demo-sample-rough", results=True)
+    sample = snap.plan_states("demo-sample", results=True)
+    assert [(p.name, p.reachable, p.reason) for p in rough] == [
+        (p.name, False, snap.SCAN_ENDS_BEFORE_STOP)
+        if p.name in stop_states
+        else (p.name, p.reachable, p.reason)
+        for p in sample
+    ]
+    # The reason says what happens, and a stand that is not in the set keeps them.
+    assert "ends before the STOP" in snap.SCAN_ENDS_BEFORE_STOP
+    assert all(p.reachable for p in sample if p.name in stop_states)
+
+
+def test_the_rough_stands_xy_moves_at_once_which_is_why_a_stop_cannot_catch_its_scan(
+    snap,
+) -> None:
+    # `INSTANT_XY_STANDS` and `SCAN_ENDS_BEFORE_STOP` are a fact about `FakeCore`'s XY (measured,
+    # #1066): no `Velocity` property, a move that has landed when it returns. A stand that gains
+    # a travel time turns this red, and the four states are then reached by the walk again.
+    from smc.hardware.profile import RoughSection
+    from smc.testing.rough_stand import rough_core
+
+    assert "demo-sample-rough" in snap.INSTANT_XY_STANDS
+    core = rough_core(RoughSection(like="nikon-ti2"))
+    assert not core.hasProperty("XY", "Velocity")
+    core.setXYPosition("XY", 1000.0, 2000.0)
+    assert core.deviceBusy("XY") is False
+    assert core.getXYPosition("XY") == [1000.0, 2000.0]
 
 
 def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with_its_reason(
@@ -995,14 +1049,16 @@ def test_the_demo_sample_profile_still_fits_the_chains_refs(snap) -> None:
     assert sample.rotation_deg == 0
 
 
-def test_the_stands_with_a_sample_are_the_two_whose_camera_images_one(snap) -> None:
-    assert set(snap.SAMPLES) == {"demo-sample", "demo-zeiss"}
+def test_the_stands_with_a_sample_are_the_three_whose_camera_images_one(snap) -> None:
+    assert set(snap.SAMPLES) == {"demo-sample", "demo-zeiss", "demo-sample-rough"}
     assert snap.SAMPLES["demo-sample"] is snap.DEMO_SAMPLE
     assert snap.SAMPLES["demo-zeiss"] is snap.DEMO_ZEISS_SAMPLE
+    # The rough stand's plate is `demo-sample`'s, the very object (#1066).
+    assert snap.SAMPLES["demo-sample-rough"] is snap.DEMO_SAMPLE
     assert "demo" not in snap.SAMPLES
 
 
-@pytest.mark.parametrize("name", ["demo-sample", "demo-zeiss"])
+@pytest.mark.parametrize("name", ["demo-sample", "demo-zeiss", "demo-sample-rough"])
 def test_a_stands_sample_is_its_profiles_plate_centred_with_wells_it_has(
     snap, name
 ) -> None:
@@ -6457,7 +6513,7 @@ def test_the_stop_of_the_tool_presses_the_headers_first_stop_button(snap) -> Non
     assert page.waits == [snap.SETTLE_MS]
 
 
-def test_the_choice_states_are_read_by_their_parts_and_the_dark_server_serves_the_scan_states_of_demo_sample_only(
+def test_the_choice_states_are_read_by_their_parts_and_the_dark_server_serves_the_scan_states_of_the_demo_sample_stands_only(
     snap,
 ) -> None:
     for state in snap.TOOL_CHOICE_STATES:
@@ -6470,9 +6526,60 @@ def test_the_choice_states_are_read_by_their_parts_and_the_dark_server_serves_th
             "well select",
             "picture",
         ]
-    assert snap.DARK_STAND == "demo-sample"
+    assert frozenset({"demo-sample", "demo-sample-rough"}) == snap.DARK_STANDS
     assert snap.DARK_SCRIPT == snap.ROOT / "scripts" / "dev" / "ui_snap_dark.py"
     assert snap.DARK_SCRIPT.is_file()
+
+
+def test_the_rough_stand_takes_the_dark_scan_server(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # #1066: `demo-sample-rough` is `demo-sample` over a FakeCore that misbehaves, with the
+    # same plate and recipe, so its scan states are served by the dark script (the cells the
+    # survey finds, the calibrations at both objectives) and not by the plain server, whose
+    # recipe would end at the survey with no field. `demo-zeiss` and the plain demo are not.
+    commands: dict[str, list[list[str]]] = {}
+    current: list[str] = []
+
+    def popen(*args: Any, **kwargs: Any) -> MagicMock:
+        commands.setdefault(current[0], []).append(list(args[0]))
+        child = MagicMock()
+        child.wait.return_value = 0
+        return child
+
+    def drive(pw, context, **kw: Any) -> tuple[list, list, Counter]:
+        return [], [], Counter()
+
+    monkeypatch.setattr(snap, "drive", drive)
+    monkeypatch.setattr(snap, "drive_tool", lambda *a, **kw: ([], [], Counter()))
+    monkeypatch.setattr(snap, "free_port", lambda: 1)
+    monkeypatch.setattr(snap, "wait_for_serving", lambda server, log: None)
+    monkeypatch.setattr(snap.subprocess, "Popen", popen)
+    outcome = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
+    monkeypatch.setattr(snap, "stop_server", lambda server: outcome)
+    monkeypatch.setattr(snap, "_say", lambda text="": None)
+    dark_calls = _the_dark_profile_is_not_read(snap, monkeypatch)
+    dark_runs: dict[str, int] = {}
+    for name in ("demo-sample-rough", "demo-sample", "demo-zeiss"):
+        current[:] = [name]
+        before = len(dark_calls)
+        out = tmp_path / name
+        out.mkdir()
+        args = snap.build_parser().parse_args(["--stand", name, "--out", str(out)])
+        snap._serve_and_drive(
+            args, SimpleNamespace(), MagicMock(), Path("/p"), out, out
+        )
+        dark_runs[name] = len(dark_calls) - before
+
+    # The dark copy is made once, for the scan server, on both demo-sample stands.
+    assert dark_runs["demo-sample-rough"] == dark_runs["demo-sample"] == 1
+    assert dark_runs["demo-zeiss"] == 0
+    for name in ("demo-sample-rough", "demo-sample"):
+        through_the_script = [
+            c for c in commands[name] if c[1:2] == [str(snap.DARK_SCRIPT)]
+        ]
+        assert [c[2] for c in through_the_script] == ["seed", "serve"], name
+    assert not any(c[1:2] == [str(snap.DARK_SCRIPT)] for c in commands["demo-zeiss"])
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

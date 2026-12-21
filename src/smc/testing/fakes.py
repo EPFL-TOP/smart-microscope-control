@@ -51,7 +51,12 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
   arrived late, 40 to 60 s, session 8, #838, F5, F6, F21). Assumed shape: an
   offset of the test's choosing for the next reads after each set, or after
   the next few sets only (``sets``; one move of a sweep's 32, session 10,
-  #1044), then the target; the demo reads its target exactly.
+  #1044), then the target; the demo reads its target exactly. Both this and
+  the stale position (``make_positions_stale``) take ``every``: only every
+  ``every``-th set owes the misbehaviour, as at the stand (one Z move in 8 and
+  one in 504); owed after **every** set, the two together made the recipe's
+  ``well-planes`` lose all 31 planes of its sweep, a shape no session saw (m1
+  §8, D4, measured 2026-12-18).
 * **A turn can move Z by itself** (``move_z_on_turn``; the Ti2-E's nosepiece
   turn moved Z by +8.7 µm and the call returned while Z read 500.0 µm, 0.02 s
   before it read the new value, session 2, #330). Assumed shape: seen once.
@@ -199,16 +204,19 @@ class FakeCore:
     * ``make_reads_stale(device, prop, *, reads)``: the next ``reads`` reads of
       that property after each write of a different value return the value it
       held before the write; assumed shape: seen once on the Ti2-E (#330).
-    * ``make_positions_stale(label, *, reads)``: the same for a ``Stage``'s
-      position: after each ``setPosition`` that changes it, the next ``reads``
-      reads (``getPosition``, named or, for the focus slot's device, not)
-      return the position held before the set; assumed shape: one Z read in
-      504 returned the plane before, at the Ti2-E (session 6, F17, #622).
-    * ``make_landings_off(label, offset_um, *, reads, sets=None)``: after each
-      ``setPosition`` of that ``Stage``, the next ``reads`` position reads
-      return the stored position plus ``offset_um`` (``reads=None``: every read
-      until the next set), then the stored position; ``sets`` bounds how many
-      next sets owe them (``None``: every set); assumed shape: Ti2-E
+    * ``make_positions_stale(label, *, reads, every=None)``: the same for a
+      ``Stage``'s position: after each ``setPosition`` that changes it, the next
+      ``reads`` reads (``getPosition``, named or, for the focus slot's device,
+      not) return the position held before the set; ``every`` makes only every
+      ``every``-th set since the call owe them (``None``: every set); assumed
+      shape: one Z read in 504 returned the plane before, at the Ti2-E (session
+      6, F17, #622).
+    * ``make_landings_off(label, offset_um, *, reads, sets=None, every=None)``:
+      after each ``setPosition`` of that ``Stage``, the next ``reads`` position
+      reads return the stored position plus ``offset_um`` (``reads=None``: every
+      read until the next set), then the stored position; ``sets`` bounds how
+      many next sets owe them (``None``: every set), ``every`` makes only every
+      ``every``-th set since the call owe them (not both); assumed shape: Ti2-E
       session 8 read 7.28-8.06 µm off at the end of 19 moves of 163, and some
       reads arrived late (#838); session 10 missed one move of 32 (#1044).
       Served after a turn's escape and a stale read.
@@ -269,6 +277,11 @@ class FakeCore:
         #: held before that set and the stale reads still owed.
         self._stale_positions: dict[str, int] = {}
         self._held_position: dict[str, tuple[float, int]] = {}
+        #: ``Stage`` label -> ``[every, sets seen]`` for each of the two knobs
+        #: that take ``every``: only every ``every``-th set since the call owes
+        #: its misbehaviour; a label absent here owes it at every set.
+        self._stale_every: dict[str, list[int]] = {}
+        self._landings_every: dict[str, list[int]] = {}
         #: ``Stage`` label -> ``(offset_um, reads, sets)`` (``make_landings_off``;
         #: ``sets`` the sets still to owe them, ``None`` every set), and, per
         #: stage set since, the offset and the reads still owed at it: a label
@@ -559,7 +572,9 @@ class FakeCore:
             )
         self._stale_reads[(device, prop)] = reads
 
-    def make_positions_stale(self, label: str, *, reads: int) -> None:
+    def make_positions_stale(
+        self, label: str, *, reads: int, every: int | None = None
+    ) -> None:
         """Make a ``Stage`` read its previous position for ``reads`` reads after a set.
 
         The Ti2-E's Z drive read 4198.30 µm after a move to 4199.30 µm, the
@@ -576,22 +591,40 @@ class FakeCore:
         is F17 twice. How long the stand's stale read lasts was not measured, so
         the number is the test's.
 
+        ``every``, when given, is how often: only the ``every``-th,
+        ``2 * every``-th, ... ``setPosition(label, ...)`` counted from this call
+        owes the stale reads, and a set that does not owe them still ends what
+        the one before it owed (each set restarts the count, as without
+        ``every``). Measured at the Ti2-E: one Z read in 504 moves was stale
+        (#622, F17); a stale read owed after **every** move, with a late one
+        (``make_landings_off``) as often, made ``well-planes`` lose all 31
+        planes of its sweep, a shape no session ever saw (m1 §8, D4; measured
+        2026-12-18). A set that changes nothing is counted too. A new call
+        counts from itself, and one without ``every`` owes every set again.
+        ``None`` keeps every call as it was.
+
         Raises:
-            ValueError: ``reads`` is below 1, or ``label`` names no loaded
-                ``Stage`` device (an XY stage included): a misspelt label would
-                otherwise build a stand that reads fresh and a test that passes
-                whatever the code does (FM-119).
+            ValueError: ``reads`` is below 1, ``every`` is below 1 (a bool is
+                refused), or ``label`` names no loaded ``Stage`` device (an XY
+                stage included): a misspelt label would otherwise build a stand
+                that reads fresh and a test that passes whatever the code does
+                (FM-119).
         """
         if reads < 1:
             raise ValueError(
                 f"make_positions_stale: reads must be at least 1, got {reads}"
             )
+        _check_every("make_positions_stale", every)
         found = self._devices.get(label)
         if found is None or found.type != DeviceType.Stage:
             raise ValueError(
                 f"make_positions_stale: {label!r} names no loaded Stage device"
             )
         self._stale_positions[label] = reads
+        if every is None:
+            self._stale_every.pop(label, None)
+        else:
+            self._stale_every[label] = [every, 0]
 
     def make_landings_off(
         self,
@@ -600,6 +633,7 @@ class FakeCore:
         *,
         reads: int | None,
         sets: int | None = None,
+        every: int | None = None,
     ) -> None:
         """Make a ``Stage`` read ``offset_um`` from its position for ``reads`` reads after a set.
 
@@ -626,12 +660,24 @@ class FakeCore:
         (session 10, #1044), so a test names the move that misses by the sets
         before it. ``None``: every set owes them, as before.
 
+        ``every``, when given, is how often instead: only the ``every``-th,
+        ``2 * every``-th, ... set counted from this call owes them, and a set that
+        does not owe them still ends what the one before it owed (each set
+        restarts the count). Measured at the Ti2-E: 19 moves of 163 (about one
+        in 8, #838), and with this and a stale read (``make_positions_stale``)
+        owed after **every** move ``well-planes`` lost all 31 planes of its
+        sweep, a shape no session ever saw (m1 §8, D4; measured 2026-12-18).
+        ``every`` and ``sets`` are two ways to bound the same sets: both given
+        is refused. A new call counts from itself, and one without ``every``
+        owes every set again. ``None``: as before.
+
         Raises:
-            ValueError: ``reads`` or ``sets`` is below 1 (a bool is refused),
-                ``offset_um`` is not a finite number, or ``label`` names no
-                loaded ``Stage`` device (an XY stage included): a misspelt label
-                would otherwise build a stand that reads on target and a test
-                that passes whatever the code does (FM-119).
+            ValueError: ``reads``, ``sets`` or ``every`` is below 1 (a bool is
+                refused), ``every`` is given with ``sets``, ``offset_um`` is not
+                a finite number, or ``label`` names no loaded ``Stage`` device
+                (an XY stage included): a misspelt label would otherwise build a
+                stand that reads on target and a test that passes whatever the
+                code does (FM-119).
         """
         if reads is not None and (isinstance(reads, bool) or reads < 1):
             raise ValueError(
@@ -640,6 +686,12 @@ class FakeCore:
         if sets is not None and (isinstance(sets, bool) or sets < 1):
             raise ValueError(
                 f"make_landings_off: sets must be at least 1 or None, got {sets!r}"
+            )
+        _check_every("make_landings_off", every)
+        if every is not None and sets is not None:
+            raise ValueError(
+                "make_landings_off: every and sets both bound which sets owe the "
+                "off reads; give one of them"
             )
         if isinstance(offset_um, bool) or not math.isfinite(offset_um):
             raise ValueError(
@@ -652,6 +704,10 @@ class FakeCore:
                 f"make_landings_off: {label!r} names no loaded Stage device"
             )
         self._landings_off[label] = (float(offset_um), reads, sets)
+        if every is None:
+            self._landings_every.pop(label, None)
+        else:
+            self._landings_every[label] = [every, 0]
 
     def move_z_on_turn(
         self,
@@ -990,14 +1046,16 @@ class FakeCore:
         self._z[label] = self._held(label, float(z_um))
         reads = self._stale_positions.get(label)
         if reads is not None:
-            if self._z[label] == before:
-                self._held_position.pop(label, None)
-            else:
+            # Counted at every set, one that changes nothing included.
+            owes = _owes(self._stale_every, label)
+            if owes and self._z[label] != before:
                 self._held_position[label] = (before, reads)
+            else:
+                self._held_position.pop(label, None)
         # Each set restarts the count: what an earlier set still owed is gone.
         self._off_owed.pop(label, None)
         landing = self._landings_off.get(label)
-        if landing is not None:
+        if landing is not None and _owes(self._landings_every, label):
             offset_um, owed_reads, sets_left = landing
             self._off_owed[label] = (offset_um, owed_reads)
             if sets_left is not None:
@@ -1435,12 +1493,35 @@ class FakeCore:
         self._held_position.pop(label, None)
         self._landings_off.pop(label, None)
         self._off_owed.pop(label, None)
+        self._stale_every.pop(label, None)
+        self._landings_every.pop(label, None)
         for key in [k for k in self._stale_reads if k[0] == label]:
             del self._stale_reads[key]
             self._held_back.pop(key, None)
         for slot, named in self._slots.items():
             if named == label:
                 self._slots[slot] = ""
+
+
+def _check_every(knob: str, every: int | None) -> None:
+    """Refuse an ``every`` that is below 1 or a bool: ``True`` would read as 1."""
+    if every is not None and (isinstance(every, bool) or every < 1):
+        raise ValueError(f"{knob}: every must be at least 1 or None, got {every!r}")
+
+
+def _owes(counts: dict[str, list[int]], label: str) -> bool:
+    """Count one set of ``label`` and say whether it owes its misbehaviour.
+
+    ``counts`` holds ``[every, sets seen]`` for the labels registered with
+    ``every``; a label absent from it owes every set, as a knob without
+    ``every`` always did. The count starts at the call that registered it, so
+    the ``every``-th set after the call is the first to owe.
+    """
+    entry = counts.get(label)
+    if entry is None:
+        return True
+    entry[1] += 1
+    return entry[1] % entry[0] == 0
 
 
 def _complete(device: FakeDevice) -> None:
