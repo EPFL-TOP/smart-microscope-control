@@ -665,6 +665,87 @@ def test_doctor_on_the_rough_stand_names_each_misbehaviour_and_its_source(
 
 @pytest.mark.demo
 @pytest.mark.usefixtures("demo")
+def test_doctor_on_the_rough_stand_says_the_new_entries_and_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1070: the three entries, the plate on the stage and the depth of field the catalogue set
+    # in [sample], printed with `_say` so that the brackets of `[sample]` survive (FM-36).
+    monkeypatch.chdir(DEMO_SAMPLE_ROUGH_TOML.parent.parent)  # `-p ...` is a name
+
+    result = runner.invoke(app, ["doctor", "-p", "demo-sample-rough"])
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    for name in (
+        "forty-sharp-near-plane",
+        "offset-constant-per-plate",
+        "lock-refused-once",
+    ):
+        line = next(ln for ln in lines if ln.startswith(f"  on   {name}: "))
+        assert "(measured: " in line
+        assert "assumed: " in line
+    forty = next(ln for ln in lines if ln.startswith("  on   forty-sharp-near-plane"))
+    assert "[sample] depth_of_field_um" in forty
+    plate = next(
+        ln for ln in lines if ln.startswith("  on   offset-constant-per-plate")
+    )
+    assert "plate 1 is on the stage: 2026-12-15 C3, shift -66 µm" in plate
+    # The sample's own line says the depth of field the camera applies: the file has none, the
+    # catalogue sets it, and doctor reads the facade's profile, which has it (D10).
+    depth = next(ln for ln in lines if "the depth of field of an objective" in ln)
+    assert "'Nikon 40X Plan Fluor ELWD' 3 µm" in depth
+    assert result.output.index(depth) < result.output.index("Rough:")
+    # What is not faked yet is said with the issues that measured it.
+    assert "  not faked yet: " in result.output
+    for issue in ("#988", "#926", "#1049"):
+        assert issue in result.output
+    # The kind stand has no such line.
+    kind = runner.invoke(app, ["doctor", "-p", "demo-sample"])
+    assert "the depth of field of an objective" not in kind.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_doctor_names_the_second_plate_and_leaves_the_depth_of_field_off_when_named_off(
+    tmp_path: Path,
+) -> None:
+    text = DEMO_SAMPLE_ROUGH_TOML.read_text(encoding="utf-8")
+    assert "\nplate = 1" in text
+    assert "\noff = []" in text
+    copy = tmp_path / "rough-plate-2-without-the-depth.toml"
+    copy.write_text(
+        text.replace("\nplate = 1", "\nplate = 2").replace(
+            "\noff = []", '\noff = ["forty-sharp-near-plane"]'
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["doctor", "-p", str(copy)])
+
+    assert result.exit_code == 0, result.output
+    assert "plate 2 is on the stage: 2026-12-10 B3, shift +57 µm" in result.output
+    assert "  off  forty-sharp-near-plane: named in [rough] off" in result.output
+    assert "the depth of field of an objective" not in result.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_doctor_refuses_a_plate_beyond_the_catalogue_with_the_plates_listed(
+    tmp_path: Path,
+) -> None:
+    text = DEMO_SAMPLE_ROUGH_TOML.read_text(encoding="utf-8")
+    copy = tmp_path / "rough-plate-3.toml"
+    copy.write_text(text.replace("\nplate = 1", "\nplate = 3"), encoding="utf-8")
+
+    result = runner.invoke(app, ["doctor", "-p", str(copy)])
+
+    assert result.exit_code != 0
+    assert "[rough] plate is 3" in result.output
+    assert "2026-12-10 B3" in result.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 def test_doctor_says_off_for_a_misbehaviour_the_profile_names_in_rough_off(
     tmp_path: Path,
 ) -> None:

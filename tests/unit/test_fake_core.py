@@ -1636,3 +1636,266 @@ def test_set_offset_on_turn_refuses_an_unknown_label_a_missing_device_and_no_aut
     ):
         no_autofocus.set_offset_on_turn(FOUR, 9370.0)
     assert no_autofocus._turn_offset == {}
+
+
+# --- the scale that follows the turret (m1 §8 D8, #1070) ----------------------
+
+DEMO_FORTY = "Nikon 40X Plan Fluor ELWD"
+DEMO_TEN = "Nikon 10X S Fluor"
+DEMO_TWENTY = "Nikon 20X Plan Fluor ELWD"
+DEMO_SIZES = {DEMO_FORTY: 0.25, DEMO_TEN: 1.0, DEMO_TWENTY: 0.5}
+
+
+def test_pixel_size_follows_the_turret_and_reads_zero_for_a_label_not_listed() -> None:
+    core = FakeCore.demo_like()
+    # Off at construction: the one float, whatever the turret says.
+    core.setStateLabel("Objective", DEMO_FORTY)
+    assert core.getPixelSizeUm() == 1.0
+    core.make_pixel_size_follow("Objective", DEMO_SIZES)
+    reads = {}
+    for label in core.getStateLabels("Objective"):
+        core.setStateLabel("Objective", label)
+        reads[label] = core.getPixelSizeUm()
+    assert reads == {
+        DEMO_FORTY: 0.25,
+        DEMO_TEN: 1.0,
+        "Objective-2": 0.0,
+        DEMO_TWENTY: 0.5,
+        "Objective-4": 0.0,
+        "Objective-5": 0.0,
+    }
+
+
+def test_pixel_size_follow_reads_the_turret_live_and_the_single_float_is_not_used() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.make_pixel_size_follow("Objective", {DEMO_TEN: 1.0})
+    core.pixel_size_um = 7.0
+    core.setStateLabel("Objective", DEMO_TEN)
+    assert core.getPixelSizeUm() == 1.0
+    core.setStateLabel("Objective", DEMO_FORTY)
+    assert core.getPixelSizeUm() == 0.0
+    # A table replaced by a second call, not merged with the first.
+    core.make_pixel_size_follow("Objective", {DEMO_FORTY: 0.25})
+    assert core.getPixelSizeUm() == 0.25
+    core.setStateLabel("Objective", DEMO_TEN)
+    assert core.getPixelSizeUm() == 0.0
+
+
+def test_pixel_size_follow_still_raises_a_failing_cameras_entry_and_a_gone_turret_reads_zero() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.make_pixel_size_follow("Objective", DEMO_SIZES)
+    core.failing["Camera"] = RuntimeError("the camera is gone")
+    with pytest.raises(RuntimeError, match="the camera is gone"):
+        core.getPixelSizeUm()
+    del core.failing["Camera"]
+    core.setStateLabel("Objective", DEMO_FORTY)
+    assert core.getPixelSizeUm() == 0.25
+    # A turret that is unloaded has no position: unknown, never a guess.
+    core.unloadDevice("Objective")
+    assert core.getPixelSizeUm() == 0.0
+
+
+def test_pixel_size_table_refuses_a_negative_a_nan_and_a_bool_size() -> None:
+    core = FakeCore.demo_like()
+    for bad in (-0.25, math.nan, math.inf, -math.inf, True, False, "0.25"):
+        with pytest.raises(ValueError, match="size"):
+            core.make_pixel_size_follow("Objective", {DEMO_FORTY: bad})  # type: ignore[dict-item]
+    # A refused call leaves the single float in charge.
+    core.setStateLabel("Objective", DEMO_FORTY)
+    assert core.getPixelSizeUm() == 1.0
+    # Zero is MMCore's "no calibration", and is allowed.
+    core.make_pixel_size_follow("Objective", {DEMO_FORTY: 0.0})
+    assert core.getPixelSizeUm() == 0.0
+
+
+def test_pixel_size_table_refuses_a_misspelt_device_and_a_label_the_device_lacks() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    for device in ("Nope", "Z", "Core"):
+        with pytest.raises(ValueError, match="State device"):
+            core.make_pixel_size_follow(device, DEMO_SIZES)
+    with pytest.raises(ValueError, match="no position label"):
+        core.make_pixel_size_follow("Objective", {"Nikon 40x": 0.25})
+    core.setStateLabel("Objective", DEMO_TEN)
+    assert core.getPixelSizeUm() == 1.0
+    assert core.pixel_size_um == 1.0
+
+
+# --- the lock that follows a law (m1 §8 D11, #1070) ---------------------------
+
+LAW_INTERCEPT, LAW_SLOPE = -1179.7, 0.1575
+
+
+def test_autofocus_follows_the_law_and_a_plates_shift_moves_the_constant_by_that_shift() -> (
+    None
+):
+    reached = {}
+    for shift in (0.0, 57.0, -66.0):
+        core = FakeCore.demo_like()
+        core.make_autofocus_follow_a_law(LAW_INTERCEPT, LAW_SLOPE, shift_um=shift)
+        core.setAutoFocusOffset(7845.0)
+        core.enableContinuousFocus(True)
+        assert core.isContinuousFocusLocked() is True
+        reached[shift] = core.getPosition("Z")
+    assert reached[0.0] == pytest.approx(LAW_INTERCEPT + LAW_SLOPE * 7845.0, abs=0.01)
+    assert reached[57.0] - reached[0.0] == pytest.approx(57.0, abs=0.01)
+    assert reached[-66.0] - reached[0.0] == pytest.approx(-66.0, abs=0.01)
+
+
+def test_the_law_is_read_live_so_an_offset_set_moves_where_the_lock_drives_z() -> None:
+    core = FakeCore.demo_like()
+    core.make_autofocus_follow_a_law(LAW_INTERCEPT, LAW_SLOPE)
+    core.enableContinuousFocus(True)
+    core.setAutoFocusOffset(7845.0)
+    assert core.isContinuousFocusLocked() is True
+    first = core.getPosition("Z")
+    core.setAutoFocusOffset(7064.0)
+    assert core.isContinuousFocusLocked() is True
+    assert core.getPosition("Z") - first == pytest.approx(LAW_SLOPE * (7064 - 7845))
+    # The drive is set on the store: it never trips the Nikon quirk (FM-12), and
+    # it logs nothing of its own.
+    assert core.isContinuousFocusEnabled() is True
+    assert not any(line.startswith("setPosition") for line in core.log)
+
+
+def test_an_autofocus_that_is_off_follows_no_law() -> None:
+    core = FakeCore.demo_like()
+    core.make_autofocus_follow_a_law(LAW_INTERCEPT, LAW_SLOPE)
+    core.setAutoFocusOffset(7845.0)
+    assert core.isContinuousFocusLocked() is False
+    assert core.getPosition("Z") == 0.0
+
+
+def test_autofocus_law_refuses_a_zero_slope_and_a_non_finite_number() -> None:
+    core = FakeCore.demo_like()
+    for intercept, slope, shift in (
+        (LAW_INTERCEPT, 0.0, 0.0),
+        (math.nan, LAW_SLOPE, 0.0),
+        (math.inf, LAW_SLOPE, 0.0),
+        (LAW_INTERCEPT, math.nan, 0.0),
+        (LAW_INTERCEPT, -math.inf, 0.0),
+        (LAW_INTERCEPT, LAW_SLOPE, math.nan),
+        (LAW_INTERCEPT, LAW_SLOPE, math.inf),
+        (True, LAW_SLOPE, 0.0),
+        (LAW_INTERCEPT, True, 0.0),
+        (LAW_INTERCEPT, LAW_SLOPE, True),
+    ):
+        with pytest.raises(ValueError, match="make_autofocus_follow_a_law"):
+            core.make_autofocus_follow_a_law(
+                intercept,  # type: ignore[arg-type]
+                slope,  # type: ignore[arg-type]
+                shift_um=shift,  # type: ignore[arg-type]
+            )
+    # None of them registered a law.
+    assert core.autofocus_target_um is None
+    # A negative slope is a law (a drive that goes the other way); only 0 is not.
+    core.make_autofocus_follow_a_law(LAW_INTERCEPT, -LAW_SLOPE)
+    assert core.autofocus_target_um is not None
+
+
+def test_autofocus_law_needs_an_autofocus_in_its_slot() -> None:
+    core = FakeCore(
+        [FakeDevice("Z", DeviceType.Stage)],
+        focus="Z",
+    )
+    with pytest.raises(ValueError, match="AutoFocus slot"):
+        core.make_autofocus_follow_a_law(LAW_INTERCEPT, LAW_SLOPE)
+    assert core.autofocus_target_um is None
+
+
+# --- a lock that does not come (m1 §8 D12, #1070) -----------------------------
+
+
+def test_refuse_locks_refuses_the_next_n_switch_ons_from_off_and_the_one_after_locks() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.refuse_locks(2)
+    for _ in range(2):
+        core.enableContinuousFocus(True)
+        # Enabled, and never locked however often it is read.
+        assert core.isContinuousFocusEnabled() is True
+        assert [core.isContinuousFocusLocked() for _ in range(3)] == [False] * 3
+        core.enableContinuousFocus(False)
+        assert core.isContinuousFocusEnabled() is False
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+    # And as ever after: a later switch-on locks too.
+    core.enableContinuousFocus(False)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+
+
+def test_refuse_locks_counts_switch_ons_not_calls() -> None:
+    core = FakeCore.demo_like()
+    core.refuse_locks(1)
+    # A switch-off of what is off counts nothing: the first switch-on is refused.
+    core.enableContinuousFocus(False)
+    core.enableContinuousFocus(True)
+    # A call that finds it on counts nothing either, and does not lock it.
+    core.enableContinuousFocus(True)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is False
+    # Until it is switched off, then the next switch-on locks.
+    core.enableContinuousFocus(False)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+
+
+def test_a_refused_lock_drives_nothing_and_a_z_move_ends_it() -> None:
+    core = FakeCore.demo_like()
+    core.make_autofocus_follow_a_law(LAW_INTERCEPT, LAW_SLOPE)
+    core.setAutoFocusOffset(7845.0)
+    core.refuse_locks(1)
+    core.setPosition("Z", 3.0)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is False
+    assert core.getPosition("Z") == 3.0
+    # The Nikon quirk (FM-12) switches the autofocus off on a Z move: that ends
+    # the refused one, and the count of refusals is spent.
+    core.setPosition("Z", 4.0)
+    assert core.isContinuousFocusEnabled() is False
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+    assert core.getPosition("Z") == pytest.approx(LAW_INTERCEPT + LAW_SLOPE * 7845.0)
+
+
+def test_refuse_locks_zero_is_the_default_and_a_new_call_replaces_the_count() -> None:
+    core = FakeCore.demo_like()
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+    core.enableContinuousFocus(False)
+    core.refuse_locks(3)
+    core.refuse_locks(1)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is False
+    core.enableContinuousFocus(False)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+    core.enableContinuousFocus(False)
+    core.refuse_locks(0)
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+
+
+def test_refuse_locks_refuses_a_bool_and_a_negative_count() -> None:
+    core = FakeCore.demo_like()
+    for bad in (True, False, -1, 1.0, "1"):
+        with pytest.raises(ValueError, match="refuse_locks"):
+            core.refuse_locks(bad)  # type: ignore[arg-type]
+    core.enableContinuousFocus(True)
+    assert core.isContinuousFocusLocked() is True
+
+
+def test_unloading_the_autofocus_forgets_a_refused_lock() -> None:
+    core = FakeCore.demo_like()
+    core.refuse_locks(1)
+    core.enableContinuousFocus(True)
+    core.unloadDevice("Autofocus")
+    assert core.isContinuousFocusLocked() is False
+    assert core._refused_on == set()

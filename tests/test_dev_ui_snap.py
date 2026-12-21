@@ -288,6 +288,8 @@ def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
         # The module is the `snap` fixture's, registered under this name when it loads.
         "sample": sys.modules["ui_snap_script"].DEMO_SAMPLE,
         "holds_a_lock": True,
+        # Whether its first lock does not come (``Stand.first_lock_refused``, #1070).
+        "first_lock_refused": False,
         # Where `tool-marks`' click placed each well's mark (``Stand.mark_taps``).
         "mark_taps": {},
         "viewport": (1280, 800),
@@ -682,7 +684,9 @@ def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop
     # `tool-going-scan`'s STOP comes and there is no Resume for `tool-well-mosaic` to press: its
     # first run timed out ten seconds on the button and left the three after it `needs ...`.
     # The six (the shift view's two came with #1056) are named with that reason, never dropped,
-    # and every other state of the page and of the tool is as on `demo-sample`.
+    # and every other state of the page and of the tool is as on `demo-sample`, but `tool-dry-end`,
+    # which #1070's walk found a dry run that stops at the map's engage (#1132): named with its own
+    # reason.
     stop_states = (
         "tool-well-mosaic",
         "tool-going-offline",
@@ -698,12 +702,66 @@ def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop
     assert [(p.name, p.reachable, p.reason) for p in rough] == [
         (p.name, False, snap.SCAN_ENDS_BEFORE_STOP)
         if p.name in stop_states
+        else (p.name, False, snap.DRY_RUN_STOPS_AT_THE_MAP)
+        if p.name == "tool-dry-end"
         else (p.name, p.reachable, p.reason)
         for p in sample
     ]
     # The reason says what happens, and a stand that is not in the set keeps them.
     assert "ends before the STOP" in snap.SCAN_ENDS_BEFORE_STOP
     assert all(p.reachable for p in sample if p.name in stop_states)
+    assert next(p for p in sample if p.name == "tool-dry-end").reachable
+
+
+def test_the_rough_stand_names_the_dry_end_state_it_no_longer_reaches_with_its_issue(
+    snap,
+) -> None:
+    # #1070's walk of the tool on `demo-sample-rough`: the dry run stopped at the map's engage,
+    # a stand that declares `engage_drives_z_to_offset` (the Ti2-E's key) refusing a lock that
+    # only repeats a lock, at the offset's floor, with nothing to lock by hand in a dry run. The
+    # state is named with the issue that follows it, never dropped, and only on that stand.
+    assert snap.STAND_CANNOT["demo-sample-rough"] == {
+        "tool-dry-end": snap.DRY_RUN_STOPS_AT_THE_MAP
+    }
+    assert "#1132" in snap.DRY_RUN_STOPS_AT_THE_MAP
+    assert "engage_drives_z_to_offset" in snap.DRY_RUN_STOPS_AT_THE_MAP
+    assert snap.DRY_RUN_STOPS_AT_THE_MAP.isascii()
+    for other in ("demo-sample", "demo-zeiss"):
+        again = snap.plan_states(other, results=True)
+        assert snap.DRY_RUN_STOPS_AT_THE_MAP not in [p.reason for p in again]
+
+
+def test_the_rough_stands_dry_run_refuses_the_maps_engage_which_is_why_tool_dry_end_is_named(
+    snap,
+) -> None:
+    # The fact behind `DRY_RUN_STOPS_AT_THE_MAP` (#1132), measured on the rough profile and a copy
+    # of it: the refusal is the declaration's, not a misbehaviour of the catalogue's (every entry
+    # off refuses too). `demo-sample`, which declares none, engages (its state is reached: the
+    # demo adapters are not loaded here). A stand that fixes it turns this red, and the state is
+    # then reached by the walk again.
+    from smc.hardware import Microscope
+    from smc.hardware.capabilities import Autofocus
+    from smc.hardware.errors import SafetyRefusedError
+    from smc.hardware.profile import Profile
+    from smc.testing.rough_stand import NIKON_TI2
+
+    rough = Profile.load(snap.PROFILES_DIR / "demo-sample-rough.toml")
+    assert rough.rough is not None
+    assert rough.autofocus.engage_drives_z_to_offset is True
+    every_entry_off = rough.model_copy(
+        update={
+            "rough": rough.rough.model_copy(
+                update={"off": tuple(entry.name for entry in NIKON_TI2)}
+            )
+        }
+    )
+    for profile in (rough, every_entry_off):
+        stand = Microscope.open(profile, dry_run=True)
+        try:
+            with pytest.raises(SafetyRefusedError, match="only repeats a lock"):
+                stand.require(Autofocus).engage(first_lock=False)
+        finally:
+            stand.close()
 
 
 def test_the_rough_stands_xy_moves_at_once_which_is_why_a_stop_cannot_catch_its_scan(
@@ -1245,7 +1303,8 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
         "tool-mark-driven",
     ]
     assert snap.STAND_CANNOT == {
-        "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE}
+        "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE},
+        "demo-sample-rough": {"tool-dry-end": snap.DRY_RUN_STOPS_AT_THE_MAP},
     }
     # Without the chain, and after a chain that failed, the rest is as on `demo-sample`.
     for results, failure in ((False, None), (True, "cells exited 1: no detector")):
@@ -5154,6 +5213,103 @@ def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to
     assert "did not read 'autofocus locked' within 240 s" in str(caught.value)
     assert "autofocus on, not locked" in str(caught.value)
     assert slow.now == pytest.approx(240.0, abs=0.5)
+
+
+LOCK_CLICK = "click:Lock the autofocus"
+OFF_STRIP = "XY (0, 0) µm | Z 0 µm | autofocus off"
+LOCKED_STRIP = "XY (0, 0) µm | Z 0 µm | autofocus locked"
+
+
+def test_wait_for_the_lock_presses_again_when_the_lock_did_not_come_only_on_the_rough_stand(
+    snap, monkeypatch
+) -> None:
+    # m1 §8 D9, #1045 F19, #1070: the first lock of the rough stand does not come; the tool draws
+    # no line of it on the focus screen, only the strip reading `autofocus off` again, so the
+    # walk presses *Lock the autofocus* once more once the strip has read off for as long as the
+    # refusal takes (6 s here, 3 times the profile's 2 s), and goes on when the strip reads locked.
+    assert {"demo-sample-rough"} == snap.FIRST_LOCK_REFUSED_STANDS
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(clock=clock, panes=[[OFF_STRIP, "Turn the focus knob"]])
+    page.on_click[snap.TOOL_LOCK] = lambda: page.script.__setitem__(
+        slice(None), [[LOCKED_STRIP, "Turn the focus knob"]]
+    )
+
+    snap._wait_for_the_lock(page, _fake_stand(first_lock_refused=True))
+
+    assert page.order == [LOCK_CLICK]
+    # Not before the refusal could have run: the strip read off for 6 s, a poll apart.
+    assert sum(page.waits) / 1000.0 >= snap.TOOL_LOCK_REFUSED_AFTER_S
+    assert snap.TOOL_LOCK_REFUSED_AFTER_S >= 3 * 2.0
+    assert snap.TOOL_AUTOFOCUS_OFF in OFF_STRIP
+
+    # A stand whose first lock comes (demo-sample) is not pressed again however long the strip
+    # reads off: it ends at the scan's bound with the strip said, and no second press.
+    slow = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", slow.namespace())
+    kind = _ToolPage(clock=slow, panes=[[OFF_STRIP]])
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._wait_for_the_lock(kind, _fake_stand())
+    assert "autofocus off" in str(caught.value)
+    assert kind.order == []
+    assert "demo-sample" not in snap.FIRST_LOCK_REFUSED_STANDS
+
+
+def test_wait_for_the_lock_presses_the_rough_stands_lock_once_more_never_a_third_time(
+    snap, monkeypatch
+) -> None:
+    # The second press is the operator's, once: a lock that still does not come is the walk's
+    # failure at the scan's bound, said with the strip, and is not pressed a third time.
+    slow = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", slow.namespace())
+    stuck = _ToolPage(clock=slow, panes=[[OFF_STRIP]])
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._wait_for_the_lock(stuck, _fake_stand(first_lock_refused=True))
+
+    assert stuck.order == [LOCK_CLICK]
+    assert "did not read 'autofocus locked' within 240 s" in str(caught.value)
+    assert slow.now == pytest.approx(240.0, abs=0.5)
+
+    # A strip that reads the autofocus searching (on, not locked) is the refusal still running:
+    # nothing is pressed over it; and a lock that came by itself is not pressed again.
+    searching = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", searching.namespace())
+    running = _ToolPage(clock=searching, panes=[["Z 0 µm | autofocus on, not locked"]])
+    with pytest.raises(snap.ChainFailedError):
+        snap._wait_for_the_lock(running, _fake_stand(first_lock_refused=True))
+    assert running.order == []
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    came = _ToolPage(
+        clock=clock,
+        panes=[[OFF_STRIP], [OFF_STRIP], [LOCKED_STRIP]],
+    )
+    snap._wait_for_the_lock(came, _fake_stand(first_lock_refused=True))
+    assert came.order == []
+
+
+def test_the_stand_gets_first_lock_refused_from_the_stands_name(snap) -> None:
+    # `Stand` is built at two places from the name of the stand served; a stand of the set has it.
+    source = Path(snap.__file__).read_text(encoding="utf-8")
+    assert (
+        source.count("first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS") == 2
+    )
+    assert snap.Stand.__dataclass_fields__["first_lock_refused"].default is False
+
+
+def test_the_rough_stands_first_lock_is_refused_once_which_is_why_the_walk_presses_twice(
+    snap,
+) -> None:
+    # `FIRST_LOCK_REFUSED_STANDS` is a fact about the rough stand's catalogue (m1 §8 D9): the
+    # entry is on in the profile the stand is served from. A stand whose first lock comes turns
+    # this red, and the walk's second press is then a press too many.
+    from smc.hardware.profile import Profile
+
+    profile = Profile.load(snap.PROFILES_DIR / "demo-sample-rough.toml")
+    assert profile.rough is not None
+    assert "lock-refused-once" not in profile.rough.off
+    assert "demo-sample-rough" in snap.FIRST_LOCK_REFUSED_STANDS
 
 
 def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(

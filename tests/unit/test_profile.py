@@ -1839,7 +1839,10 @@ def test_demo_sample_toml_writes_every_sample_key() -> None:
     # left out draws the module's bright cells, which the tests that set it rely on, m5 §34 D14),
     # and so are the wells' planes and the lock that follows the offset (every well at Z 0 and a
     # lock that holds Z, the stand the shipped walks run on, m5 §30.13 D66, D67), and the
-    # sample's drift (a still sample, timelapse §2.5 D10).
+    # sample's drift (a still sample, timelapse §2.5 D10). ``depth_of_field_um`` is not in the
+    # file at all, commented or not: a key written there could not be switched off by
+    # ``[rough] off``, so the rough stand's catalogue sets it and ``demo-sample`` has every
+    # objective blur as it always did (m1 §8 D10, #1070); ``profiles/README.md`` documents it.
     text = DEMO_SAMPLE_TOML.read_text(encoding="utf-8")
     written = set(profile_module.tomllib.loads(text)["sample"])
     commented = {
@@ -1854,9 +1857,12 @@ def test_demo_sample_toml_writes_every_sample_key() -> None:
         "embryo_radius_um",
         "embryo_intensity",
     }
-    assert written == set(SampleSection.model_fields) - commented
+    left_out = {"depth_of_field_um"}
+    assert written == set(SampleSection.model_fields) - commented - left_out
     for key in sorted(commented):
         assert f"\n# {key} = " in text
+    for key in sorted(left_out):
+        assert key not in text
 
 
 def test_a_sample_table_is_refused_with_a_micromanager_config(tmp_path: Path) -> None:
@@ -1965,7 +1971,9 @@ def test_the_smallest_cell_radius_is_the_renderers_smallest_spot() -> None:
 _BOOLEAN_FOR = {"a1_center_xy_um": "[true, 0]"}
 #: ``objective_shift_um`` is a table of pairs: its booleans are refused in a test of
 #: its own, below; ``well_plane_um`` is a table of wells, whose booleans are refused in
-#: ``test_profile_well_planes.py``, and ``lock_follows_offset`` is a boolean.
+#: ``test_profile_well_planes.py``, ``depth_of_field_um`` is a table of objectives, whose
+#: booleans are refused in ``test_profile_sample_depth.py``, and ``lock_follows_offset`` is a
+#: boolean.
 _NUMERIC_SAMPLE_KEYS = [
     key
     for key in SampleSection.model_fields
@@ -1976,6 +1984,7 @@ _NUMERIC_SAMPLE_KEYS = [
         "objective_shift_um",
         "condenser",
         "well_plane_um",
+        "depth_of_field_um",
         "lock_follows_offset",
     )
 ]

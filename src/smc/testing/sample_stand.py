@@ -22,6 +22,15 @@ Two keys of ``[sample]`` make it less flat, both off as shipped (m5 §30.13 D66,
 makes the demo's autofocus hold Z at its offset's plane, as PFS holds the plate's bottom
 (``SampleLock``). Together they are the stand on which a tool that finds each well's
 plane can be seen working.
+
+A third, ``depth_of_field_um`` (m1 §8 D7, #1070), gives an objective a depth of field of
+its own: a frame under it is blurred by ``SHARP_BLUR_PX`` px at that distance from the
+well's plane, and by one more pixel for each half of it beyond, where an objective with no
+entry blurs one pixel per ``DEFAULT_UM_PER_BLUR_PX`` µm as every frame always has. The
+Ti2-E's 40x is sharp over a few µm, so that its frames are blurred where the 10x's are not,
+and the operator focuses it by eye (#1049): ``demo-sample-rough``'s catalogue sets it.
+``StandSampleCamera`` reads the turret to know which depth applies, once per frame and only
+when this table or the objectives' shifts name an objective.
 """
 
 from __future__ import annotations
@@ -55,7 +64,12 @@ from smc.hardware.roles import Role
 from smc.plugins.plate_registration.algorithm import suggested_refs
 from smc.plugins.slots import WellRef, normalise_well, well_geometry
 from smc.plugins.slots.plate import plate_definition
-from smc.testing.synthetic import TEXTURE_TILE_UM, Blob, PlateSample
+from smc.testing.synthetic import (
+    DEFAULT_UM_PER_BLUR_PX,
+    TEXTURE_TILE_UM,
+    Blob,
+    PlateSample,
+)
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -66,6 +80,7 @@ __all__ = [
     "DOUBLET_OFFSET",
     "EMBRYO_DRAWS",
     "EMBRYO_REACH",
+    "SHARP_BLUR_PX",
     "SampleLock",
     "StandSampleCamera",
     "centred_a1_um",
@@ -94,6 +109,11 @@ DOUBLET_OFFSET = 0.8
 EMBRYO_REACH = 0.6
 #: The draws one embryo gets to find a place apart from the well's other embryos.
 EMBRYO_DRAWS = 100
+#: How many pixels a frame is blurred by at an objective's depth of field (m1 §8 D9): the
+#: ``[sample] depth_of_field_um`` of an objective is the Z distance from the well's plane at
+#: which the blur is this, and it grows in proportion beyond. Chosen: a stand-in for defocus,
+#: never a measurement of an objective's optics.
+SHARP_BLUR_PX = 2.0
 #: The only library whose camera this module replaces the pixels of.
 _DEMO_CAMERA_LIBRARY = "DemoCamera"
 
@@ -301,8 +321,9 @@ def sample_refs(
 def sample_lines(section: SampleSection, *, mirrored: bool = False) -> tuple[str, ...]:
     """What ``smc doctor`` says about the sample: what it is and what it is not.
 
-    Three lines, and a fourth when the objectives are offset (``[sample]
-    objective_shift_um``), printed with ``_say`` and never as markup (FM-36).
+    Three lines, and more when the table says what makes the sample less flat or
+    the objectives differ (``[sample] objective_shift_um``, ``well_plane_um``,
+    ``depth_of_field_um``...), printed with ``_say`` and never as markup (FM-36).
     ASCII apart from ``µ`` and ``°``, which cp1252 has: a redirected doctor on
     Windows prints them (FM-20). ``mirrored`` is the stand's layout, which places
     A1 when the table does not (m3 §35 D10).
@@ -342,6 +363,16 @@ def sample_lines(section: SampleSection, *, mirrored: bool = False) -> tuple[str
             f"{well} {plane:+.1f} µm" for well, plane in section.well_plane_um.items()
         )
         extra.append(f"  the wells' planes: {named}")
+    if section.depth_of_field_um:
+        depths = ", ".join(
+            f"'{label}' {depth:g} µm"
+            for label, depth in section.depth_of_field_um.items()
+        )
+        extra.append(
+            f"  the depth of field of an objective is stated for {depths}: its frame is "
+            f"blurred by {SHARP_BLUR_PX:g} px that far from the well's plane and more "
+            "beyond; every other objective blurs 1 px per 10 µm"
+        )
     if section.lock_follows_offset:
         extra.append(
             "  the autofocus's lock holds Z at its offset divided by the objective's "
@@ -399,6 +430,12 @@ class StandSampleCamera:
             render takes the stage at its position minus that, after the
             objective's shift, so an object of the plate is imaged at its position
             plus the drift. ``(0, 0)`` changes no frame.
+        depth_of_field_um: Turret label -> the Z distance from the well's plane at which a
+            frame under that objective is blurred by ``SHARP_BLUR_PX`` pixels (m1 §8 D9);
+            beyond it the blur grows in proportion, as ``PlateSample.render``'s
+            ``um_per_blur_px`` is ``depth / SHARP_BLUR_PX`` there. A label with no entry
+            keeps the 10 µm per pixel every frame had. Empty or ``None``: the turret is
+            never read for it and every frame is blurred as it was.
 
     Attributes:
         clock: The drift's clock, seconds; by default the seconds since the camera
@@ -417,6 +454,7 @@ class StandSampleCamera:
         objective_shift_um: Mapping[str, tuple[float, float]] | None = None,
         well_plane_um: Mapping[str, float] | None = None,
         drift_um_per_s: tuple[float, float] = (0.0, 0.0),
+        depth_of_field_um: Mapping[str, float] | None = None,
     ) -> None:
         self._microscope = weakref.ref(microscope)
         self._sample = sample
@@ -425,6 +463,7 @@ class StandSampleCamera:
         self._mirrored = mirrored
         # A copy: a profile's table is not edited through the camera.
         self._shift_um = dict(objective_shift_um) if objective_shift_um else {}
+        self._depth_um = dict(depth_of_field_um) if depth_of_field_um else {}
         # Normalised as the profile normalises them; a camera built by hand may name `b3`.
         self._planes_um = {
             normalise_well(well): float(plane)
@@ -471,9 +510,19 @@ class StandSampleCamera:
             )
         position = microscope.require(XYStage).position_um()
         at_x_um, at_y_um = position.x_um, position.y_um
+        # The turret is read once for the shift and the depth of field together, and not at
+        # all when neither table has an entry: a read it does not need is one more way for a
+        # snap to fail.
+        objective_read: list[str] = []
+
+        def objective_in_place() -> str:
+            if not objective_read:
+                objective_read.append(_objective_in_place(microscope))
+            return objective_read[0]
+
         if self._shift_um:
             shift_x_um, shift_y_um = self._shift_um.get(
-                _objective_in_place(microscope), (0.0, 0.0)
+                objective_in_place(), (0.0, 0.0)
             )
             at_x_um -= shift_x_um
             at_y_um -= shift_y_um
@@ -488,6 +537,11 @@ class StandSampleCamera:
         z_stage = microscope.get(ZStage)
         z_um = 0.0 if z_stage is None else z_stage.position_um()
         exposure_ms = self._inner.exposure_ms()
+        um_per_blur_px = DEFAULT_UM_PER_BLUR_PX
+        if self._depth_um:
+            depth_um = self._depth_um.get(objective_in_place())
+            if depth_um is not None:
+                um_per_blur_px = depth_um / SHARP_BLUR_PX
         self._warn_if_the_texture_aliases(pixel_size_um)
         with self._render_lock:
             try:
@@ -505,6 +559,7 @@ class StandSampleCamera:
                     camera_rotation_deg=self._rotation_deg,
                     mirrored=self._mirrored,
                     exposure_ms=exposure_ms,
+                    um_per_blur_px=um_per_blur_px,
                 )
             except ValueError as exc:
                 raise HardwareError(
@@ -797,6 +852,7 @@ def install_sample(microscope: Microscope, section: SampleSection) -> StandSampl
         objective_shift_um=dict(section.objective_shift_um),
         well_plane_um=dict(section.well_plane_um),
         drift_um_per_s=section.drift_um_per_s,
+        depth_of_field_um=dict(section.depth_of_field_um),
     )
     microscope.override(Camera, camera)
     if section.lock_follows_offset:
