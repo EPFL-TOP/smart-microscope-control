@@ -46,7 +46,7 @@ from smc.plugins.slots import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from smc.hardware.microscope import Microscope
     from smc.run.document import FieldEdits, RunDocument
@@ -58,6 +58,7 @@ __all__ = [
     "edits_belong_to",
     "problem_lines",
     "proposal_bounds",
+    "wells_geometry",
 ]
 
 _NAME = "fields-edit"
@@ -209,10 +210,21 @@ def _geometry(
     plan: ScanPlanResult | None, route: RouteResult
 ) -> dict[str, WellGeometry]:
     """The geometry of each well of the route that the plan's plate holds; none without a plan."""
+    return wells_geometry(plan, (p.well for p in route.positions))
+
+
+def wells_geometry(
+    plan: ScanPlanResult | None, wells: Iterable[str]
+) -> dict[str, WellGeometry]:
+    """The geometry of each of ``wells`` that the plan's plate holds, in their order; none without a plan.
+
+    The tool's editor reads the same wells as this plugin (m5 §36.2 D7), so that a
+    field it draws outside the allowed area is the one this plugin says is outside.
+    """
     if plan is None:
         return {}
     geometry: dict[str, WellGeometry] = {}
-    for well in dict.fromkeys(p.well for p in route.positions):
+    for well in dict.fromkeys(wells):
         try:
             geometry[well] = well_geometry(plan.plate_plan, well)
         except ValueError:

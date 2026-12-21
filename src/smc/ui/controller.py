@@ -269,6 +269,8 @@ from smc.ui.well_mosaic import WellMosaics
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
     from smc.hardware.profile import HolderSection
+    from smc.run import FieldEdits
+    from smc.ui.field_editor import FieldVisit
 
 __all__ = [
     "CALIBRATE_FIELDS",
@@ -2030,14 +2032,66 @@ class PlatePage:
             page=self._hooks,
         )
 
-    def choose_again(self, wall_margin_um: float) -> None:
+    def choose_again(self, wall_margin_um: float, *, drop_edits: bool = False) -> None:
         """*Choose again* with the band the operator typed: ``route`` again, alone, at the recipe's question of the fields (``StandSession.choose_again``, m5 §34 D4).
+
+        ``drop_edits`` is the second press that throws the edits of the fields away (m5
+        §36.2 D14).
 
         Raises:
             RuntimeError: As ``StandSession.choose_again``: an activity goes, or the page is
                 closed. Every other refusal is the strip's outcome.
         """
-        self._session.choose_again(wall_margin_um, page=self._hooks)
+        self._session.choose_again(
+            wall_margin_um, page=self._hooks, drop_edits=drop_edits
+        )
+
+    # The field editor at the 40x (m5 §36): each forwards to the session with this page's
+    # hooks; every refusal but busy, Live and closed is the strip's outcome.
+
+    def field_edits(self) -> tuple[FieldEdits | None, str | None]:
+        """``StandSession.field_edits``: the document's edits of the fields, read now."""
+        return self._session.field_edits()
+
+    def field_visit(self) -> FieldVisit | None:
+        """``StandSession.field_visit``: the editor's latest visit."""
+        return self._session.field_visit()
+
+    def visit_field(self, name: str) -> None:
+        """``StandSession.visit_field``: go to the field ``name`` and take its frame."""
+        self._session.visit_field(name, page=self._hooks)
+
+    def visit_point(self, well: str, x_um: float, y_um: float) -> None:
+        """``StandSession.visit_point``: go to a point of ``well`` off every field."""
+        self._session.visit_point(well, x_um, y_um, page=self._hooks)
+
+    def recentre_field(
+        self, name: str, dx_um: float, dy_um: float, *, frame_number: int | None
+    ) -> None:
+        """``StandSession.recentre_field``: move the field by a click or an arrow."""
+        self._session.recentre_field(
+            name, dx_um, dy_um, frame_number=frame_number, page=self._hooks
+        )
+
+    def delete_field(self, name: str) -> None:
+        """``StandSession.delete_field``: delete the field and visit the next."""
+        self._session.delete_field(name, page=self._hooks)
+
+    def add_field_here(self) -> None:
+        """``StandSession.add_field_here``: add a field where the stage is."""
+        self._session.add_field_here(page=self._hooks)
+
+    def undo_field_edit(self) -> None:
+        """``StandSession.undo_field_edit``: undo the last edit of the fields."""
+        self._session.undo_field_edit(page=self._hooks)
+
+    def redo_field_edit(self) -> None:
+        """``StandSession.redo_field_edit``: redo the last edit undone."""
+        self._session.redo_field_edit(page=self._hooks)
+
+    def retake_field(self) -> None:
+        """``StandSession.retake_field``: the frame taken again where the stage is."""
+        self._session.retake_field(page=self._hooks)
 
     def focus_first_again(self) -> None:
         """*Focus {first} again* at another well's plane question: the recipe from the question, its questions started again (``StandSession.focus_first_again``, m5 §30.13.8 D90).

@@ -22,16 +22,20 @@ import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from smc.data.draw import Canvas
 from smc.plugins.fields_edit.algorithm import FieldProblem
 from smc.plugins.geometry import Matrix2, footprint, pixel_of_stage, stage_of_pixel
 from smc.plugins.slots import RouteResult, WellGeometry
-from smc.ui.image_view import Overlay
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.well_choice import BAND_COLOUR, FIELD_COLOUR, band_rings
 from smc.ui.well_mosaic import drawn_point
+
+if TYPE_CHECKING:
+    # Only the type: the session imports this module, and it never imports Panel
+    # (m5 §29.2 D1); the two functions that build overlays import it where they run.
+    from smc.ui.image_view import Overlay
 
 __all__ = [
     "ACTIONS",
@@ -59,8 +63,13 @@ __all__ = [
     "LIGHT_LINE",
     "LIVE_LABEL",
     "NEXT_LABEL",
+    "NOTHING_TO_REDO",
+    "NOTHING_TO_UNDO",
     "NOT_AT_THE_FIELDS",
+    "NOT_IN_THE_LIST",
     "NOT_IN_THE_WELL",
+    "NOT_REACHED",
+    "NOT_THERE",
     "NO_FIELD_LEFT",
     "NO_PROBLEM",
     "NO_SHIFT_LINE",
@@ -170,6 +179,20 @@ NOT_AT_THE_FIELDS: Final = (
     "The fields are looked at only at the recipe's question of the fields"
 )
 DRY_RUN_NO_WALK: Final = "The fields are not looked at in a dry run: nothing moves"
+NOTHING_TO_UNDO: Final = "No edit of the fields to undo"
+NOTHING_TO_REDO: Final = "No edit of the fields to redo"
+#: A name the list no longer holds (another tab deleted it, an undo removed it).
+NOT_IN_THE_LIST: Final = "{name} is not in the list of the fields any more"
+#: A recentre or a nudge while the stage is not at the field shown (its visit did not
+#: reach, or the stage was moved since): an edit there would not be the field the user saw.
+NOT_THERE: Final = (
+    "The stage is not at {name}: press N or P, or click it on the well's picture, to go "
+    "there again"
+)
+#: A visit that ended at another place than its target, with the distance.
+NOT_REACHED: Final = (
+    "the stage stopped {miss:.1f} um from the field: no edit was written"
+)
 BUSY: Final = "Still going to {name}"
 PROBLEMS_LEFT: Final = "{overlaps} overlaps and {outside} fields outside the allowed area are left: {names}"
 NO_PROBLEM: Final = "No overlap; every field inside the allowed area"
@@ -299,6 +322,8 @@ def frame_layers(
     ``pixel_size_um`` is the shown frame's: the layers are in its pixels whether it is known
     or not (the view scales them), and an unknown size (0) draws them as well.
     """
+    from smc.ui.image_view import Overlay
+
     del pixel_size_um  # the layers are in pixels either way; the view scales them
     dx, dy = shift_um if shift_um is not None else (0.0, 0.0)
     centre = visit.reached_um if visit.reached_um is not None else visit.target_um
@@ -366,6 +391,8 @@ def map_layers(
     Raises:
         ValueError: ``band_um`` is negative or not finite (``outline_of``'s refusal).
     """
+    from smc.ui.image_view import Overlay
+
     overlapping = {p.name for p in problems if p.kind == "overlap"} | {
         p.other for p in problems if p.kind == "overlap" and p.other is not None
     }
