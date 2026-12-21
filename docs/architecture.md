@@ -112,7 +112,8 @@ src/smc/
   run/
     document.py           the run document: stages, slots, staleness  (M3)
     files.py              atomic writes, tokens and run-folder paths  (M3)
-  testing/                FakeCore, the fake MTB, the demo-sample and replay stands, fixtures
+  testing/                FakeCore, the fake MTB, the demo-sample, rough demo-sample (the
+                          Ti2-E's misbehaviours on, m1 §8) and replay stands, fixtures
   ui/                     the plate page, a view over plugins: session.py (no Panel; the
                           stand between Connect and Disconnect, one activity at a time,
                           STOP, Live, the runs: what the bench and the tool are built
