@@ -448,7 +448,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     # The seventeen steps, each ended done once; the five answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 10)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 11)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
     assert len(summary.steps) == 17
@@ -545,7 +545,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v10"
+    assert printed[0] == "recipe plate-to-nis v11"
     rows = [line for line in printed[2:-2] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
     assert " min, asks answered: 5 (" in printed[-2]

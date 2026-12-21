@@ -129,6 +129,13 @@ halfway. In version 10 the profile's ``[recipe] measure_objective_shift = false`
 ``SKIP_AT_THE_SCAN``, D8), since nothing then reads them, and the first ask names no turn to
 the scan objective.
 
+**Version 11** (#1074, m5 §36) lets the operator look at the fields at the 40x and edit them in
+the tool at the question ``choice``: the edits are the run document's ``field_edits``, the
+``route`` record stays the selector's proposal, and the step ``export`` runs ``fields-edit``
+before ``nis-export`` (D4), so the list written is the proposal with the edits applied, and with
+no edit the proposal itself. No question, step or key is added: the editor is a mode of the
+``choice`` screen. A timeline of version 10 is another recipe's.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -1167,9 +1174,21 @@ def done_notes(
     return tuple(notes)
 
 
+def _proposal_unusable(facts: RecipeFacts) -> str | None:
+    """Why the selector's proposal, the latest ``route`` record other than ``fields-edit``'s, cannot be read (m5 §36 D4).
+
+    The steps ``fields`` and ``choice`` close on the proposal, not on the list: a
+    ``fields-edit`` that failed at ``export`` (edits of another choice) would otherwise
+    reopen ``fields`` and run ``route`` again over the operator's edits.
+    """
+    return facts.document.unusable(
+        "route", profile=facts.profile, dry_run=facts.dry_run, reader="fields-edit"
+    )
+
+
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=10,
+    version=11,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -1375,7 +1394,7 @@ PLATE_TO_NIS = Recipe(
                     failed_words=_fields_failed,
                 ),
             ),
-            lambda f: f.unusable("route"),
+            _proposal_unusable,
         ),
         # Version 8 (m5 §34 D1): the one question of the recipe's end. The operator checks the
         # fields on each well, may choose again with another band (``route`` alone, the tool's
@@ -1385,12 +1404,14 @@ PLATE_TO_NIS = Recipe(
             "choice",
             lambda f: "The fields checked on each well",
             (parts_ask(CHOICE_ASK, lambda f: ASK_CHOICE.format(scan=_scan(f))),),
-            lambda f: f.unusable("route"),
+            _proposal_unusable,
         ),
+        # Version 11 (m5 §36 D4): ``fields-edit`` first, so that ``nis-export`` reads the list
+        # with the operator's edits at the 40x applied as the latest provider of ``route``.
         Step(
             "export",
             lambda f: "The list for NIS-Elements",
-            (Run("nis-export"),),
+            (Run("fields-edit"), Run("nis-export")),
             lambda f: f.unusable("nis-export"),
         ),
     ),
