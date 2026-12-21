@@ -264,9 +264,11 @@ band in the band's colour) and where the stage is, then the field's line, the bu
 | arrows, `Shift` + arrow | the step select | move this field toward that side of the image, by the step or five |
 | `Z`, `Y` | *Undo (Z)*, *Redo (Y)* | undo or redo the last edit |
 | `T` | *Take again (T)* | take the frame again, after focusing with the stand's knob |
-| `L` | *Live (L)* | Live on or off |
+| `L` | *Live (L)* | Live on or off: the newest frame is drawn, with the fields' layers and `Live` in its title, while you turn the focus knob |
 | `Escape` | *Back to the band* | back to the choice screen, nothing lost |
 
+Under Live nothing moves and nothing is edited: end it with **L**, then **T** takes the field's
+frame, and a click edits on that frame only (a click on Live's last frame says so).
 A click in the 40x frame makes that point the field's centre; a click on the well's picture
 visits the field clicked, or takes the stage to a point off every field, where **A** adds one.
 A key or a click while the stage still goes to a field is dropped and the time line says so: a

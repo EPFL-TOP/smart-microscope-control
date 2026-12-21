@@ -104,11 +104,14 @@ from smc.ui.field_editor import (
     DELETE_LABEL,
     EDIT_KEYS,
     EDIT_MAP_PX,
+    END_LIVE_FIRST,
     FIELD_ACTIVITY,
     FIELD_LINE,
     FIELD_TITLE,
     FOCUS_LINE,
+    LIVE_FRAME_CLICK,
     LIVE_LABEL,
+    LIVE_TITLE,
     NEXT_LABEL,
     NOT_AT_THE_FIELDS,
     NUDGE_STEPS_UM,
@@ -2646,6 +2649,11 @@ class ToolView:
         #: The frame drawn in the editor, the walk's times ``(key to image, move, frame)``, the
         #: map's key and what it was drawn with (for its clicks), and *Choose again* armed.
         self._edit_frame: Frame | None = None
+        self._edit_frame_is_live = False
+        #: Live's title and layers, kept for the visit and the list they were made for.
+        self._edit_live_of: (
+            tuple[FieldVisit, RouteResult | None, str, list[Overlay]] | None
+        ) = None
         self._edit_times: list[tuple[float, float, float]] = []
         self._edit_timed: int | None = None
         self._edit_map_key: tuple[Any, ...] | None = None
@@ -2741,6 +2749,7 @@ class ToolView:
         first = next((p for p in route.positions if p.well == well), route.positions[0])
         self._editing = True
         self._edit_frame = None
+        self._edit_live_of = None
         self._edit_times = []
         self._edit_timed = None
         self._edit_map_key = None
@@ -2756,6 +2765,7 @@ class ToolView:
     def _leave_the_editor(self) -> None:
         self._editing = False
         self._edit_frame = None
+        self._edit_live_of = None
         self._edit_map_key = None
         self._choice_drawn = None
         self.edit_column.visible = False
@@ -2851,6 +2861,15 @@ class ToolView:
         if self.page.status().running == FIELD_ACTIVITY:
             self._warn(BUSY.format(name=visit.name or "the field"))
             return
+        # A Live frame is drawn in the editor (D11) but an edit is made on the visit's frame
+        # only: say so in the editor's words rather than the session's FRAME_CHANGED, whose
+        # "click on the new one" points at a frame that is not there.
+        if self.page.is_live:
+            self._warn(END_LIVE_FIRST)
+            return
+        if self._edit_frame_is_live:
+            self._warn(LIVE_FRAME_CLICK)
+            return
         height, width = frame.image.shape
         if (height, width) != route.image_shape_px:
             self._warn(
@@ -2898,49 +2917,70 @@ class ToolView:
         self.tick()
 
     def _edit_frame_tick(self) -> None:
-        """The frame tick in the editor: the visit's frame drawn when its number changes, and only then (D10, FM-145)."""
+        """The frame tick in the editor: the visit's frame drawn when its number changes, and only then (D10, FM-145).
+
+        While Live goes, the newest frame is drawn instead, with the visit's layers: the
+        operator turns the stand's focus knob under it (D11), and on the rough stand the 40x
+        is sharp only near the plane (#1070), so a pane held on the visit's frame would be a
+        stale picture that nothing names as such. Once Live has ended, its last frame stays
+        until T takes the field's frame again.
+        """
         visit = self.page.field_visit()
         frame = self.page.frame()
-        if (
-            visit is None
-            or frame is None
-            or visit.frame_number is None
-            or frame.number != visit.frame_number
-        ):
+        if visit is None or frame is None:
             return
         if self._edit_frame is not None and self._edit_frame.number == frame.number:
             return
+        if self.page.is_live:
+            self._draw_edit_frame(visit, frame, live=True)
+            return
+        if visit.frame_number is None or frame.number != visit.frame_number:
+            return
         self._draw_edit_frame(visit, frame)
 
-    def _draw_edit_frame(self, visit: FieldVisit, frame: Frame) -> None:
-        """The 40x frame with *Others* and *Allowed*, titled with the field and its state (D10), and the time (D13)."""
+    def _draw_edit_frame(
+        self, visit: FieldVisit, frame: Frame, *, live: bool = False
+    ) -> None:
+        """The 40x frame with *Others* and *Allowed*, titled with the field and its state (D10), and the time (D13).
+
+        A Live frame (``live``) is drawn with the same layers, its title says Live, and it
+        adds no key-to-image time: no key asked for it. Live keeps its stride unless the view
+        is enlarged, as on the focus screen (D15), and the layers the operator hid stay hidden.
+        Its title and layers are made once per visit and list, not at each frame: the title
+        reads the document (``_proposal_positions``), which the frame tick must not do ten
+        times a second (FM-145).
+        """
         self._edit_frame = frame
+        self._edit_frame_is_live = live
         route = self._edit_route()
+        if live:
+            kept = self._edit_live_of
+            if kept is None or kept[0] is not visit or kept[1] is not route:
+                kept = (
+                    visit,
+                    route,
+                    LIVE_TITLE.format(title=self._field_title(route, visit)),
+                    self._edit_layers(route, visit, frame),
+                )
+                self._edit_live_of = kept
+            self.image_view.show(
+                frame.image,
+                bit_depth=frame.bit_depth,
+                pixel_size_um=frame.pixel_size_um,
+                title=kept[2],
+                max_side_px=STILL_MAX_SIDE_PX
+                if self.image_view.enlarge_toggle.value
+                else LIVE_MAX_SIDE_PX,
+                overlays=kept[3],
+            )
+            self._last_frame = frame
+            return
         if self._edit_timed != frame.number:
             self._edit_timed = frame.number
             self._edit_times.append(
                 (self._monotonic() - visit.asked_s, visit.move_s, visit.frame_s)
             )
-        overlays: list[Overlay] = []
-        if route is not None:
-            scan = self._choice_scan_of()
-            geometry = None if scan is None else scan.geometry.get(visit.well)
-            good = self._route_good
-            edge = (
-                outline_of(geometry, margin_um=good.band_um)
-                if geometry is not None and good is not None
-                else []
-            )
-            shift = None if scan is None else self._list_offset(scan, route)[0]
-            overlays = list(
-                frame_layers(
-                    route,
-                    visit,
-                    shift,
-                    edge,
-                    pixel_size_um=frame.pixel_size_um,
-                )
-            )
+        overlays = self._edit_layers(route, visit, frame)
         self.image_view.show(
             frame.image,
             bit_depth=frame.bit_depth,
@@ -2952,6 +2992,31 @@ class ToolView:
         self.image_view.set_overlays_visible({o.name for o in overlays})
         self._last_frame = frame
         _say(self.time_line, time_line(self._edit_times))
+
+    def _edit_layers(
+        self, route: RouteResult | None, visit: FieldVisit, frame: Frame
+    ) -> list[Overlay]:
+        """*Others* and *Allowed* in ``frame``'s pixels, around the visit (D10); none without a list."""
+        if route is None:
+            return []
+        scan = self._choice_scan_of()
+        geometry = None if scan is None else scan.geometry.get(visit.well)
+        good = self._route_good
+        edge = (
+            outline_of(geometry, margin_um=good.band_um)
+            if geometry is not None and good is not None
+            else []
+        )
+        shift = None if scan is None else self._list_offset(scan, route)[0]
+        return list(
+            frame_layers(
+                route,
+                visit,
+                shift,
+                edge,
+                pixel_size_um=frame.pixel_size_um,
+            )
+        )
 
     def _field_title(self, route: RouteResult | None, visit: FieldVisit) -> str:
         """D10's title: the field, its place in the list and its state."""
@@ -3010,7 +3075,9 @@ class ToolView:
         problems = field_problems(
             route,
             {w: g for w, g in scan.geometry.items()},
-            band_um=good.band_um if good is not None else 0.0,
+            # Both bounds as ``fields-edit`` reads them (``proposal_bounds``), so that the line
+            # and the plugin's verdict at Save cannot disagree on a record with no band.
+            band_um=self._edit_bounds[0],
             exclude_centre_um=self._edit_bounds[1],
         )
         _say(self.edit_problems_line, problems_line(problems))

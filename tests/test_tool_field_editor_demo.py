@@ -43,7 +43,7 @@ from smc.plugins.slots import (
     load_cells,
 )
 from smc.run import RunDocument, StageStatus
-from smc.ui.field_editor import click_delta
+from smc.ui.field_editor import END_LIVE_FIRST, LIVE_FRAME_CLICK, click_delta
 from smc.ui.tool_page import ToolView
 
 pytestmark = pytest.mark.demo
@@ -173,6 +173,69 @@ def test_the_fields_walked_edited_and_saved_at_the_40x(
         [c for s in expected.positions for c in (s.x_um + shift[0], s.y_um + shift[1])],
         abs=0.01,
     )
+
+
+def test_live_in_the_editor_draws_the_newest_frame_and_t_takes_the_fields_again(
+    make_view: Callable[[Path], ToolView], tmp_path: Path
+) -> None:
+    # The focus line offers L to focus with the stand's knob under Live: a pane held on the
+    # visit's frame would show a stale picture that nothing names (#1135's review).
+    view = _editor(make_view, tmp_path)
+    view.walk_button.clicks += 1
+    _settle(view)
+    visit = view.page.field_visit()
+    assert visit is not None
+    assert visit.frame_number is not None
+    times = list(view._edit_times)
+
+    view.keys._handle_msg({"key": "l", "shift": False})
+    try:
+        assert view.page.is_live
+        deadline = time.monotonic() + WAIT_S
+        latest = view.page.frame()
+        while time.monotonic() < deadline and (
+            latest is None or latest.number <= visit.frame_number
+        ):
+            time.sleep(0.05)
+            latest = view.page.frame()
+        assert latest is not None
+        assert latest.number > visit.frame_number, "Live took no frame"
+        view.frame_tick()
+
+        drawn = view._edit_frame
+        assert drawn is not None
+        assert drawn.number == latest.number
+        assert "Live" in view.image_view.figure.title.text
+        assert view.image_view.figure.title.text.startswith(visit.name or "")
+        # The field's layers are drawn over Live's frames too, and no key-to-image time is
+        # counted for a frame no key asked for.
+        assert view.image_view.overlay_names == {"Others", "Allowed"}, (
+            "Live's frame lost the field's layers"
+        )
+        assert view._edit_times == times
+
+        # A click in Live's frame edits nothing: the editor says so in its words.
+        view._on_image_tap(1.0, 1.0)
+        assert view.message.object == END_LIVE_FIRST
+    finally:
+        view.keys._handle_msg({"key": "l", "shift": False})
+    assert view.page.join(WAIT_S), "Live did not end"
+    assert not view.page.is_live
+    view.frame_tick()
+    view._on_image_tap(1.0, 1.0)
+    assert view.message.object == LIVE_FRAME_CLICK
+    edits, _ = view.page.field_edits()
+    assert edits is None or not edits.done
+
+    # T takes the field's frame again, and that frame is the one drawn, without Live.
+    _key(view, "t")
+    again = view.page.field_visit()
+    assert again is not None
+    assert again.frame_number is not None
+    assert again.frame_number > visit.frame_number
+    assert view._edit_frame is not None
+    assert view._edit_frame.number == again.frame_number
+    assert "Live" not in view.image_view.figure.title.text
 
 
 @pytest.mark.wallclock

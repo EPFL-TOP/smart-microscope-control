@@ -50,3 +50,7 @@ It has no parameter.
 
 `nis-export` reads this tool's record as the latest provider of `route`. A `route` run
 again later (*Choose again*) is the latest provider again, and this record is then stale.
+
+A moved or added field carries no Z, so once one field of the list has none `nis-export`
+writes Z for none of the positions. That changes nothing today: the list NIS-Elements reads
+carries no Z (m5 §28 D56). Read this again if D56 is read again after the visit.

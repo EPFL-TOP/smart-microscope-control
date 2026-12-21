@@ -61,7 +61,9 @@ __all__ = [
     "FRAME_CHANGED",
     "LIGHT_LEFT",
     "LIGHT_LINE",
+    "LIVE_FRAME_CLICK",
     "LIVE_LABEL",
+    "LIVE_TITLE",
     "NEXT_LABEL",
     "NOTHING_TO_REDO",
     "NOTHING_TO_UNDO",
@@ -202,6 +204,12 @@ STATE_MOVED: Final = "moved by ({dx:+.1f}, {dy:+.1f}) um"
 STATE_ADDED: Final = "added"
 STATE_NOT_A_FIELD: Final = "not a field"
 FOCUS_LINE: Final = "Not sharp? Turn the stand's focus knob, then T takes the frame again, or L for Live"
+#: The 40x frame's title while Live goes: the newest frame is drawn, not the visit's (D11).
+LIVE_TITLE: Final = "{title}; Live: L ends it, then T takes the field's frame"
+#: A click in a Live frame, once Live has ended: the edit is made on the visit's frame only.
+LIVE_FRAME_CLICK: Final = (
+    "That frame is Live's: press T to take the field's frame, then click in it"
+)
 LIGHT_LINE: Final = "Light: the shutter opens for each frame only; channel {channel}, as set at the stand"
 LIGHT_LEFT: Final = (
     "Light: the auto shutter is off, so the light stays as the stand has it; channel "
