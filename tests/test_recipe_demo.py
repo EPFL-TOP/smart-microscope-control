@@ -23,6 +23,14 @@ on the map's own frames and the 40x fields chosen among them, with no ask. Versi
 Version 9 (m5 §30.14, #988) asks the focus at the scan objective, in the first well, before the
 check of its kept calibration and the shift. Stand-ins run under the collaborator's names here (``recipe_stand_ins``): these walks are about
 the stand's steps; ``tests/test_recipe_ten_x_end_demo.py`` runs the algorithms themselves.
+
+The rough stand (#1066, m1 §8 *The rough demo-sample stand*) is walked too: ``demo-sample-rough``
+is ``demo-sample`` over a ``FakeCore`` that misbehaves as the Ti2-E's do, every misbehaviour that
+has a fake switched on at once (a late Z read one move in 8, a stale one in 31, a turn that reads
+500 µm, an offset set by a turn, a stop that is refused...). The end-to-end walk and the two walks
+that stop and rescan the map run on it as on the kind stand, with the page's own calls and every
+assertion unchanged. A walk that breaks there and passes on ``demo-sample`` is a break the recipe
+has at the Ti2-E: its step is a strict ``xfail`` that names the issue, never a skip.
 """
 
 from __future__ import annotations
@@ -81,6 +89,7 @@ from smc.recipes.plate_to_nis import (
 )
 from smc.run import AskText, RecipeEvent, RunDocument, StageStatus
 from smc.run.files import retry_on_permission_error
+from smc.testing import FakeCore
 from smc.ui import session as session_module
 from smc.ui.controller import PlatePage
 from smc.ui.guide import (
@@ -94,6 +103,7 @@ pytestmark = pytest.mark.demo
 
 PROFILES = Path(__file__).resolve().parents[1] / "profiles"
 DEMO_SAMPLE = PROFILES / "demo-sample.toml"
+ROUGH = PROFILES / "demo-sample-rough.toml"
 DEMO_ZEISS = PROFILES / "demo-zeiss.toml"
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
@@ -180,6 +190,8 @@ class Walk:
 #: The corner A1, the opposite corner, then the third well the rule picks (68.5 mm from the
 #: nearer of the two on a 96-well plate, as H4 is, and A9 first in the plate's order).
 SAMPLE_WALK = Walk.of(DEMO_SAMPLE, ("A1", "H12", "A9"))
+#: The rough stand's: the same plate and objectives, so the same wells (#1066).
+ROUGH_WALK = Walk.of(ROUGH, ("A1", "H12", "A9"))
 #: The first ask when the plate is registered at the lower objective: every turn named (D31).
 PLATE_ON_LOWER = ASK_PLATE_ON.format(
     turns=f"turns to {TEN}, to {LOWER} to register the plate, back to {TEN} and later "
@@ -205,8 +217,11 @@ def _lower_profile(folder: Path) -> Path:
 def _open(*, dry_run: bool = False, profile: Path = DEMO_SAMPLE) -> Microscope:
     stand = Microscope.open(Profile.load(profile), dry_run=dry_run)
     # The demo moves at 10 mm/s, and a registration from the walls would take minutes. The fake
-    # MTB of demo-zeiss moves at once and has no such stage: only the demo's XY is hurried.
-    if "XY" in stand.core.getLoadedDevices():
+    # MTB of demo-zeiss moves at once and has no such stage, and nor has the XY of the rough
+    # stand's FakeCore (measured, #1066): only an XY that has the property is hurried.
+    if "XY" in stand.core.getLoadedDevices() and stand.core.hasProperty(
+        "XY", "Velocity"
+    ):
         stand.core.setProperty("XY", "Velocity", "100000")
     return stand
 
@@ -373,7 +388,10 @@ def _ended_text(page: PlatePage, step: str, action: str) -> list[str]:
 #: scan, which Definite Focus 2 cannot do, so the recipe is refused on it before its first
 #: step (#868, ``test_the_recipe_is_refused_on_demo_zeiss_before_its_first_step``), and its own
 #: recipe is #1067's.
-WALKS = [pytest.param(SAMPLE_WALK, id="demo-sample")]
+WALKS = [
+    pytest.param(SAMPLE_WALK, id="demo-sample"),
+    pytest.param(ROUGH_WALK, id="demo-sample-rough"),
+]
 
 
 @pytest.fixture(params=WALKS)
@@ -382,8 +400,16 @@ def walk(request: pytest.FixtureRequest) -> Walk:
     return walk
 
 
+def _fake_core(stand: Microscope) -> FakeCore:
+    """The rough stand's ``FakeCore``, whose ``log`` is what the walk sent it, in order."""
+    core = stand.core
+    assert isinstance(core, FakeCore), type(core)
+    return core
+
+
 def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     walk: Walk,
+    opened: list[Microscope],
     make_page: Callable[..., PlatePage],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -536,6 +562,15 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     }
     assert under == {"map": f"  {map_line}"}
     assert sum(1 for line in printed if "own time" in line) == 1
+    if walk is ROUGH_WALK:
+        # The walk met what the rough stand is for, or its passing would prove nothing of
+        # it: Z was set often enough to owe the late read (every 8th set) and the stale one
+        # (every 31st), D4 of m1 §8 (measured at 32 Z moves on 2026-12-18).
+        [stand] = opened
+        z_sets = sum(
+            1 for line in _fake_core(stand).log if line.startswith("setPosition('Z'")
+        )
+        assert z_sets >= 31, z_sets
 
 
 def _nothing_stamped(run_doc: Path) -> bool:
@@ -848,8 +883,20 @@ def _to_the_lock_at_the_ten(page: PlatePage) -> None:
     _lock_by_hand(page)
 
 
+#: The stands the two walks that stop and rescan the map run on: the kind one and the rough one
+#: (#1066). Indirect, so that it replaces the fixture's own params and `opened` keeps the
+#: calibrations under the walk's stand.
+BOTH_STANDS = pytest.mark.parametrize(
+    "walk",
+    [SAMPLE_WALK, ROUGH_WALK],
+    ids=["demo-sample", "demo-sample-rough"],
+    indirect=True,
+)
+
+
+@BOTH_STANDS
 def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
-    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+    walk: Walk, make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # m5 §28.10 D21, D22 (#814, acceptance 1): the 10x scan ends done and its copy is refused
     # (FM-296, a program holds the file); the step says so and what the next click does, and
@@ -862,7 +909,7 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
         return real(path, data, *args, **kwargs)
 
     monkeypatch.setattr(session_module, "write_atomically", refused)
-    page = make_page()
+    page = make_page(profile=walk.profile)
     _to_the_lock_at_the_ten(page)
     _to_b3s_plane(page)
 
@@ -922,7 +969,9 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
     ) == 1
 
 
+@BOTH_STANDS
 def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
+    walk: Walk,
     make_page: Callable[..., PlatePage],
     opened: list[Microscope],
     monkeypatch: pytest.MonkeyPatch,
@@ -950,7 +999,7 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
         real(camera, plan, stand, at)
 
     monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
-    page = make_page()
+    page = make_page(profile=walk.profile)
     _to_the_lock_at_the_ten(page)
     _to_b3s_plane(page)
     pressed["page"] = page
@@ -962,6 +1011,15 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
     assert "page" not in pressed  # the STOP was pressed, once
     [stand] = opened
     assert stand.require(Autofocus).is_locked() is False
+    if walk is ROUGH_WALK:
+        # The stop was sent to a stand whose stages refuse it (m2 §11.8, the profile's
+        # stop_refused_by): the scan ended stopped all the same, which is what this
+        # walk has to show on the rough stand.
+        fake = _fake_core(stand)
+        assert any(line.startswith("stop(") for line in fake.log), (
+            "the STOP never reached the rough stand's stage"
+        )
+        assert fake.stop_refused == {"XY", "Z"}
     stopped = RunDocument.load(page.run_doc).stages["scan"]
     assert stopped.status is StageStatus.stopped
     # The first well visited is done and in the checkpoint: a resume continues after it.
