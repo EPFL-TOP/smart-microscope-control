@@ -1311,6 +1311,10 @@ class SampleSection(_Section):
     doublet_fraction: float = 0.3  # [0, 1]
     cell_radius_um: float = 5.0  # (0, 50]
     seed: int = 0  # >= 0
+    # dark discs of embryo size, drawn from seed + 1 (timelapse §4.4 D50, #1068)
+    embryos_per_well: int = 0  # [0, 10]
+    embryo_radius_um: float = 350.0  # (0, 1000]
+    embryo_intensity: float = -2500.0
     # turret label -> [x, y] µm: under it a feature is centred at its position
     # plus this; empty: no objective is offset (m3 §20.8, #380)
     objective_shift_um: dict[str, tuple[float, float]] = Field(default_factory=dict)
@@ -1325,6 +1329,9 @@ DOUBLET_OFFSET = 0.8
 
 def centred_a1_um(plate: str) -> tuple[float, float]: ...
 def scatter_cells(section: SampleSection) -> tuple[Blob, ...]: ...
+def scatter_embryos(
+    section: SampleSection, *, mirrored: bool = False
+) -> tuple[Blob, ...]: ...
 def sample_of(section: SampleSection) -> PlateSample: ...
 def sample_lines(section: SampleSection) -> tuple[str, ...]: ...
 
