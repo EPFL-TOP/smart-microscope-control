@@ -31,7 +31,7 @@ from smc.ui.tool import (
     LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
     LIVE_ACTIVITY,
-    NO_MARK_YET,
+    NO_TICK_YET,
     ToolState,
     folder_is_open,
     short_folder,
@@ -586,7 +586,7 @@ def test_the_marks_ask_is_the_marks_screen() -> None:
 
 
 def test_the_marks_button_is_blocked_with_no_mark() -> None:
-    assert _at_the_marks(marked=False).blocked == NO_MARK_YET
+    assert _at_the_marks(marked=False).blocked == NO_TICK_YET
     assert _at_the_marks(marked=True).blocked == ""
     # Live does not block it, as on the focus screen: the tool ends Live for the operator.
     assert _at_the_marks(marked=True, running=LIVE_ACTIVITY).blocked == ""
