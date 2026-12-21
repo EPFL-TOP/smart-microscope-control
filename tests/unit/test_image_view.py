@@ -1014,3 +1014,221 @@ def test_an_outline_text_is_cut_at_box_text_chars() -> None:
     )
 
     assert view.overlay_sources["outline_texts"].data["text"] == ["x" * BOX_TEXT_CHARS]
+
+
+# ----------------------------------------------------------------- a colour picture (m5 §37 D8)
+
+
+def _colours(rows: int = 3, columns: int = 4) -> np.ndarray:
+    """An ``(h, w, 3)`` picture whose three channels differ everywhere, so a swapped channel or axis shows."""
+    picture = np.zeros((rows, columns, 3), dtype=np.uint8)
+    picture[..., 0] = np.arange(rows)[:, None] * 40 + 5
+    picture[..., 1] = np.arange(columns)[None, :] * 50 + 7
+    picture[..., 2] = 200 - np.arange(rows)[:, None] * 10 - np.arange(columns)[None, :]
+    return picture
+
+
+def _coloured(view: ImageView, **kwargs: Any) -> ImageView:
+    arguments: dict[str, Any] = {"pixel_size_um": 0.5}
+    arguments.update(kwargs)
+    view.show_colour(_colours(300, 400), **arguments)
+    return view
+
+
+def test_a_colour_picture_is_packed_with_red_in_the_lowest_byte() -> None:
+    # Bokeh's `image_rgba` reads one uint32 a pixel: red in the lowest byte, written out here
+    # as `r | g << 8 | b << 16 | 255 << 24`, so a packing that put blue first fails.
+    picture = np.array(
+        [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [10, 20, 30]]], dtype=np.uint8
+    )
+    view = ImageView()
+
+    view.show_colour(picture, pixel_size_um=2.0)
+
+    (packed,) = view.colour_source.data["image"]
+    assert packed.dtype == np.uint32
+    assert packed.shape == (2, 2)
+    assert packed.tolist() == [
+        [0xFF0000FF, 0xFF00FF00],
+        [0xFFFF0000, 255 << 24 | 30 << 16 | 20 << 8 | 10],
+    ]
+    # Row 0 is on top as drawn, with no flip of the array: the first row is the first.
+    expected = (
+        picture[..., 0].astype(np.uint32)
+        | picture[..., 1].astype(np.uint32) << 8
+        | picture[..., 2].astype(np.uint32) << 16
+        | np.uint32(255) << 24
+    )
+    assert np.array_equal(packed, expected)
+    assert packed.flags["C_CONTIGUOUS"]
+
+
+def test_a_colour_picture_empties_the_grey_one_and_a_grey_picture_the_colour_one() -> (
+    None
+):
+    view = _shown(ImageView())
+    assert len(view.source.data["image"]) == 1
+
+    _coloured(view)
+
+    assert len(view.source.data["image"]) == 0
+    assert len(view.source.data["dw"]) == 0
+    assert len(view.colour_source.data["image"]) == 1
+
+    _shown(view)
+
+    assert len(view.colour_source.data["image"]) == 0
+    assert len(view.colour_source.data["dw"]) == 0
+    assert len(view.source.data["image"]) == 1
+
+
+def test_clear_empties_the_colour_picture_too() -> None:
+    view = _coloured(ImageView())
+    assert view.scale_bar.visible
+
+    view.clear("no picture")
+
+    assert len(view.colour_source.data["image"]) == 0
+    assert len(view.colour_source.data["dw"]) == 0
+    assert len(view.source.data["image"]) == 0
+    assert not view.scale_bar.visible
+    assert view.figure.title.text == "no picture"
+    assert view.note_title.text == ""
+
+
+def test_a_colour_picture_has_the_extent_the_scale_and_the_reframe_of_a_grey_one() -> (
+    None
+):
+    view = ImageView()
+
+    # 300 rows x 400 columns at 0.5 µm: 200 x 150 µm, with a scale bar and no note about it.
+    _coloured(view, title="B2, +Y wall", note="the legend")
+    assert list(view.colour_source.data["dw"]) == [200.0]
+    assert list(view.colour_source.data["dh"]) == [150.0]
+    assert view.scale_bar.visible
+    assert view.figure.title.text == "B2, +Y wall"
+    assert view.note_title.text == "the legend"
+    assert [int(f) for f in view.colour_source.data["reframe"]] == [0]
+    # The same extent again keeps an operator's zoom; another extent frames the figure again.
+    _coloured(view)
+    assert [int(f) for f in view.colour_source.data["reframe"]] == [0]
+    view.show_colour(_colours(100, 100), pixel_size_um=0.5)
+    assert [int(f) for f in view.colour_source.data["reframe"]] == [1]
+    # And the rule is the view's, not a picture's: a grey frame of the extent the colour one
+    # had keeps the zoom, one of another extent does not, whichever was drawn before.
+    view.show(
+        np.zeros((100, 100), dtype=np.uint8),
+        bit_depth=8,
+        pixel_size_um=0.5,
+        stretch=False,
+    )
+    assert _reframe(view) == [0]
+    view.show_colour(_colours(100, 100), pixel_size_um=0.5)
+    assert [int(f) for f in view.colour_source.data["reframe"]] == [0]
+    view.show(_frame(300, 400), bit_depth=16, pixel_size_um=0.5)
+    assert _reframe(view) == [1]
+    # An unknown pixel size is pixels, with no scale bar and the title saying so.
+    view.show_colour(_colours(30, 40), pixel_size_um=0.0, title="a picture")
+    assert list(view.colour_source.data["dw"]) == [40.0]
+    assert list(view.colour_source.data["dh"]) == [30.0]
+    assert not view.scale_bar.visible
+    assert view.figure.title.text == f"a picture; {NO_SCALE_TEXT}"
+
+
+def test_the_colour_source_resets_the_plot_as_the_grey_one_does() -> None:
+    view = ImageView()
+
+    callbacks = view.colour_source.js_property_callbacks["change:data"]
+
+    assert len(callbacks) == 1
+    assert callbacks[0].args == {"plot": view.figure}
+    assert "plot.reset.emit()" in callbacks[0].code
+    assert "reframe" in callbacks[0].code
+    # The colour renderer reads the same columns of its own source, over the same extent.
+    (rgba,) = [
+        r for r in view.figure.renderers if type(r.glyph).__name__ == "ImageRGBA"
+    ]
+    assert rgba.data_source is view.colour_source
+    glyph = rgba.glyph
+    assert (glyph.image, glyph.dw, glyph.dh) == ("image", "dw", "dh")
+    assert (glyph.x, glyph.y) == (0, 0)
+    # Under the grey picture, as both under the boxes and the layers.
+    order = list(view.figure.renderers)
+    grey = next(r for r in order if type(r.glyph).__name__ == "Image")
+    assert order.index(rgba) < order.index(grey)
+    assert order.index(grey) < order.index(view.overlay_renderers["ring"][0])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        np.zeros((4, 4), dtype=np.uint8),
+        np.zeros((4, 4, 4), dtype=np.uint8),
+        np.zeros((4, 4, 3), dtype=np.uint16),
+        np.zeros((4, 4, 3), dtype=np.float64),
+        np.zeros((0, 4, 3), dtype=np.uint8),
+        np.zeros((4, 0, 3), dtype=np.uint8),
+        np.zeros((STILL_MAX_SIDE_PX + 1, 4, 3), dtype=np.uint8),
+        np.zeros((4, STILL_MAX_SIDE_PX + 1, 3), dtype=np.uint8),
+    ],
+)
+def test_a_colour_picture_that_is_not_h_w_3_uint8_or_too_wide_is_refused_and_leaves_the_view(
+    bad: np.ndarray,
+) -> None:
+    view = _coloured(ImageView(), title="before", note="a note")
+    before = view.colour_source.data["image"][0].copy()
+    # The extent the refused picture would have set must not be kept either.
+    extent = view._extent
+
+    with pytest.raises(ValueError, match="colour picture"):
+        view.show_colour(bad, pixel_size_um=3.0, title="after", note="another")
+
+    assert view.figure.title.text == "before"
+    assert view.note_title.text == "a note"
+    assert np.array_equal(view.colour_source.data["image"][0], before)
+    assert list(view.colour_source.data["dw"]) == [200.0]
+    assert view._extent == extent
+    assert view.scale_bar.visible
+
+
+def test_the_widest_colour_picture_is_drawn_and_not_strided() -> None:
+    view = ImageView()
+    side = STILL_MAX_SIDE_PX
+
+    view.show_colour(np.zeros((2, side, 3), dtype=np.uint8), pixel_size_um=1.0)
+
+    assert view.colour_source.data["image"][0].shape == (2, side)
+    assert list(view.colour_source.data["dw"]) == [float(side)]
+
+
+def test_a_colour_picture_carries_no_box_spot_or_overlay() -> None:
+    view = _shown(
+        ImageView(),
+        boxes=[Box(10, 10, 20, 20, GOLD, "cell")],
+        spots=[Spot(30.0, 40.0, GOLD, "a")],
+        overlays=[Overlay("Route", "path", "#ff0", (((1.0, 1.0), (2.0, 2.0)),))],
+    )
+    assert len(view.boxes_source.data["left"]) == 1
+    assert view.overlay_names == frozenset({"Route"})
+
+    _coloured(view)
+
+    assert len(view.boxes_source.data["left"]) == 0
+    assert len(view.spots_source.data["x"]) == 0
+    assert view.overlay_names == frozenset()
+    assert view.overlay_sources["path"].data["x"] == []
+    assert not any(any(models) for models in _renderers_visible(view).values())
+
+
+def test_the_other_pictures_are_emptied_before_the_colour_one_is_written() -> None:
+    # The reframe reads the figure's bounds when the picture's data changes: whatever else the
+    # figure held, still in it, would widen the frame of the new picture.
+    view = _shown(ImageView(), boxes=[Box(10, 10, 20, 20, GOLD, "cell")])
+    order: list[str] = []
+    view.boxes_source.on_change("data", lambda attr, old, new: order.append("boxes"))
+    view.source.on_change("data", lambda attr, old, new: order.append("grey"))
+    view.colour_source.on_change("data", lambda attr, old, new: order.append("colour"))
+
+    _coloured(view)
+
+    assert order == ["grey", "boxes", "colour"]

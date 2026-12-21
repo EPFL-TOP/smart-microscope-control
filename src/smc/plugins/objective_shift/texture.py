@@ -37,6 +37,11 @@ The shift is ``target - origin``, the convention of ``objective_shift_um``. No m
 on coordinates (FM-131): the map from the grid to the frame's pixels is written out entry by
 entry. Frames are read as ``float64`` and never cast back (FM-75); a ratio is tested as
 ``not ratio >= bound`` (FM-104).
+
+``edge_overlay`` (m3 §34.9, #1056) gives the operator the same two grids to look at: the
+measure's step, size, smoothing and band-pass, with the target sampled at the grid moved by a
+shift that is given (the edge's own), never searched. It lives here so that the picture is
+built from the functions the measure is built from, and cannot drift from them.
 """
 
 from __future__ import annotations
