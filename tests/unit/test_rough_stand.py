@@ -639,8 +639,22 @@ def test_the_rough_stand_opens_with_every_misbehaviour_on_and_logs_which(
     line = next(r.getMessage() for r in caplog.records if "rough stand" in r.message)
     assert line == (
         "demo-sample-rough: rough stand: FakeCore's demo devices, no adapter "
-        "loaded; on: " + ", ".join(NAMES)
+        "loaded; plate 1 (2026-12-15 C3, -66 µm); on: " + ", ".join(NAMES)
     )
+
+
+def test_the_rough_stand_logs_the_plate_that_is_on_the_stage(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _no_adapter(monkeypatch)
+    profile = _rough_profile_of(_section(plate=2))
+
+    with caplog.at_level(logging.INFO, logger="smc.hardware.microscope"):
+        microscope = Microscope.open(profile)
+    microscope.close()
+
+    line = next(r.getMessage() for r in caplog.records if "rough stand" in r.message)
+    assert "plate 2 (2026-12-10 B3, +57 µm)" in line
 
 
 def test_the_rough_stand_logs_only_the_entries_that_are_on(
@@ -669,6 +683,130 @@ def test_a_rough_name_that_is_no_entry_is_refused_at_open_before_anything_is_bui
     with pytest.raises(ProfileError, match="z-lands-of"):
         Microscope.open(profile)
     assert asked == []
+
+
+def test_a_plate_beyond_the_catalogue_is_refused_at_open_with_the_plates_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _no_adapter(monkeypatch)
+
+    with pytest.raises(ProfileError) as caught:
+        Microscope.open(_rough_profile_of(_section(plate=3)))
+
+    message = str(caught.value)
+    assert "[rough] plate is 3" in message
+    assert "1 (2026-12-15 C3, -66 µm)" in message
+    assert "2 (2026-12-10 B3, +57 µm)" in message
+    assert asked == []
+
+
+def test_the_stand_has_the_sample_the_catalogue_says_and_the_camera_blurs_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The depth of field is read at each hop, with a different number at each, so that a hop
+    # that is dropped or a merge that is swapped fails: the file's 7.5 for the 40x, the
+    # catalogue's 3.0 (what Microscope.profile.sample must say), and the camera's
+    # um_per_blur_px: 3.0 / 2.0 = 1.5 at the 40x, the file's own 12.0 / 2.0 = 6.0 at the 10x,
+    # and the 10 that every frame had at the 20x, which the table does not name.
+    from smc.testing.synthetic import PlateSample
+
+    _no_adapter(monkeypatch)
+    seen: list[float] = []
+    render = PlateSample.render
+
+    def spy(self: PlateSample, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["um_per_blur_px"])
+        return render(self, *args, **kwargs)
+
+    monkeypatch.setattr(PlateSample, "render", spy)
+    profile = _rough_profile_of(_section(), depths={FORTY: 7.5, TEN: 12.0})
+    assert profile.sample is not None
+    assert profile.sample.depth_of_field_um == {FORTY: 7.5, TEN: 12.0}
+
+    microscope = Microscope.open(profile)
+    try:
+        stated = microscope.profile.sample
+        assert stated is not None
+        assert stated.depth_of_field_um == {FORTY: 3.0, TEN: 12.0}
+        camera = microscope.require(Camera)
+        core = cast("FakeCore", microscope.core)
+        core.setStateLabel("Objective", FORTY)
+        camera.snap()
+        core.setStateLabel("Objective", TEN)
+        camera.snap()
+        core.setStateLabel("Objective", "Nikon 20X Plan Fluor ELWD")
+        camera.snap()
+    finally:
+        microscope.close()
+
+    assert seen == [1.5, 6.0, 10.0]
+
+
+def test_a_failure_of_rough_profile_closes_the_core_that_rough_core_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-49: the core is built before the profile is merged, and a merge that fails must
+    # not leave it open. The error in flight is the merge's own.
+    import smc.testing.rough_stand as rough_stand_module
+
+    _no_adapter(monkeypatch)
+    closed: list[object] = []
+    real_close = microscope_module.close_core
+
+    def spy(core: Any) -> None:
+        closed.append(core)
+        real_close(core)
+
+    def boom(profile: Profile) -> Profile:
+        raise ProfileError("the catalogue's [sample] keys do not validate")
+
+    monkeypatch.setattr(microscope_module, "close_core", spy)
+    monkeypatch.setattr(rough_stand_module, "rough_profile", boom)
+
+    with pytest.raises(ProfileError, match="do not validate"):
+        Microscope.open(ROUGH)
+
+    assert len(closed) == 1
+    assert isinstance(closed[0], FakeCore)
+    assert "unloadAllDevices()" in closed[0].log
+
+
+def test_a_second_error_in_that_cleanup_is_logged_and_never_raised_over_the_first(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import smc.testing.rough_stand as rough_stand_module
+
+    _no_adapter(monkeypatch)
+
+    def refuse_to_close(core: Any) -> None:
+        raise RuntimeError("the unload failed too")
+
+    def boom(profile: Profile) -> Profile:
+        raise ProfileError("the first error")
+
+    monkeypatch.setattr(microscope_module, "close_core", refuse_to_close)
+    monkeypatch.setattr(rough_stand_module, "rough_profile", boom)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="smc.hardware.microscope"),
+        pytest.raises(ProfileError, match="the first error"),
+    ):
+        Microscope.open(ROUGH)
+
+    assert any("the unload failed too" in r.getMessage() for r in caplog.records)
+
+
+def test_a_core_of_the_callers_own_keeps_the_profiles_sample_as_written() -> None:
+    # D2, D10: only open builds the rough stand; from_core takes what it is given, so a test's
+    # own core gets no depth of field from the catalogue.
+    profile = _rough_profile_of(_section(), depths={TEN: 12.0})
+
+    microscope = Microscope.from_core(cast("Any", FakeCore.demo_like()), profile)
+    try:
+        assert microscope.profile.sample is not None
+        assert microscope.profile.sample.depth_of_field_um == {TEN: 12.0}
+    finally:
+        microscope.close()
 
 
 def test_a_failed_facade_closes_the_rough_stands_core(
