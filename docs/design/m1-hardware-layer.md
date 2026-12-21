@@ -2203,7 +2203,9 @@ at the Ti2-E already has a knob on `FakeCore`, one test at a time. The
 as `demo-sample`, so that a person, `/ui-check` and the recipe's walk meet them
 together before a visit does (the skeleton of #1054's form A). It models
 nothing new: #912's rejection of a faithful simulated Ti2-E (2026-12-09) holds;
-the misbehaviours that no knob shows yet are #1070's.
+the misbehaviours that no knob shows yet are #1070's, the second part below
+(D7 to D14): a 40x sharp only near the plane, an offset constant that moves
+from plate to plate, a lock that does not come once.
 
 **Decided by `/plan 1066` (2026-12-18):**
 
@@ -2213,7 +2215,8 @@ the misbehaviours that no knob shows yet are #1070's.
   `smc run ... -p demo-sample-rough` and `smc doctor -p demo-sample-rough`
   reach it as they reach `demo-sample`, and `demo-sample.toml` does not
   change. A test keeps the copy equal to `demo-sample.toml` but for those three
-  tables. Rejected: a table in `demo-sample.toml` switched by a key or an
+  tables (and, by D13, the keys of `[autofocus]` and `[safety]` that the offset
+  law needs). Rejected: a table in `demo-sample.toml` switched by a key or an
   environment variable (the kind stand's file and tests would change, and a
   person would edit a file to walk the rough one); an `extends` key (new
   profile machinery for one stand).
@@ -2246,11 +2249,109 @@ the misbehaviours that no knob shows yet are #1070's.
   misbehaviour it switches on: `stop_refused_by = ["xy_stage", "focus"]`,
   `max_segment_um = 5000.0` and `max_z_segment_um = 100.0`, as
   `nikon-ti2.toml` has them (its `autofocus_offset` is left out: the demo has
-  no such role). Nothing else of the Ti2-E's profile is copied: the rough
-  stand is `demo-sample` that misbehaves, not a second Ti2-E profile.
+  no such role). Nothing else of the Ti2-E's profile is copied but what D13
+  adds for the offset law: the rough stand is `demo-sample` that misbehaves,
+  not a second Ti2-E profile.
 - **D6. `[rough] off`** names entries left off, for a walk that isolates one
   misbehaviour or a rehearsal that needs one gone; the shipped profile leaves
   it empty.
+
+**Decided by `/plan 1070` (2026-12-21), the second part** (what #1066's plan left
+to it: the three behaviours that no knob showed, measured below; each is a knob
+that a test switches on alone and an entry that `[rough] off` names, D7):
+
+- **D7. Three entries more**, appended to the catalogue in this order, eleven in
+  all: `forty-sharp-near-plane`, `offset-constant-per-plate`,
+  `lock-refused-once` (the table below). Their knobs are D9, D11 and D12; none
+  changes what the first eight do.
+- **D8. The demo's scale is the base, not an entry.** `FakeCore.demo_like()`
+  reads **1.0 µm per pixel at every position of the turret** (measured below):
+  the rough stand's 40x frame was rendered at the 10x's scale, where the demo
+  reads 0.25 at the 40x, 1.0 at the 10x, 0.5 at the 20x and 0.0 (no
+  calibration) at the other three. `rough_core` makes the camera follow the
+  turret as the demo does, through `FakeCore.make_pixel_size_follow(device,
+  sizes)`, for every stand, and `[rough] off` cannot name it: it is the demo's
+  own behaviour, which D2 said `demo_like()` already kept (it kept the devices,
+  not the pixel size). `demo_like()` itself is not changed: tests that read its
+  1.0 would break.
+- **D9. A depth of field per objective, in `[sample]`.** `depth_of_field_um`:
+  turret label → µm, each finite, above 0 and at most 1000, a boolean refused
+  (FM-32); empty by default. A frame under a named objective is blurred by
+  `|z − plane| / (depth / SHARP_BLUR_PX)` pixels with `SHARP_BLUR_PX = 2.0`, capped
+  at `MAX_BLUR_PX`: at the stated distance the blur is 2 px, and `plane` is the
+  well's (`well_plane_um`, 0 when none). An objective with no entry keeps today's
+  10 µm per pixel, so `demo-sample` and every other table are unchanged.
+  `PlateSample.render` gains `um_per_blur_px: float = 10.0` (today's
+  `|z| / 10`, to the bit at the default); `StandSampleCamera` gains
+  `depth_of_field_um` and reads the turret for it as it does for
+  `objective_shift_um`, and only when the table is not empty; `sample_lines`
+  gets a line. The 40x's value is **3.0 µm, chosen**: its depth was never
+  measured. Rejected: a blur in µm scaled by the pixel size (a second formula
+  for a pixel size that is the objective's own), and a blur that depends on the
+  objective's name in code.
+- **D10. The entries reach `[sample]` through the catalogue.** `Misbehaviour`
+  gains `sample: Mapping[str, object]` (the `[sample]` keys it sets, empty for
+  the others) and `apply` takes `(core, section)`. `rough_profile(profile) ->
+  Profile` returns the profile with the `sample` keys of every entry not in `off`
+  merged into its `[sample]` and validated as the table is (a table key is
+  merged per entry of the table, an objective at a time, and the catalogue's
+  value wins over the file's for the same objective: `[rough]` says what the
+  stand does). `Microscope.open`
+  calls it once for a `[rough]` profile, after `rough_core` and before
+  `from_core`, so that `Microscope.profile.sample` is the sample the stand has;
+  a caller that hands `from_core` a core of its own gets the profile's `[sample]`
+  as written (as D2). The shipped TOML does **not** carry `depth_of_field_um`: a
+  key in the file could not be switched off by `[rough] off`.
+- **D11. A lock that follows the law, moved by the plate.**
+  `FakeCore.make_autofocus_follow_a_law(intercept_um, um_per_unit, *, shift_um=0.0)`
+  sets `autofocus_target_um`: locked, Z reads `intercept + shift + um_per_unit ×
+  offset` (the AutoFocus slot's own offset). `rough_core` gives it the Ti2-E's
+  law of the 10x (m2 §12.14: 3020.3 µm and 0.1575 µm per unit) **moved into the
+  demo's Z by −4200 µm**, the Ti2-E's cells lying at 4126 to 4260 µm on the
+  plates of #1047 and the demo's at 0: `LAW_INTERCEPT_UM = -1179.7`,
+  `LAW_UM_PER_UNIT = 0.1575`. The profile declares the same law as the *kept*
+  one (D13), and a test pins the two equal. The plate's shift is the catalogue's
+  `PLATES["nikon-ti2"]`: plate 1 is 2026-12-15, C3, −66.0 µm; plate 2 is
+  2026-12-10, B3, +57.0 µm (the two extremes of #1047's four reads). `[rough]
+  plate: int = 1` (at least 1) says which is on the stage; one above the
+  catalogue's is refused at open, listing them. The plate is per open, never per
+  run: the layer keeps a constant "this plate and this opening of the stand at
+  most" (#1047), and two plates are two opens.
+- **D12. A lock refused once.** `FakeCore.refuse_locks(times)`: the next `times`
+  switch-ons of the autofocus from off never read locked, as with no reference
+  in range, and the one after reads as ever; `times` is a whole number, not a
+  boolean, and 0 is the default. The count is of switch-ons from off, not of
+  calls, and a switch-off ends the refused one. `engage()` then ends False after
+  `[autofocus] lock_timeout_s` with the autofocus off and Z where it was
+  (measured below); the entry is `refuse_locks(1)`.
+- **D13. The profile declares the Ti2-E's autofocus keys that the law needs**
+  (beyond D5; each with `nikon-ti2.toml`'s own comment, or "chosen" where the
+  stand's is not copied): in `[safety]`, `max_autofocus_offset_jog = 50.0`,
+  `autofocus_offset_soft_limits = [0.0, 20000.0]`, `max_engage_excursion_um =
+  50.0`, `first_lock_max_rise_um = 5.0` and `z_away_from_sample = "decreasing"`;
+  in `[autofocus]`, `offset_unit = "PFS offset units"`, `engage_drives_z_to_offset
+  = true`, `lock_timeout_s = 2.0` (**chosen**: a refusal costs 2 s in a walk; the
+  Ti2-E's is the 5 s default, assumed), `[autofocus.offset_per_um]` `"Nikon 10X S
+  Fluor" = 5.9` (the Ti2-E's, the smallest measured), and the kept law
+  `[autofocus.offset_law."Nikon 10X S Fluor"]`: `intercept_um = -1179.7`,
+  `um_per_unit = 0.1575`, `z_range_um = [-1181.2, 59.7]` (the Ti2-E's range,
+  moved), `below_um = 10.0`, `probe_below_um = 80.0`, and a `measured` that says
+  where it comes from. `z_soft_limits_um` stays `demo-sample`'s: the seed's plane
+  lies inside it (measured below). With these the layer seeds the first lock and
+  makes the two locks of m2 §12.14.4 as at the stand; without them the offset
+  law would be a knob that nothing reads. Nothing else of the Ti2-E's profile is
+  copied (D5). The equality test of D1 lists each key that differs from
+  `demo-sample.toml`, not the tables.
+- **D14. The rough walks' operator does what a person does, in the page's own
+  calls.** After a refused lock it presses *Lock the autofocus* again; the
+  question of B3's plane is read as a sentence whose `dz` is a number (the sweep
+  finds the plane within its 2 µm step, where the kind stand's is exactly `+0.0`);
+  at the 40x's question it focuses, by the Z buttons, onto the first well's plane
+  (the profile's `well_plane_um`, 0 when none) before it answers, reading Z until
+  two reads agree so that an owed late read is spent first. A walk with no such
+  focus stops at `calibrate-scan` in the recipe's own words (measured below), and
+  the next click after the focus goes on: both are tests. The `[demo-sample]`
+  walks do none of it and assert what they asserted.
 
 **Measured 2026-12-18** (pymmcore-plus 0.19.0, Python 3.13.0, macOS), by
 `/plan 1066`, with `tests/test_recipe_demo.py`'s `_open` replaced by a
@@ -2272,6 +2373,54 @@ the misbehaviours that no knob shows yet are #1070's.
   recipe, after the fixes of #1044, #1045 and #1046, breaks nowhere on the
   misbehaviours that have a fake.
 
+**Measured 2026-12-21** (the same versions), by `/plan 1070`, with throwaway
+monkeypatches of the three behaviours on `demo-sample-rough` (nothing
+committed):
+
+- **The camera has no scale of its own.** The demo reads 0.25 µm per pixel at
+  the 40x, 1.0 at the 10x, 0.5 at the 20x and 0.0 at the three positions with no
+  calibration; `FakeCore.demo_like()` reads 1.0 at all six. So the rough stand's
+  40x frame is the 10x's field at the 10x's scale, and a blur there does the
+  same to both: D8.
+- **The 40x is sharp wherever the stage is today.** The Brenner score of a
+  frame at B2 for a Z distance of 0, 5, 10, 20 and 50 µm from the plane falls
+  0.00026, 0.00021, 0.00015, 0.00010, 0.00009 under the 10x, and 0.00013,
+  0.00012, 0.00011, 0.00010, 0.00009 under the 40x at 0.25 µm per pixel (the
+  blur is a fixed `|z| / 10` pixels, a quarter of the field's span under the
+  40x).
+- **A blur of 2 px at 3 µm** (D9) lets the walk's `calibrate-scan` read its
+  field with the plane 1.5, 3 and 4.5 µm from Z, and refuses it at 6 µm ("the
+  check could not read this field (its peaks stand 1.2 and 1.5 times the next,
+  1.5 asked)"); a measuring `camera-calibration` at 0.25 µm per pixel passes at
+  5.3 px of blur and fails at 6.7. The 3 µm is a value the walk survives when the
+  operator focuses (D14), not a measure of the 40x.
+- **The first lock on the rough core**, with the Ti2-E's 10x law moved into the
+  demo's Z (D11, D13) and `autofocus_target_um` reading it: with the plate at
+  −66 µm the probe lock reads Z −146.04 µm (constant −1245.70), the second lock
+  offset 7845 and Z −10.11; at +57 µm, Z −23.04 (constant −1122.70), offset 7064,
+  Z −10.12. Both end about `below_um` (10 µm) under the focus, as the layer's two
+  locks at the Ti2-E do.
+- **A lock refused once**: `engage()` ends False after `lock_timeout_s`, the
+  autofocus is off and Z has not moved; the page says "autofocus engage:
+  autofocus did not lock; it is off", *go on* is then refused with "the
+  autofocus does not read locked: lock the autofocus on the cells in B2 at
+  Nikon 10X S Fluor, then go on; smc locks it again only where you locked it",
+  and the second press says "autofocus engage: autofocus locked".
+- **The walk with all eleven on, on both plates**, passes in 8.8 s with every
+  assertion of the end-to-end test, once its operator (a) locks again after the
+  refusal, (b) reads the well-plane sentence by pattern (the sweep finds
+  `+9.4` and `+9.7` µm where the kind stand's is `+0.0`), and (c) at the 40x's
+  question jogs Z onto the plane by the page's `jog_z` (Z −10.1 to 0, the
+  autofocus off after the turn, offset 17794). Without (c) the recipe stops at
+  `calibrate-scan`: "Camera calibration failed: ... the check could not read
+  this field (its peaks stand 1.0 and 1.1 times the next, 1.5 asked) ... then
+  press Try again", and after the jog *Try again* goes on to the choice and
+  done. The jog is the 35th Z set of the walk (34 before it; a late read is owed
+  at every 8th and a stale one at the 31st), so its own read was true here; D14
+  reads Z until two reads agree all the same, because the count moves with any
+  step the recipe gains and the camera renders at the Z it *reads*: an owed late
+  read blurs the frame it falls on.
+
 ```python
 # smc/hardware/profile.py
 class RoughSection(_Section):
@@ -2281,11 +2430,20 @@ class RoughSection(_Section):
     like: Literal["nikon-ti2"]
     #: Entries of the catalogue left off, by name; each name at most once.
     off: tuple[str, ...] = ()
+    #: D11: which plate of the catalogue's is on the stage, from 1 (a whole
+    #: number, a boolean refused); one above the catalogue's is refused at open.
+    plate: int = 1
 
 
 # in Profile, after ``replay``: ``_rough_only_on_the_sample_stand`` reads
 # ``micromanager``, ``fake_mtb``, ``sample`` and ``replay`` from ``info.data``.
 rough: RoughSection | None = None
+
+
+# in SampleSection (D9): empty by default, one key per objective that has a depth
+#: Turret label -> the Z distance from the well's plane (um) at which a frame is
+#: blurred by SHARP_BLUR_PX; each finite, above 0, at most 1000; a boolean refused.
+depth_of_field_um: dict[str, float] = {}
 ```
 
 ```python
@@ -2302,6 +2460,29 @@ def make_landings_off(
 def make_positions_stale(
     self, label: str, *, reads: int, every: int | None = None
 ) -> None: ...
+
+
+# and three knobs (#1070), each off at construction
+def make_pixel_size_follow(self, device: str, sizes: Mapping[str, float]) -> None:
+    """D8: getPixelSizeUm reads sizes[<state label of device>], 0.0 for a label not in it."""
+
+
+def make_autofocus_follow_a_law(
+    self, intercept_um: float, um_per_unit: float, *, shift_um: float = 0.0
+) -> None:
+    """D11: sets autofocus_target_um: intercept + shift + um_per_unit * the slot's offset."""
+
+
+def refuse_locks(self, times: int) -> None:
+    """D12: the next ``times`` switch-ons of the autofocus from off never read locked."""
+```
+
+```python
+# smc/testing/synthetic.py and sample_stand.py (D9)
+SHARP_BLUR_PX: float = 2.0  # sample_stand: the blur at the depth of field
+# PlateSample.render(..., um_per_blur_px: float = 10.0): blur_px = min(|z| / um_per_blur_px, MAX_BLUR_PX)
+# StandSampleCamera: um_per_blur_px = depth_of_field_um[objective] / SHARP_BLUR_PX
+#   when the turret's label is in the table, 10.0 otherwise; z is the Z read minus the plane
 ```
 
 ```python
@@ -2312,11 +2493,27 @@ class Misbehaviour:
     does: str  # what the stand does, one line
     measured: str  # where, at the stand: the session and the issue
     assumed: str  # what of the knob's shape is the test's; "" when nothing
-    apply: Callable[[FakeCore], None]
+    apply: Callable[[FakeCore, RoughSection], None]  # the section: D11's plate
+    #: D10: the [sample] keys the entry sets, empty for the others
+    sample: Mapping[str, object] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Plate:
+    name: str  # "2026-12-15 C3": the session and the well of #1047's read
+    shift_um: float  # the offset constant's change from the kept law's (D11)
+
+
+LAW_INTERCEPT_UM: float = -1179.7  # the Ti2-E's 10x law, moved into the demo's Z (D11)
+LAW_UM_PER_UNIT: float = 0.1575
 NIKON_TI2: tuple[Misbehaviour, ...]
+NIKON_TI2_PLATES: tuple[Plate, ...]  # plate 1 = -66.0, plate 2 = +57.0
 CATALOGUES: Mapping[str, tuple[Misbehaviour, ...]]  # {"nikon-ti2": NIKON_TI2}
+PLATES: Mapping[str, tuple[Plate, ...]]  # {"nikon-ti2": NIKON_TI2_PLATES}
+
+
+def rough_profile(profile: Profile) -> Profile:
+    """The profile with the [sample] keys of every entry not in [rough] off merged in (D10)."""
 
 
 def rough_core(section: RoughSection) -> FakeCore:
@@ -2339,34 +2536,47 @@ turret's `Nikon 10X S Fluor` and `Nikon 40X Plan Fluor ELWD`):
 | `z-move-unlocks` | `quirk_z_move_disables_autofocus = True` | a Z move switches PFS off: FM-12, session 2 (#330) | |
 | `z-lands-off` | `make_landings_off("Z", 8.0, reads=2, every=8)` | end reads 7.28-8.06 µm off on 19 moves of 163, some 40-60 s late: session 8 (#838 F5, F6, F21); one sweep move of 32: session 10 (#1044) | one Z move in 8, two reads |
 | `z-read-stale` | `make_positions_stale("Z", reads=1, every=31)` | one read in 504 moves gave the plane before: session 6 (#622 F17) | one move in 31, so that a walk of 32 Z moves meets it once |
-| `turn-reads-500` | `move_z_on_turn(label, 0.0, escape_um=500.0, escape_reads=1)` for `TEN` and `FORTY` | a turn's return read 500 µm, the next read the start: session 2 (#330), session 3 (#401), FM-188 | Z itself does not move: the stand's parfocal step (-47.5 µm to the 40x) keeps the focus there, and the synthetic plate is one plane (#1070) |
+| `turn-reads-500` | `move_z_on_turn(label, 0.0, escape_um=500.0, escape_reads=1)` for `TEN` and `FORTY` | a turn's return read 500 µm, the next read the start: session 2 (#330), session 3 (#401), FM-188 | Z itself does not move: the stand's parfocal step (-47.5 µm to the 40x) keeps the focus there, and the synthetic plate is one plane (the step is not faked yet, see below) |
 | `turn-sets-offset` | `set_offset_on_turn(TEN, 9370.0)`, `set_offset_on_turn(FORTY, 17794.0)` | session 3 (#405 F3, #407) | |
 | `offset-whole-units` | `hold_whole_units("Autofocus")` | 7927.5 read back 7927: session 1 (#207), FM-119 | |
 | `stop-refused` | `stop_refused = {"XY", "Z"}` | "Unsupported device command (11)": session 1 (#208), m2 §11.8 | |
 | `property-read-stale` | `make_reads_stale("Camera", "Exposure", reads=1)` | DiaLamp `Intensity` read 210 9 ms after a set of 501: session 2 (#330), FM-188 | the demo has no lamp intensity: the camera's exposure, which the tool writes, stands in |
+| `forty-sharp-near-plane` | `[sample] depth_of_field_um = {FORTY: 3.0}` (D9, D10) | the 40x frame blurred out of the plane, the operator's focus by eye the only way in: session 10 (#1049 F11, F15), #1046 | the 3 µm: chosen, never measured |
+| `offset-constant-per-plate` | `make_autofocus_follow_a_law(LAW_INTERCEPT_UM, LAW_UM_PER_UNIT, shift_um=<the plate's>)` (D11) | the constant of the offset law moved by -66 to +57 µm between four plates of the same objective: #1047 (2026-12-09 B2 +52, 2026-12-10 B3 +57, 2026-12-15 B3 -57, 2026-12-15 C3 -66) | the law moved into the demo's Z by -4200 µm by construction; the two plates are the extremes of the four reads |
+| `lock-refused-once` | `refuse_locks(1)` (D12) | a lock that never read locked, the operator went on without it: session 10 (#1045 F19) | the first lock is the one that does not come |
 
 **Not here, and why:** `busy_devices` (the Ti2-E never reads busy, #334; the
 fake's default already is the stand's); `failing` (a device that fails every
 call; the Ti2-E's failed loads, #411 F10, are intermittent and have no fake);
-`autofocus_lockable`, `autofocus_target_um` and `[sample]`'s `well_plane_um`
-and `lock_follows_offset` (a lock that does not come, an offset constant per
-plate, a 40x sharp only near the plane: #1070, which turns them on here);
-`[sample] objective_shift_um` (no measured value yet, #1043); `setConfig`'s
-7.1 s (no fake).
+`autofocus_lockable` (the refusal is `refuse_locks`, which counts switch-ons: a
+lockable flag would refuse every one), `[sample]`'s `well_plane_um` (the
+wells of the demo plate stand at one plane; the Ti2-E's, at their own, #926) and
+`lock_follows_offset` (`FakeCore`'s `autofocus_target_um` does the lock's Z
+here, as D11 sets it); `[sample] objective_shift_um` (no measured value yet,
+see #1043); a turn that lands Z 47.5 µm under the 10x's focus (#988) and a 40x
+whose focus is 12 µm from the 10x's (#1049): the stand's parfocal steps, which a
+fake that moves Z on the turn would carry, are not measured well enough to
+state; `setConfig`'s 7.1 s (no fake). `rough_lines` says each of the three
+named by an issue that measured it, so that a person reading `smc doctor` knows
+what the rough stand does not show.
 
 Rules:
 
 1. **The profile.** `[rough]` is refused unless `[micromanager] config = ""`
    (D2 builds the demo's copy) and `[sample]` is present (the camera renders
    the plate), and refused beside `[replay]` or `[fake_mtb]`. A name twice in
-   `off` is refused at load; a name that is no entry is refused at open by
-   `rough_core`, before anything is built, with the catalogue's names.
+   `off` is refused at load; a name that is no entry, or a `plate` beyond the
+   catalogue's, is refused at open by `rough_core` (D11), before anything is
+   built, with the catalogue's names (the plates' numbers).
 2. **The open.** `Microscope.open` calls `rough_core(loaded.rough)` in place of
    `open_core` and passes the core to `from_core` (cast to `CMMCorePlus`, as
-   `smc.testing.fixtures` does). A failure of `from_core` closes it as any
+   `smc.testing.fixtures` does), with the profile that `rough_profile` returns
+   (D10), so that the sample the stand renders is the one `Microscope.profile`
+   states. A failure of `from_core` closes it as any
    core (`close_core`; `detach_callbacks` leaves a `FakeCore` alone). Each open
-   gets a new core: a Disconnect and a Connect start from the knobs' start. It
-   logs one INFO line naming the stand and the entries on.
+   gets a new core: a Disconnect and a Connect start from the knobs' start, the
+   refused lock and the late reads' counts included. It
+   logs one INFO line naming the stand, its plate and the entries on.
 3. **`smc doctor -p demo-sample-rough`** prints `rough_lines` after the
    sample's lines, and passes.
 4. **The launcher and `/ui-check`.** `smc ui -p demo-sample-rough` serves the
@@ -2374,6 +2584,11 @@ Rules:
    `--stand demo-sample-rough` and treats it as `demo-sample` (the same plate,
    the same dark copy for the scan server); its `seed` and the recipe walk's
    `_open` set the demo XY's `Velocity` only where the device has the property.
+   On the rough stand its walk of the tool does what D14 says of an operator:
+   it presses *Lock the autofocus* once more when the page says the lock did not
+   come, and at the 40x's question it presses the Z buttons onto the plane
+   before it answers. A state it can no longer reach there is named, not
+   dropped (`plan_states`).
 5. **A break is red, never silent.** Where a walk on the rough stand fails, the
    step is a strict `xfail` that names the open issue, so that the fix turns it
    red until the mark goes; no failure is skipped or caught.
@@ -2386,6 +2601,21 @@ with `open_core` made to raise (no adapter is loaded); `rough_lines` and
 `smc doctor -p demo-sample-rough`; the recipe's end-to-end walk, the stop in the
 map's scan and its resume, and the map's copy refused and scanned again, each on
 `demo-sample` and on `demo-sample-rough` (`tests/test_recipe_demo.py`).
+
+**Tests of the second part (D7 to D14).** The three knobs (unit: the pixel size
+follows the turret and reads 0.0 for a label not listed, compared with the real
+demo's; the lock follows the law and a plate's shift moves the constant by
+exactly that shift; the lock is refused `times` switch-ons from off and then
+comes, `engage()` ending False with the autofocus off and Z unmoved); the depth
+of field (unit: the blur is 2 px at the stated distance on the 40x and
+`|z| / 10` bit for bit on an objective with no entry; the section's refusals);
+the catalogue's eleven entries, each alone with the others off, each sourced to
+the issues D7 names; the first lock on the rough stand through the facade, on
+both plates, ending about `below_um` under the focus; the lock refused once
+through the facade and the recipe's *go on* refused until the second press; the
+profile's declarations equal to the kept law (D13); the walks of D14, on both
+plates, and the two that do not focus nor lock, each stopping in the recipe's
+own words (`tests/test_recipe_demo.py`).
 
 ## 9. CLI — `smc/cli.py` (#11)
 

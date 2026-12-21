@@ -12,8 +12,13 @@ What this proves that the unit tests cannot: that the marks become the plugin's 
 the Z the map's scan read, that the profile's suggestion, a preset and the recipe's own pair
 reach the plugin in the order of D31, that the files are LiLiTTool's layout with both companions,
 and that a STOP inside the time-lapse ends its step ``stopped`` and a press continues it from its
-checkpoint. ``demo-zeiss`` is not walked: the recipe is refused there before its first step, as
-the NIS recipe is (#868); the Zeiss's own walk is #1067's.
+checkpoint.
+
+``demo-zeiss`` is walked too (timelapse §4.3, #1067): the Zeiss-shaped stand's autofocus
+focuses one shot at a time, so the recipe takes its eye's path there, with the operator's focus
+by eye, no lock, and the two wells scanned whole at that focus, ``autofocus=off``. The walk goes
+from Connect to a mark on each well and a drive to one, with the page's own calls; the time-lapse
+step itself is #1073's and is not walked there.
 """
 
 from __future__ import annotations
@@ -23,35 +28,36 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 import tifffile
 
 from smc.hardware import Microscope
-from smc.hardware.capabilities import ObjectiveTurret
+from smc.hardware.capabilities import ObjectiveTurret, XYStage, ZStage
 from smc.hardware.profile import Profile
-from smc.plugins.slots import ScanResult, TimelapseResult
+from smc.plugins.scan import plugin as scan_plugin
+from smc.plugins.slots import ScanPlanResult, ScanResult, TimelapseResult
 from smc.plugins.timelapse.companion import COMPANION_NAME
-from smc.recipes import (
-    LACK_AUTOFOCUS_HOLDS,
-    PLATE_TO_TIMELAPSE,
-    lacks_line,
-    timeline_summary,
-)
+from smc.recipes import PLATE_TO_TIMELAPSE, timeline_summary
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
     ASK_PLATE_ON,
     CONFIRM_PLANE,
 )
 from smc.recipes.plate_to_timelapse import (
+    ASK_FOCUS_EYE,
     ASK_MARKS,
+    NO_MARK,
     NOT_AT_THE_MAP,
     SKIP_CALIBRATION,
+    SKIP_EYE,
+    SKIP_LOCK,
 )
-from smc.run import Mark, RecipeEvent, RunDocument, StageStatus
+from smc.run import Mark, RecipeEvent, RunDocument, StageStatus, write_stage
 from smc.ui.controller import PlatePage
-from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE
+from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE, SCAN_HALTED
 from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
 from test_recipe_demo import (
     DEMO_SAMPLE,
@@ -63,7 +69,6 @@ from test_recipe_demo import (
     _keep_calibrations,
     _lock_by_hand,
     _lower_profile,
-    _nothing_stamped,
     _open,
 )
 
@@ -215,16 +220,32 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
     ]
     assert len(calibration) == 1
     assert calibration[0].endswith(SKIP_CALIBRATION.format(map=TEN)), calibration
-    # Eleven steps, each ended done once; the four answers are the operator's actions.
+    # Thirteen steps, each ended done once; the four answers are the operator's actions. The
+    # two steps of the eye's path are skipped whole, the autofocus holding focus here (D42).
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 1)
+    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 2)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [
         s.key for s in PLATE_TO_TIMELAPSE.steps
     ]
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
     assert summary.operator_actions == 4
+    for key in ("focus-eye", "map-eye"):
+        [ended] = [
+            e.text
+            for e in _events(page)
+            if e.step == key and e.action is None and e.kind == "ended"
+        ]
+        assert ended == f"not needed: {SKIP_EYE}", (key, ended)
+    # The locked path is version 1's: nothing was skipped at the lock steps.
+    for key in ("focus-map", "map"):
+        [ended] = [
+            e.text
+            for e in _events(page)
+            if e.step == key and e.action is None and e.kind == "ended"
+        ]
+        assert SKIP_LOCK not in ended, (key, ended)
     asked = [e.action for e in _events(page) if e.kind == "asked"]
     assert asked == [
         "ask plate-on",
@@ -240,38 +261,325 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
     assert page.session.turret_reading()[0] == TEN
 
 
-def test_the_timelapse_is_refused_on_demo_zeiss_before_its_first_step(
+# --- the Zeiss-shaped stand: the eye's path (timelapse §4.3, #1067) ---------------------------
+
+#: The Zeiss-shaped demo's map objective, the 10x of the fake turret (``profiles/demo-zeiss.toml``).
+ZEISS_TEN = "Fluar 10x/0.50"
+#: What each ask says on ``demo-zeiss``: the plate registered at the map objective, and the focus
+#: by eye in the first well, with no lock.
+ZEISS_ASKS = {
+    "plate-on": ASK_PLATE_ON.format(turns=f"turns to {ZEISS_TEN}").sentence(),
+    "focus-eye": ASK_FOCUS_EYE.format(well="B2", map=ZEISS_TEN).sentence(),
+    "marks": ASK_MARKS.format().sentence(),
+}
+#: What the Z buttons did between the question of the focus and its answer: the operator's focus.
+EYE_FOCUS_JOG_UM = -3.0
+
+
+@pytest.fixture
+def make_zeiss_page(
     mm_available: bool, tmp_path: Path
-) -> None:
-    # #868, m5 §35 D5: the shared steps lock the autofocus for the map's scan, and the Zeiss-shaped
-    # stand's focuses one shot at a time. The press opens the stand and refuses with its words,
-    # with nothing stamped (it used to end at the focus map, the seventh action of the step).
+) -> Iterator[Callable[..., tuple[PlatePage, list[Microscope]]]]:
+    """A page on ``demo-zeiss`` over a new run document, following the time-lapse recipe; the 10x's camera calibration kept first (the registration reads it)."""
     if not mm_available:
         pytest.skip("Micro-Manager demo adapters not installed")
+    _keep_calibrations(
+        tmp_path / "scratch.json", profile=DEMO_ZEISS, labels=(ZEISS_TEN,)
+    )
+    pages: list[PlatePage] = []
     opened: list[Microscope] = []
-    run_doc = tmp_path / "run" / "run.json"
-    run_doc.parent.mkdir()
 
-    def opener() -> Microscope:
-        stand = _open(profile=DEMO_ZEISS)
-        opened.append(stand)
-        return stand
+    def make(
+        *, dry_run: bool = False, run_doc: Path | None = None
+    ) -> tuple[PlatePage, list[Microscope]]:
+        if run_doc is None:
+            run_doc = tmp_path / "run" / "run.json"
+            run_doc.parent.mkdir()
 
-    page = PlatePage.closed(Profile.load(DEMO_ZEISS), run_doc, opener=opener)
-    try:
-        assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+        def opener() -> Microscope:
+            stand = _open(profile=DEMO_ZEISS, dry_run=dry_run)
+            opened.append(stand)
+            return stand
 
-        outcome = _click(page)
-
-        assert outcome == (
-            f"Run the recipe: {lacks_line(PLATE_TO_TIMELAPSE.title, (LACK_AUTOFOCUS_HOLDS,))}"
+        page = PlatePage.closed(
+            Profile.load(DEMO_ZEISS), run_doc, dry_run=dry_run, opener=opener
         )
-        assert page.connected
-        assert _nothing_stamped(run_doc)
+        assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+        pages.append(page)
+        return page, opened
+
+    try:
+        yield make
     finally:
-        page.close()
+        for page in pages:
+            page.close()
         for stand in opened:
             stand.close()
+
+
+def _zeiss_to_the_marks(
+    page: PlatePage, opened: list[Microscope], wells: str = "B2,B3"
+) -> float:
+    """The three presses from Connect to the marks question; the Z the operator focused at.
+
+    The plate and the wells, then the focus by eye (the Z buttons, no lock: a Zeiss-shaped
+    stand's autofocus holds none), then the registration and the wells' scan in one press.
+    """
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['plate-on']}"
+    assert page.connected
+    page.choose_plate("24-well")
+    page.select_text(wells)
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['focus-eye']}"
+    page.jog_z(EYE_FOCUS_JOG_UM)
+    assert page.join(WAIT_S), "the Z jog did not end"
+    focus_um = opened[-1].require(ZStage).position_um()
+    assert focus_um == pytest.approx(EYE_FOCUS_JOG_UM, abs=0.01)
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['marks']}"
+    return focus_um
+
+
+def _step_end(page: PlatePage, step: str) -> list[str]:
+    """The text of each ``ended`` event of the step itself, in order."""
+    return [
+        e.text
+        for e in _events(page)
+        if e.step == step and e.action is None and e.kind == "ended"
+    ]
+
+
+def test_the_recipe_walks_on_demo_zeiss_from_connect_to_two_whole_wells_a_mark_and_a_drive_to_it(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # timelapse §4.3 D37 to D40, D44 (#1067): the autofocus of the Zeiss-shaped stand focuses one
+    # shot at a time, so the recipe has the operator focus by eye, with no lock, and scans the two
+    # wells whole at that focus with the autofocus off. The coverage is a preset's pair, the
+    # page's own layer: the profile's 0.09 serves the photographs, not the image.
+    profiles = tmp_path / "profiles"
+    (profiles / "presets").mkdir(parents=True)
+    (profiles / "presets" / "whole.toml").write_text(
+        'stand = "demo-zeiss"\n\n[params]\nscan-plan = ["coverage=1.0"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SMC_PROFILES", str(profiles))
+    page, opened = make_zeiss_page()
+    assert page.load_preset("whole").mismatches == ()
+
+    focus_um = _zeiss_to_the_marks(page, opened)
+
+    # The two steps of the lock were skipped whole and the two of the eye ran: no lock, no
+    # engage, no DF2 shot (the autofocus off) anywhere on the path.
+    assert _step_end(page, "focus-map") == [f"not needed: {SKIP_LOCK}"]
+    assert _step_end(page, "map") == [f"not needed: {SKIP_LOCK}"]
+    assert _step_end(page, "focus-eye") == [""]
+    assert _step_end(page, "map-eye") == [""]
+    asked = [e.action for e in _events(page) if e.kind == "asked"]
+    assert asked == ["ask plate-on", "ask focus-eye", "ask marks"]
+    doc = RunDocument.load(page.run_doc)
+    assert doc.stages["scan-plan"].params["coverage"] == 1.0
+    scan_record = doc.stages["scan"]
+    assert scan_record.params["autofocus"] == "off"
+    scan = ScanResult.model_validate(scan_record.result)
+    assert scan.objective == ZEISS_TEN
+    assert {frame.well for frame in scan.frames} == {"B2", "B3"}
+    # Every frame is at the operator's focus: nothing moved Z between the answer and the scan,
+    # and no frame claims a lock it did not have (FM-154).
+    assert all(frame.focus == "none" for frame in scan.frames)
+    assert all(frame.z_um == pytest.approx(focus_um, abs=0.01) for frame in scan.frames)
+    # Whole wells: each well's mosaic holds every field the plan made for it.
+    plan = ScanPlanResult.model_validate(doc.stages["scan-plan"].result)
+    for well in ("B2", "B3"):
+        planned = [f.name for f in plan.fields if f.well == well]
+        [mosaic] = [m for m in doc.mosaics if m.well == well]
+        assert planned, well
+        assert sorted(f.name for f in mosaic.fields) == sorted(planned), well
+        assert mosaic.missing == ()
+        assert mosaic.objective == ZEISS_TEN
+    # No lock was asked, and no plane of a second well: three asks, three of the operator's actions.
+    assert "well-planes" not in doc.stages
+    assert page.session.turret_reading()[0] == ZEISS_TEN
+
+    # A mark on each well by a click on its mosaic, the page's own call; each takes its field's Z.
+    placed: list[Mark] = []
+    for well in ("B2", "B3"):
+        [mosaic] = [m for m in doc.mosaics if m.well == well]
+        field = mosaic.fields[len(mosaic.fields) // 3]
+        line = page.click_mark(well, field.x_um, field.y_um, radius_um=1.0)
+        assert " marked at " in line, line
+        placed.append(page.marks()[-1])
+        frame = next(f for f in scan.frames if f.name == field.name)
+        assert placed[-1].z_um == pytest.approx(frame.z_um, abs=0.01)
+        assert placed[-1].field == field.name
+    assert [m.name for m in page.marks()] == ["B2_1", "B3_1"]
+
+    # The drive: the focus knob turned away by 3 um, then a click on B3's mark brings it under
+    # the objective, its X, Y and Z (the Drive toggle's call).
+    page.jog_z(3.0)
+    assert page.join(WAIT_S), "the Z jog did not end"
+    stand = opened[-1]
+    assert stand.require(ZStage).position_um() == pytest.approx(
+        focus_um + 3.0, abs=0.01
+    )
+    page.goto_mark("B3_1")
+    assert page.join(WAIT_S), "the drive to the mark did not end"
+    target = placed[1]
+    xy = stand.require(XYStage).position_um()
+    assert (xy.x_um, xy.y_um) == pytest.approx((target.x_um, target.y_um), abs=0.02)
+    assert stand.require(ZStage).position_um() == pytest.approx(target.z_um, abs=0.01)
+    outcome = page.status().outcome
+    assert outcome is not None
+    assert outcome.startswith("Go to a mark done"), outcome
+
+    # The timeline is the whole path: thirteen steps, the last two of the recipe not reached.
+    timeline = RunDocument.load(page.run_doc).recipe
+    assert timeline is not None
+    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 2)
+    summary = timeline_summary(timeline)
+    assert [s.step for s in summary.steps] == [
+        s.key for s in PLATE_TO_TIMELAPSE.steps if s.key not in ("marks", "timelapse")
+    ] + ["marks"]
+    assert summary.operator_actions == 2
+    assert "timelapse" not in RunDocument.load(page.run_doc).stages
+
+
+def test_a_stop_in_the_wells_scan_on_demo_zeiss_ends_the_step_stopped_and_the_next_click_continues_it(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D40, FM-236, FM-297: STOP at the start of the second well visited ends ``map-eye`` stopped
+    # with a checkpoint; the press after Resume continues the scan, the first well's end checked
+    # once, and reaches the marks. The guard that judges a restarted step must let that press
+    # through (the wells' scan is ``rerun_unless_closed`` and the step's skip is its own).
+    real = scan_plugin._check_well
+    pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
+
+    def stop_at_the_second_well(camera: Any, plan: Any, stand: Any, at: str) -> None:
+        calls.append(at)
+        starts = [call for call in calls if call.startswith(" at well ")]
+        page = pressed.get("page")
+        if (
+            page is not None
+            and starts
+            and at.startswith(" at well ")
+            and at != starts[0]
+        ):
+            del pressed["page"]
+            page.stop()
+        real(camera, plan, stand, at)
+
+    monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
+    page, _opened = make_zeiss_page()
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['plate-on']}"
+    page.choose_plate("24-well")
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['focus-eye']}"
+    pressed["page"] = page
+
+    outcome = _click(page)
+
+    title = f"The wells at {ZEISS_TEN}"
+    assert outcome == f"Run the recipe stopped at {title}: Scan stopped", outcome
+    assert "page" not in pressed  # the STOP was pressed, once
+    stopped = RunDocument.load(page.run_doc).stages["scan"]
+    assert stopped.status is StageStatus.stopped
+    first = calls[0].removeprefix(" at well ")
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["wells_done"] == [first]
+    assert "marks" not in {e.step for e in _events(page)}
+    assert [e.action for e in _events(page) if e.kind == "asked"] == [
+        "ask plate-on",
+        "ask focus-eye",
+    ]
+
+    # Before Resume: the press is refused with the halted words, and nothing is asked.
+    refused = _click(page)
+    assert refused == f"Run the recipe stopped at {title}: Scan: {SCAN_HALTED}", refused
+
+    # After Resume the press continues the scan and reaches the marks question.
+    page.resume()
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['marks']}"
+    assert calls.count(f" at the end of well {first}") == 1, calls
+    scans = [
+        e.how
+        for e in _events(page)
+        if e.step == "map-eye" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert scans == ["stopped", "refused", "done"], scans
+    done = ScanResult.model_validate(
+        RunDocument.load(page.run_doc).stages["scan"].result
+    )
+    assert {frame.well for frame in done.frames} == {"B2", "B3"}
+    assert all(frame.focus == "none" for frame in done.frames)
+
+    # A further press with no mark ends at the marks, and runs no scan again.
+    again = _click(page)
+    assert again == f"Run the recipe stopped at The objects marked: {NO_MARK}", again
+    after = [
+        e.how
+        for e in _events(page)
+        if e.step == "map-eye" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert after == scans
+
+
+def test_a_scan_from_before_the_wells_step_is_not_taken_by_it(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    tmp_path: Path,
+) -> None:
+    # FM-236, FM-300: a ``scan`` the step did not make (another run's, at the same objective, of
+    # other wells) is not the wells' map, and the step does not close on it: its own scan is a new
+    # attempt over the wells clicked, so a mark is never placed on frames of other wells. What
+    # this walk proves is the engine's rule on `map-eye`'s steps (a record older than the step's
+    # first stamp is not the step's); `Run.rerun_unless_closed` and the objective half of the
+    # step's check are pinned by `tests/unit/test_recipe_plate_to_timelapse.py` (the flag, the
+    # check's table), which this page walk cannot tell from the engine's rule (review of #1067).
+    first, first_opened = make_zeiss_page()
+    _zeiss_to_the_marks(first, first_opened)
+    before = RunDocument.load(first.run_doc).stages["scan"]
+    assert before.result is not None
+    assert {f["well"] for f in before.result["frames"]} == {"B2", "B3"}
+    # The stand's MTB session is one per process: the first walk's page and stand are closed
+    # before the second opens (both are safe to close again at the fixture's end).
+    first.close()
+    first_opened[-1].close()
+    second_doc = tmp_path / "second" / "run.json"
+    second_doc.parent.mkdir()
+    write_stage(second_doc, before)
+    second, second_opened = make_zeiss_page(run_doc=second_doc)
+
+    _zeiss_to_the_marks(second, second_opened, wells="B2,B5")
+
+    after = RunDocument.load(second_doc).stages["scan"]
+    assert after.attempt != before.attempt
+    taken = ScanResult.model_validate(after.result)
+    assert {frame.well for frame in taken.frames} == {"B2", "B5"}
+
+
+def test_a_dry_run_on_demo_zeiss_ends_after_the_map_with_no_mark(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # D40, D14: a dry run takes no frame, so it ends after the map on this path too: the step
+    # skipped whole ends ``done``, which is what the end reads.
+    page, _opened = make_zeiss_page(dry_run=True)
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['plate-on']}"
+    page.choose_plate("24-well")
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['focus-eye']}"
+
+    outcome = _click(page)
+
+    assert outcome == f"Run the recipe: {RECIPE_DRY_RUN_END_TIMELAPSE}", outcome
+    done = [
+        e.step
+        for e in _events(page)
+        if e.kind == "ended" and e.action is None and e.how == "done"
+    ]
+    assert done[-1] == "map"
+    assert "map-eye" in done
+    assert "marks" not in done
+    assert "timelapse" not in RunDocument.load(page.run_doc).stages
 
 
 def test_a_dry_run_ends_after_the_map_and_asks_for_no_mark(

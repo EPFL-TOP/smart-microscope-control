@@ -52,16 +52,20 @@ of its second view, ``tool-shift`` and ``tool-shift-620``, m5 §37 D9) on one th
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-recipe``, ``tool-lacks``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``,
 ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run,
-and the time-lapse recipe's marks screen (``tool-marks``, timelapse D36) on a third that is not in
-dry run either, each with its run document,
+and the time-lapse recipe's marks screen (``tool-marks``, timelapse D36) and a drive to a mark
+(``tool-mark-driven``, §4.3 D44, #1067) on a third that is not in dry run either, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``, ``tool-lapse-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
 picks another position of the focus screen's condenser select at 1280 x 620 and presses *Set
 condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser's select (m5 §31 D12,
 #745). A stand whose recipe is refused before its first step (the plain demo's profile lacks what
-the recipe reads, ``demo-zeiss``'s autofocus focuses one shot at a time) reaches ``tool-lacks``, the
-card that names the lack with no button, and the tool's other states are named not reached
-(``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. On
+the recipe reads; ``demo-zeiss``'s autofocus focuses one shot at a time, which only the NIS
+recipe's map cannot use) reaches ``tool-lacks``, the
+card that names the lack with no button, and the tool's other states of that recipe are named not reached
+(``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. The
+time-lapse recipe is not refused on ``demo-zeiss`` (timelapse §4.3, #1067): its walk to the marks
+presses no *Lock the autofocus* and confirms no plane there (``ONE_SHOT_STANDS``), the operator's focus
+by eye being the question, and ``tool-marks`` and ``tool-mark-driven`` are reached on it. On
 ``demo-sample-rough`` (#1066) the six states that go on from the STOP in the map's scan are named
 not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
 STOP reaches it). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
@@ -229,9 +233,12 @@ TOOL_DRY_STATES = (
 #: The time-lapse recipe's marks screen (timelapse D36, #861) on a fourth server of its own, **not**
 #: in dry run (a dry run's map takes no frame, so no mosaic exists to mark): the recipe chosen in
 #: the plate screen's select, the plate, the lock, B3's plane, the map's scan, then a mark on each
-#: of B2 and B3 by a click on the well's mosaic. ``demo-sample`` only in effect: the recipe is
-#: refused before its first step on ``demo-zeiss`` (#868, ``NEEDS_REFUSED``).
-TOOL_LAPSE_STATES = ("tool-marks",)
+#: of B2 and B3 by a click on the well's mosaic; and ``tool-mark-driven`` after it (timelapse §4.3
+#: D44, #1067): *Drive* pressed, a click on B2's mark, and the line the page says once the stage
+#: went there. Reached on ``demo-sample`` and on ``demo-zeiss`` (the walk there is the eye's: no
+#: lock and no plane, ``ONE_SHOT_STANDS``); named ``NEEDS_REFUSED`` on a stand in
+#: ``LAPSE_REFUSED_STANDS``.
+TOOL_LAPSE_STATES = ("tool-marks", "tool-mark-driven")
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
@@ -264,6 +271,7 @@ TOOL_NEEDS = {
     "tool-focus-short": "tool-focus",
     "tool-focus-condenser": "tool-focus",
     "tool-dry-end": "tool-focus",
+    "tool-mark-driven": "tool-marks",
 }
 STATE_NAMES = (
     *ALONE_STATES,
@@ -288,9 +296,16 @@ NO_SAMPLE_TO_REGISTER = "the demo has no sample to register from"
 #: time (m4 §11.9), which the recipe, locking it for the map's scan, cannot use (both measured with
 #: ``smc recipes check``). ``tool-lacks`` photographs the refusal.
 NEEDS_REFUSED = "the recipe is refused before its first step on this stand (#868)"
-#: The stands the recipe is refused on, by what their profile or their autofocus lacks (above); a
-#: test pins each fact, so that a stand that gains what it lacked turns this red.
+#: The stands ``plate-to-nis`` (the tool's default recipe, which the scan and dry-run servers walk)
+#: is refused on, by what their profile or their autofocus lacks (above); a test pins each fact,
+#: so that a stand that gains what it lacked turns this red.
 REFUSED_STANDS = frozenset({"demo", "demo-zeiss"})
+#: The stands ``plate-to-timelapse`` (the time-lapse server's recipe) is refused on: it never turns
+#: to the scan objective and, where the autofocus does not hold focus, has the operator focus by
+#: eye (timelapse §4.3 D41, #1067), so the plain demo's profile, which names no objective and no
+#: holder, is the one stand of the three that lacks. A test pins the fact against
+#: ``PLATE_TO_TIMELAPSE.needs``.
+LAPSE_REFUSED_STANDS = frozenset({"demo"})
 #: Why ``tool-lacks`` is not reached on ``demo-sample``: its profile and its autofocus give the
 #: recipe everything it needs, so the card is never drawn there.
 NOTHING_LACKS = "demo-sample lacks nothing the recipe needs"
@@ -630,6 +645,16 @@ TOOL_LACKS_PART = "cannot run on this stand"
 #: same way).
 TOOL_MARKED = "Marked: go on"
 TOOL_MARKS_ASKED = "Mark the objects to follow"
+#: The marks screen's *Drive* toggle (``tool_page.DRIVE_LABEL``), the line it says while armed
+#: (``DRIVE_ON``), the line of a drive that started (``GOING_TO_MARK``, whose first words these are)
+#: and how a drive that ended starts: the activity's title (``guide.TOOL_TITLES["goto-point"]``) and
+#: ``done`` (``tool-mark-driven``, timelapse §4.3 D44). A test pins each to the page's own.
+TOOL_DRIVE = "Drive (a click on a mark moves the stage there)"
+TOOL_DRIVE_ON = "Drive is on: click a mark to go to it"
+TOOL_GOING_TO_MARK = "Going to "
+TOOL_DRIVE_ENDED = "Go to a mark "
+#: The line a click on a mark says with Drive off: ``<name> removed`` (``StandSession.remove_mark``).
+TOOL_MARK_REMOVED = re.compile(r"\S+ removed")
 #: What the working panel's words say while the map's scan runs (``smc.ui.tool.progress_words``:
 #: ``12 of 72: B3_0011 (0:20 so far)``, m5 §30.15 D103).
 TOOL_SCAN_NOTE = re.compile(r"^(\d+) of (\d+): ")
@@ -1098,7 +1123,9 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
     register the plate from. ``demo-sample`` lacks nothing: it reaches every state but
     ``tool-lacks``. The rough stand does too, and cannot give the six states that go on from
     the STOP in the map's scan (``INSTANT_XY_STANDS``): its XY moves at once, so the scan has
-    ended before the STOP reaches it and there is no *Resume* to press.
+    ended before the STOP reaches it and there is no *Resume* to press. The time-lapse states
+    (``TOOL_LAPSE_STATES``) are judged on ``LAPSE_REFUSED_STANDS``: that recipe's needs are not
+    ``plate-to-nis``'s, and ``demo-zeiss`` has them all.
     """
     if name == "tool-lacks":
         if stand in REFUSED_STANDS:
@@ -1110,7 +1137,8 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
         return StatePlan(name, True)
     if name not in TOOL_DRY_STATES and stand not in SAMPLES:
         return StatePlan(name, False, NO_SAMPLE_TO_REGISTER)
-    if stand in REFUSED_STANDS:
+    refused = LAPSE_REFUSED_STANDS if name in TOOL_LAPSE_STATES else REFUSED_STANDS
+    if stand in refused:
         return StatePlan(name, False, NEEDS_REFUSED)
     if name in TOOL_STOP_STATES and stand in INSTANT_XY_STANDS:
         return StatePlan(name, False, SCAN_ENDS_BEFORE_STOP)
@@ -1507,6 +1535,10 @@ class Stand:
     #: The tool's image as ``tool-focus-enlarged`` read it after the wheel (``_TOOL_IMAGE_JS``),
     #: which its after-action compares with the image two frames later (m5 §30.8 D22).
     tool_image: dict[str, Any] | None = None
+    #: Where ``tool-marks``' click placed each well's mark, as ``TOOL_TAP_OFFSETS``' fractions of
+    #: the picture from its middle, by well: ``tool-mark-driven`` clicks the same point again
+    #: with Drive armed, so that the click lands on the mark it was placed by (timelapse §4.3 D44).
+    mark_taps: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     def first_frame(self) -> ScannedFrame:
         """The chain's scan's first frame (``first_frame`` on this stand's run document)."""
@@ -3606,11 +3638,15 @@ def _wait_for_the_marks(page: Any) -> None:
         page.wait_for_timeout(500)
 
 
-def _mark_a_well(page: Any, well: str) -> str:
+def _mark_a_well(
+    page: Any, well: str, taps: dict[str, tuple[float, float]] | None = None
+) -> str:
     """Show ``well``'s mosaic and click it until a mark is placed: the marks line then reads ``<well>: <well>_1`` (timelapse D26, D27); the line.
 
     The clicks are ``TOOL_TAP_OFFSETS`` from the picture's middle, a settle apart (two quick
     clicks are a double tap to Bokeh): a field is not under every point (the map's coverage).
+    The offset that placed the mark is kept in ``taps[well]`` when ``taps`` is given: the state
+    that drives to the mark clicks the same point again (timelapse §4.3 D44).
     """
     page.locator(f".{TOOL_MOSAIC_WELL_CLASS} select").select_option(label=well)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
@@ -3625,6 +3661,8 @@ def _mark_a_well(page: Any, well: str) -> str:
         page.wait_for_timeout(SETTLE_MS)
         line = next((t for t in _panes(page) if wanted.search(t)), None)
         if line is not None:
+            if taps is not None:
+                taps[well] = (dx, dy)
             return line
     raise ChainFailedError(f"no click on {well}'s mosaic placed a mark")
 
@@ -3633,10 +3671,13 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The time-lapse recipe chosen, then walked by its own controls to the marks screen, and a mark in each of B2 and B3 (timelapse D36, #861).
 
     *Connect the stand* after the choice, the plate, B2 and B3 tapped, *The plate is on: go on*,
-    the lock and *In focus: go on*, B3's plane confirmed, the map's scan, then the marks: the
-    well select shows B2 and a click on its mosaic marks an object, then the same on B3. Each
-    wait is for what the server draws (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S`` where the
-    stand moves. Returns the marks lines read before the photograph.
+    then the focus question: where the autofocus holds focus, the lock and *In focus: go on*,
+    B3's plane confirmed; on a stand in ``ONE_SHOT_STANDS`` (timelapse §4.3 D44, #1067) the
+    focus is the operator's, by eye, so the walk presses no *Lock the autofocus* and confirms no
+    plane, only *In focus: go on* once, and the two wells' scan follows. Then the marks: the well
+    select shows B2 and a click on its mosaic marks an object, then the same on B3. Each wait is
+    for what the server draws (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S`` where the stand
+    moves. Returns the marks lines read before the photograph.
     """
     _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
     _tool_button(page, TOOL_CONNECT).click()
@@ -3648,16 +3689,22 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     _tool_tap_wells(page)
     _tool_button(page, TOOL_PLATE_ON).click()
     _tool_button(page, TOOL_FOCUSED).wait_for(timeout=_tool_timeout_ms())
-    _tool_button(page, TOOL_LOCK).click()
-    # No Live here, so the lock is an activity of its own; the button is disabled only once the
-    # server drew the press, and a click in between is refused (`<activity> is running`): wait.
-    _wait_for_the_lock(page, stand)
-    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
-    _confirm_the_plane(page)
+    if stand.holds_a_lock:
+        _tool_button(page, TOOL_LOCK).click()
+        # No Live here, so the lock is an activity of its own; the button is disabled only once
+        # the server drew the press, and a click in between is refused (`<activity> is running`):
+        # wait.
+        _wait_for_the_lock(page, stand)
+        _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+        _confirm_the_plane(page)
+    else:
+        # The focus by eye is the answer: nothing is locked and no second plane is measured,
+        # and the press runs the registration and the wells' scan.
+        _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _wait_for_the_marks(page)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
-    first = _mark_a_well(page, TOOL_WELLS[0])
-    second = _mark_a_well(page, TOOL_WELLS[1])
+    first = _mark_a_well(page, TOOL_WELLS[0], stand.mark_taps)
+    second = _mark_a_well(page, TOOL_WELLS[1], stand.mark_taps)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     return [
         (f"marks of {TOOL_WELLS[0]}", first),
@@ -3672,6 +3719,99 @@ def _after_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
         ("right view", _right_view(page)),
         ("well select", _well_options(page)),
     ]
+
+
+def _drive_armed(page: Any) -> bool:
+    """Whether the marks screen's *Drive* toggle reads on now: Bokeh marks an active toggle ``bk-active``."""
+    return bool(page.locator("button.bk-active").filter(has_text=TOOL_DRIVE).count())
+
+
+def _wait_for_the_drive(page: Any) -> str:
+    """Poll until the page says how the drive to the mark ended and *Drive* is disarmed; that line (timelapse §4.3 D44).
+
+    The page says ``Going to <name>`` while the stage goes and, at the first tick that finds the
+    run over, the run's own outcome (``Go to a mark done ...``); a drive that failed or was
+    stopped says so in that line, and is a failure of the state said with its words. A click
+    that missed every mark leaves the line ``Drive is on: ...`` and nothing goes, and a click
+    that reached the server before *Drive* did removes the mark it was on (``<name> removed``,
+    measured on this state's first run, which then waited out the bound): both are a failure at
+    once, not after the timeout. Bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay
+    (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        line = next((t for t in panes if t.startswith(TOOL_DRIVE_ENDED)), None)
+        if line is not None and not _drive_armed(page):
+            if not line.startswith(f"{TOOL_DRIVE_ENDED}done"):
+                raise ChainFailedError(
+                    "the drive to the mark did not end done: "
+                    + " / ".join(line.splitlines())
+                )
+            return " | ".join(line.splitlines())
+        if any(t.startswith(TOOL_DRIVE_ON) for t in panes):
+            raise ChainFailedError(
+                "the click did not land on a mark: the page still waits for one "
+                f"({TOOL_DRIVE_ON})"
+            )
+        removed = next((t for t in panes if TOOL_MARK_REMOVED.fullmatch(t)), None)
+        if removed is not None:
+            raise ChainFailedError(
+                f"the click removed a mark instead of driving to it ({removed}): "
+                "Drive was not on at the server when the click reached it"
+            )
+        if time.monotonic() >= deadline:
+            started = any(t.startswith(TOOL_GOING_TO_MARK) for t in panes)
+            raise ChainFailedError(
+                f"the drive to the mark did not end within {TOOL_SCAN_TIMEOUT_S} s "
+                f"({'it started' if started else 'it never started'}; the panes: "
+                + " | ".join(" / ".join(t.splitlines()) for t in panes)
+                + ")"
+            )
+        page.wait_for_timeout(500)
+
+
+def _act_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Drive* pressed on the marks screen and a click on the first well's mark: the stage goes to it and the page says so (timelapse §4.3 D44, #1067).
+
+    Goes on from ``tool-marks``, whose click for each well is ``Stand.mark_taps``: the well
+    select goes back to B2, *Drive* is pressed and read armed, and the click lands at the point
+    that placed B2's mark (the picture is the same, so is the point). The wait is for what the
+    screen draws once the drive ended (``_wait_for_the_drive``). Returns the toggle's value
+    before and after and the page's line, read before the photograph.
+    """
+    well = TOOL_WELLS[0]
+    tap = stand.mark_taps.get(well)
+    if tap is None:
+        raise ChainFailedError(f"tool-marks kept no click of {well}'s mark to drive to")
+    page.locator(f".{TOOL_MOSAIC_WELL_CLASS} select").select_option(label=well)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    _tool_button(page, TOOL_DRIVE).click()
+    page.locator("button.bk-active").filter(has_text=TOOL_DRIVE).wait_for()
+    armed = _drive_armed(page)
+    # The page says nothing when Drive is armed (only a click off every mark says it is on), so
+    # there is no line to wait for: a rest for the server to take the toggle, as the recipe
+    # select's. A click that follows at once can reach the server first, and then it marks or
+    # unmarks as with Drive off (measured: ``B2_1 removed``, this state's first run).
+    page.wait_for_timeout(SETTLE_MS)
+    found = _tool_image(page)
+    left, top = _number(found.get("left")), _number(found.get("top"))
+    width, height = _number(found.get("width")), _number(found.get("height"))
+    if left is None or top is None or width is None or height is None:
+        raise ChainFailedError("the tool's image was not found through BokehJS")
+    page.mouse.click(left + width * (0.5 + tap[0]), top + height * (0.5 + tap[1]))
+    line = _wait_for_the_drive(page)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    return [
+        ("Drive after the press", "armed" if armed else "NOT armed"),
+        ("Drive after the click", "armed" if _drive_armed(page) else "disarmed"),
+        (f"line after the click on {well}'s mark", line),
+    ]
+
+
+def _after_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The marks screen's button and the well select after the drive: the same readings as ``tool-marks``'."""
+    return _after_tool_marks(page, stand)
 
 
 def _stop_the_tool(page: Any) -> None:
@@ -4486,6 +4626,7 @@ TOOL_ACTIONS = {
     "tool-focus-condenser": _act_tool_focus_condenser,
     "tool-dry-end": _act_tool_dry_end,
     "tool-marks": _act_tool_marks,
+    "tool-mark-driven": _act_tool_mark_driven,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
 #: their walk (the second reads the screen at 620 px first); the dry-run states say which button the
@@ -4513,6 +4654,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-focus-condenser": _after_tool_focus_short,
     "tool-dry-end": _after_tool_dry_end,
     "tool-marks": _after_tool_marks,
+    "tool-mark-driven": _after_tool_mark_driven,
 }
 
 
@@ -4620,6 +4762,17 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
         return [
             stop,
             (TOOL_MARKED, _tool_button(page, TOOL_MARKED)),
+            ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}").first),
+            ("whole plate", figures.nth(0)),
+            ("picture", figures.last),
+        ]
+    if state == "tool-mark-driven":
+        # The marks screen after a click on a mark with Drive armed: the Drive toggle (disarmed
+        # again), the well select over the mosaic, the whole plate and the picture (timelapse
+        # §4.3 D44).
+        return [
+            stop,
+            (TOOL_DRIVE, _tool_button(page, TOOL_DRIVE)),
             ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}").first),
             ("whole plate", figures.nth(0)),
             ("picture", figures.last),

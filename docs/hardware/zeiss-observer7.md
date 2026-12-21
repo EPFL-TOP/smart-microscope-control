@@ -349,6 +349,24 @@ stand (list at the end).
   from the bench, then *Light off*, the TL shutter read closed and the lamp off
   on the plate, the outcome saying `closed too: the shutter of channel BF`; the
   same with STOP, whose note ends `Closed: ...`. Measured on `demo-zeiss` only.
+- *The time-lapse recipe at this stand* (`plate-to-timelapse` version 2: the
+  operator focuses by eye and the wells are scanned at that focus with the
+  autofocus off, timelapse §4.3 D37 to D44, #1067). Measured on `demo-zeiss`
+  only; four things to check at the stand:
+  - A turn with nothing on the stage **before smc starts** (Z's frame, #968):
+    otherwise the drive to a mark is refused and the page says so.
+  - The focus by eye at the 5x, on the tool's *Live* in the first well, then
+    both wells' mosaics read sharp. Two things are assumed there (the second
+    well's objects lie within the 5x's depth of field at the first well's
+    focus, and a focus by eye on the tool's *Live* is sharp enough: the one of
+    session 3 was 142 µm off at the stand's eyepieces); if a mosaic is not
+    sharp the visit notes which, and one DF2 shot per well is the follow-up
+    (the recipe makes none).
+  - The wells' scan timed: `scripts/dev/recipe_times.py` gives the step
+    `map-eye` its scan line, to compare with the 66.2 s of two wells measured
+    above (`scan`, `autofocus=off`).
+  - A click on a mark with *Drive* armed lands the embryo in the field of the
+    camera.
 
 ## System
 

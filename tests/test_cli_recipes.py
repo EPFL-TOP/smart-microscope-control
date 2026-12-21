@@ -91,17 +91,44 @@ def test_check_exits_two_with_the_pages_words_on_a_profile_with_no_holder(
 
 @pytest.mark.demo
 @pytest.mark.usefixtures("demo")
-def test_check_on_demo_zeiss_names_the_autofocus_and_exits_two() -> None:
+def test_check_on_demo_zeiss_refuses_plate_to_nis_for_its_autofocus() -> None:
     # The stand is opened (the demo's, nothing moves) and judged as it is: DF2 holds focus
-    # one shot at a time, which the recipe's map cannot use.
-    for recipe in RECIPES:
-        result = _check(recipe.name, "--profile", "demo-zeiss")
+    # one shot at a time, which the NIS recipe's map cannot use (it locks the autofocus).
+    result = _check("plate-to-nis", "--profile", "demo-zeiss")
 
-        assert result.exit_code == 2, _text(result)
-        assert _lines(result)[-2:] == [
-            f"\N{BALLOT X} {LACKS_HEADLINE.format(title=recipe.title)}",
-            f"  {LACK_AUTOFOCUS_HOLDS}",
-        ], recipe.name
+    assert result.exit_code == 2, _text(result)
+    assert _lines(result)[-2:] == [
+        f"\N{BALLOT X} {LACKS_HEADLINE.format(title=PLATE_TO_NIS.title)}",
+        f"  {LACK_AUTOFOCUS_HOLDS}",
+    ]
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_check_on_demo_zeiss_says_the_timelapse_has_what_it_needs() -> None:
+    # timelapse §4.3 D41 (#1067): the time-lapse recipe scans the wells at the operator's focus
+    # where the autofocus does not hold focus, so a one-shot autofocus lacks nothing for it.
+    result = _check("plate-to-timelapse", "--profile", "demo-zeiss")
+
+    assert result.exit_code == 0, _text(result)
+    assert _lines(result)[-1] == (
+        f"\N{CHECK MARK} {PLATE_TO_TIMELAPSE.title}: this stand has what the recipe needs"
+    )
+
+
+def test_check_on_zeiss_observer7_without_the_stand_names_only_the_holder_for_the_timelapse() -> (
+    None
+):
+    # D41: no autofocus is declared, and the scan objective is none of this recipe's; what the
+    # Zeiss's profile lacks of it is the plate holder's position alone (#1038), and a profile
+    # check reads no stand, so it is the same before and after the January visit's connection.
+    result = _check("plate-to-timelapse", "--profile", "zeiss-observer7", "--no-stand")
+
+    assert result.exit_code == 2, _text(result)
+    assert _lines(result) == [
+        f"\N{BALLOT X} {LACKS_HEADLINE.format(title=PLATE_TO_TIMELAPSE.title)}",
+        f"  {LACK_HOLDER_CENTRE}",
+    ]
 
 
 @pytest.mark.demo
