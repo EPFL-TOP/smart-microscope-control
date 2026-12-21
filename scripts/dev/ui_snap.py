@@ -76,7 +76,13 @@ and keeps the camera calibrations at both objectives: the recipe then goes on af
 ``TOOL_BAND_UM`` um was typed and *Choose again* pressed with the mouse (the press commits the
 number), reading for each the counts, the band in use, the well select, the figure's title and
 inner frame, whether the drawn picture fills the inner height within ``TOOL_FILL_PX`` px, and the
-shift's line.
+shift's line. The same copy gives the 40x the shift the Ti2-E measured (``[sample]
+objective_shift_um = {40x = [16.0, -40.0]}``, ``SHIFT_FORTY_UM``), so that the recipe's
+``objective-shift`` step measures one from the texture on every edge and the choice screen offers
+its second view (m5 §37, #1056): ``tool-shift`` presses *The shift* (1280 x 800) and
+``tool-shift-620`` *Without the shift* at 1280 x 620, each reading the switch's and the select's
+options, the picture's title, the legend, the edge's words, the picture's drawn size and where
+every control lies against the window.
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -173,6 +179,11 @@ FAILED_STATES = ("stand-failed-620",)
 #: between ``tool-well-mosaic`` and ``tool-choice``. ``demo-sample`` only (the plain demo
 #: has nothing to register), served with its cells dark (``ui_snap_dark.py``).
 TOOL_CHOICE_STATES = ("tool-choice", "tool-choice-band")
+#: The choice screen's second view (m5 §37 D9, #1056), after ``tool-choice-band`` on the same server:
+#: ``tool-shift`` presses *The shift* (1280 x 800) and reads the first edge with its shift applied,
+#: ``tool-shift-620`` presses *Without the shift* at 1280 x 620. The served profile gives the 40x the
+#: Ti2-E's shift (``dark_profile``), so that the recipe's measure reads one from the texture.
+TOOL_SHIFT_STATES = ("tool-shift", "tool-shift-620")
 TOOL_SCAN_STATES = (
     "tool-focus-enlarged",
     "tool-ask-plane",
@@ -180,6 +191,7 @@ TOOL_SCAN_STATES = (
     "tool-well-mosaic",
     "tool-going-offline",
     *TOOL_CHOICE_STATES,
+    *TOOL_SHIFT_STATES,
 )
 #: The tool's five states of m5 §30.2 D11 (#859) and the focus screen at the stand's height
 #: (§30.9 D27, #911), on a third server, in dry run like the bench's, with a fresh run document of
@@ -224,6 +236,7 @@ TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
 TOOL_SHORT_STATES = (
     "tool-ask-plane",
+    "tool-shift-620",
     "tool-closed-short",
     "tool-focus-short",
     "tool-focus-condenser",
@@ -242,6 +255,8 @@ TOOL_NEEDS = {
     "tool-going-offline": "tool-well-mosaic",
     "tool-choice": "tool-well-mosaic",
     "tool-choice-band": "tool-choice",
+    "tool-shift": "tool-choice",
+    "tool-shift-620": "tool-choice",
     "tool-folder-refused": "tool-wells",
     "tool-folder-used": "tool-wells",
     "tool-focus": "tool-wells",
@@ -308,9 +323,14 @@ ONE_SHOT_STANDS = frozenset({"demo-zeiss"})
 #: once), so that a stand that gains a travel time turns this red.
 INSTANT_XY_STANDS = frozenset({"demo-sample-rough"})
 #: The tool's states that go on from the STOP in the map's scan: ``tool-well-mosaic`` presses the
-#: *Resume* it leaves, and the three after it go on from that press.
-TOOL_STOP_STATES = ("tool-well-mosaic", "tool-going-offline", *TOOL_CHOICE_STATES)
-#: Why those four are not reached on a stand in ``INSTANT_XY_STANDS`` (measured 2026-12-21, #1066:
+#: *Resume* it leaves, and the five after it go on from that press.
+TOOL_STOP_STATES = (
+    "tool-well-mosaic",
+    "tool-going-offline",
+    *TOOL_CHOICE_STATES,
+    *TOOL_SHIFT_STATES,
+)
+#: Why those six are not reached on a stand in ``INSTANT_XY_STANDS`` (measured 2026-12-21, #1066:
 #: ``tool-well-mosaic`` timed out ten seconds on the *Resume* button, and the tool's log shows the
 #: STOP halting the stand at the 40x focus question after the scan was kept).
 SCAN_ENDS_BEFORE_STOP = (
@@ -441,6 +461,25 @@ TOOL_CHOICE_WELL_CLASS = "smc-tool-choice-well"
 TOOL_COUNTS_LINE = re.compile(r"^At (\d+(?:\.\d+)?) um: ")
 TOOL_BAND_LINE = re.compile(r"^In use: ")
 TOOL_SHIFT_LINE = re.compile(r"^Drawn on the ")
+#: The choice screen's second view (m5 §37, #1056), by what a test pins to ``smc.ui.shift_overlay``'s
+#: ``SHIFT_SWITCH_NAME``, ``SHIFT_EDGE_NAME``, ``SHIFT_APPLIED_NAME``, ``SHIFT_SWITCH`` and
+#: ``SHIFT_APPLIED``, and its lines to what each begins with (the legend ``SHIFT_LEGEND``, the edge's
+#: words ``SHIFT_WORDS`` and the hint ``SHIFT_ZOOM_HINT``): the switch and the toggle are
+#: radio groups found by their class, their buttons by their labels, and the select by its class.
+TOOL_SHIFT_SWITCH_CLASS = "smc-tool-shift-switch"
+TOOL_SHIFT_EDGE_CLASS = "smc-tool-shift-edge"
+TOOL_SHIFT_APPLIED_CLASS = "smc-tool-shift-applied"
+TOOL_THE_FIELDS = "The fields"
+TOOL_THE_SHIFT = "The shift"
+TOOL_WITH_THE_SHIFT = "With the shift"
+TOOL_WITHOUT_THE_SHIFT = "Without the shift"
+TOOL_SHIFT_LEGEND = re.compile(r"^Magenta: ")
+TOOL_SHIFT_WORDS = re.compile(r" sees this edge \(")
+TOOL_SHIFT_HINT = re.compile(r"^Wheel: zoom in \(")
+#: The 40x's shift in the served profile (``dark_profile``): the Ti2-E's own (m3 §34.8), at which the
+#: walk of ``demo-sample`` measured (+16.4, -40.0) um from the texture on all four edges (m5 §37.1).
+SHIFT_FORTY = "Nikon 40X Plan Fluor ELWD"
+SHIFT_FORTY_UM = (16.0, -40.0)
 #: The band ``tool-choice-band`` types: not the stand's 800 um, and one the demo's cells keep
 #: fields at (``tests/test_tool_choice_demo.py``: the same fields as at 800 um in both wells).
 TOOL_BAND_UM = 1500
@@ -938,15 +977,17 @@ DARK_RADIUS_UM = "6.0"
 DARK_INTENSITY = "-2500.0"
 _RADIUS_LINE = re.compile(r"(?m)^cell_radius_um\s*=.*$")
 _INTENSITY_LINE = re.compile(r"(?m)^#\s*cell_intensity\s*=.*$")
+_SHIFT_LINE = re.compile(r"(?m)^#\s*objective_shift_um\s*=.*$")
 
 
 def dark_profile(profile: Path, folder: Path) -> Path:
-    """A copy of ``profile`` in ``folder`` with the demo's cells dark: ``cell_radius_um = 6.0`` and ``cell_intensity = -2500.0`` (m5 §34 D13, D14).
+    """A copy of ``profile`` in ``folder`` with the demo's cells dark and the 40x shifted: ``cell_radius_um = 6.0``, ``cell_intensity = -2500.0`` (m5 §34 D13, D14) and ``objective_shift_um = {40x = [16.0, -40.0]}`` (m5 §37 D9).
 
     The repository's own file is never changed. The copy is read back through ``Profile.load``
     and refused (``ChainFailedError``, so that the scan states are *not reached* with the
-    reason, never a quiet pass on bright cells) when a line the edit looks for is not there
-    exactly once (the profile was rewritten) or the copy does not load with the two values.
+    reason, never a quiet pass on bright cells or on a plate with no shift to see) when a line
+    the edit looks for is not there exactly once (the profile was rewritten) or the copy does not
+    load with the three values.
     """
     from smc.hardware.profile import Profile, ProfileError
 
@@ -954,6 +995,7 @@ def dark_profile(profile: Path, folder: Path) -> Path:
     for pattern, key in (
         (_RADIUS_LINE, "cell_radius_um"),
         (_INTENSITY_LINE, "cell_intensity"),
+        (_SHIFT_LINE, "objective_shift_um"),
     ):
         if len(pattern.findall(text)) != 1:
             raise ChainFailedError(
@@ -961,6 +1003,11 @@ def dark_profile(profile: Path, folder: Path) -> Path:
             )
     text = _RADIUS_LINE.sub(f"cell_radius_um = {DARK_RADIUS_UM}", text)
     text = _INTENSITY_LINE.sub(f"cell_intensity = {DARK_INTENSITY}", text)
+    text = _SHIFT_LINE.sub(
+        f'objective_shift_um = {{ "{SHIFT_FORTY}" = '
+        f"[{SHIFT_FORTY_UM[0]}, {SHIFT_FORTY_UM[1]}] }}",
+        text,
+    )
     path = folder / f"{profile.stem}-dark.toml"
     path.write_text(text, encoding="utf-8")
     try:
@@ -976,6 +1023,11 @@ def dark_profile(profile: Path, folder: Path) -> Path:
         or sample.cell_intensity != float(DARK_INTENSITY)
     ):
         raise ChainFailedError(f"the dark copy of {profile.name} lost its cell values")
+    if sample.objective_shift_um != {SHIFT_FORTY: SHIFT_FORTY_UM}:
+        raise ChainFailedError(
+            f"the dark copy of {profile.name} lost the 40x's shift (read "
+            f"{sample.objective_shift_um!r})"
+        )
     return path.resolve()
 
 
@@ -3790,7 +3842,157 @@ def _act_tool_choice_band(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _after_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """Nothing: the screen is left as it is for ``tool-choice-band``."""
+    """Nothing: the screen is left as it is for ``tool-choice-band`` and the shift's states."""
+    return []
+
+
+def _group_button(page: Any, css: str, label: str) -> Any:
+    """The button named ``label`` of the radio group whose class is ``css``."""
+    return page.locator(f".{css}").get_by_role("button", name=label, exact=True)
+
+
+def _group_state(page: Any, css: str) -> str:
+    """A radio group as the page draws it, ``shows 'The shift' of The fields, The shift``; ``not on the page``, ``not drawn`` (hidden) or ``?`` (the browser refuses the read), never a guess."""
+    group = page.locator(f".{css}")
+    try:
+        if group.count() == 0:
+            return "not on the page"
+        if not group.first.is_visible():
+            return "not drawn"
+        buttons = [
+            text.strip()
+            for text in page.locator(f".{css} button").all_inner_texts()
+            if text.strip()
+        ]
+        active = page.locator(f".{css} button.bk-active")
+        shown = active.first.inner_text().strip() if active.count() else ""
+    except Exception:
+        return "?"
+    return f"shows {shown!r} of {', '.join(buttons)}"
+
+
+def _pane_line(panes: Sequence[str], pattern: re.Pattern[str]) -> str:
+    """The first pane that ``pattern`` finds, its lines joined by `` | ``; ``none`` when the page draws no such pane."""
+    found = next((text for text in panes if pattern.search(text)), "")
+    return " | ".join(found.splitlines()) if found else "none"
+
+
+def _press_the_shift(page: Any) -> None:
+    """Press *The shift* on the choice screen unless the switch already shows it (m5 §37 D1): the view the next reading is about.
+
+    The switch is drawn with the screen when the record the recipe measured has a shift from the
+    texture and an edge; one that is not drawn within ``TOOL_DRY_TIMEOUT_S`` is a failure said with
+    the screen's own shift line, never a state photographed on the fields' view.
+    """
+    deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
+    switch = _group_button(page, TOOL_SHIFT_SWITCH_CLASS, TOOL_THE_SHIFT)
+    while not switch.first.is_visible():
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                "the choice screen offers no second view within "
+                f"{TOOL_DRY_TIMEOUT_S} s (the switch is not drawn: the recipe measured no shift "
+                f"from the texture); the page's shift line: {_pane_line(_panes(page), TOOL_SHIFT_LINE)}"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+    if "'The shift'" not in _group_state(page, TOOL_SHIFT_SWITCH_CLASS):
+        switch.first.click()
+
+
+def _wait_for_the_shift_picture(page: Any, *, applied: bool) -> None:
+    """Poll until the figure's title is the shift picture's, with the shift applied or without it (m5 §37 D2, D3).
+
+    Never a fixed delay (FM-162): the server draws the picture on the press, and the browser
+    shows it a moment later. A picture that is not drawn (``nothing to overlay``: the frames of the
+    edge could not be read) is a failure said with the edge's words.
+    """
+    wanted = " um applied" if applied else "no shift applied"
+    deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
+    while True:
+        title = _tool_image(page).get("title")
+        if isinstance(title, str) and "(magenta)" in title and wanted in title:
+            return
+        if isinstance(title, str) and "nothing to overlay" in title:
+            raise ChainFailedError(
+                f"the shift view drew no picture ({title}): "
+                + _pane_line(_panes(page), re.compile(r"^This (edge|run|record)|^The "))
+            )
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the shift view's picture did not appear within {TOOL_DRY_TIMEOUT_S} s "
+                f"(the figure's title: {title!r})"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+
+
+def _shift_readings(page: Any) -> list[tuple[str, str]]:
+    """What the shift view says and draws now (m5 §37 D9): the switch, the edge select and the toggle as drawn, the figure's title and inner frame, the legend, the edge's words, the hint, the picture's drawn size and whether it fills the inner height, and the list's shift line.
+
+    The lines are found by what each says (``TOOL_SHIFT_LEGEND``, ``TOOL_SHIFT_WORDS``,
+    ``TOOL_SHIFT_HINT``, ``TOOL_SHIFT_LINE``), the size and the frame from BokehJS after a rest for
+    the browser to apply the picture the tick drew.
+    """
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    panes = _panes(page)
+    found = _tool_image(page)
+    title = found.get("title")
+    size = drawn_size(found)
+    return [
+        ("switch", _group_state(page, TOOL_SHIFT_SWITCH_CLASS)),
+        (
+            "edge select",
+            _select_state(page.locator(f".{TOOL_SHIFT_EDGE_CLASS} select")),
+        ),
+        ("toggle", _group_state(page, TOOL_SHIFT_APPLIED_CLASS)),
+        ("figure title", title if isinstance(title, str) else "?"),
+        ("legend", _pane_line(panes, TOOL_SHIFT_LEGEND)),
+        ("edge words", _pane_line(panes, TOOL_SHIFT_WORDS)),
+        ("hint", _pane_line(panes, TOOL_SHIFT_HINT)),
+        (
+            "picture drawn",
+            "?" if size is None else f"{size[0]:.0f} x {size[1]:.0f} px",
+        ),
+        ("picture fills the inner height", picture_fills_height(found)),
+        ("figure inner", _inner_text(found)),
+        ("shift", _pane_line(panes, TOOL_SHIFT_LINE)),
+    ]
+
+
+def _act_tool_shift(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Press *The shift* on the choice screen and read the first edge's two frames overlaid, its shift applied (m5 §37 D9, #1056).
+
+    The switch is the first control of the image's bar; the page opens the view on the first edge
+    that has a shift, with *With the shift* chosen. The state is the screen as the operator first
+    sees the view, at 1280 x 800.
+    """
+    _press_the_shift(page)
+    _wait_for_the_shift_picture(page, applied=True)
+    return _shift_readings(page)
+
+
+def _act_tool_shift_620(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Without the shift* at 1280 x 620, the stand's window: every control and line of the view must lie inside it (m5 §37 D9).
+
+    The viewport shrinks first, so that the view is laid out at the short height and never resized
+    under the photograph; *The shift* is pressed again when ``tool-shift`` did not leave it
+    pressed. A failure puts the viewport back at once (``drive_tool`` does as well).
+    """
+    _press_the_shift(page)
+    try:
+        _short_page(page)
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        _group_button(page, TOOL_SHIFT_APPLIED_CLASS, TOOL_WITHOUT_THE_SHIFT).click()
+        _wait_for_the_shift_picture(page, applied=False)
+        _mouse_away(page)
+        return _shift_readings(page)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _after_short(page, stand)
+        raise
+
+
+def _after_tool_shift_620(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The viewport back at the run's size, as after the other short states."""
+    _after_short(page, stand)
     return []
 
 
@@ -4269,6 +4471,8 @@ TOOL_ACTIONS = {
     "tool-going-offline": _act_tool_going_offline,
     "tool-choice": _act_tool_choice,
     "tool-choice-band": _act_tool_choice_band,
+    "tool-shift": _act_tool_shift,
+    "tool-shift-620": _act_tool_shift_620,
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
     "tool-recipe": _act_tool_recipe,
@@ -4294,6 +4498,8 @@ TOOL_AFTER_ACTIONS = {
     "tool-going-offline": _after_tool_going_offline,
     "tool-choice": _after_tool_choice,
     "tool-choice-band": _after_tool_choice,
+    "tool-shift": _after_tool_choice,
+    "tool-shift-620": _after_tool_shift_620,
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-recipe": _after_tool_recipe,
@@ -4363,6 +4569,22 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("whole plate", figures.nth(0)),
             ("zoom", figures.nth(1)),
             ("image", figures.nth(2)),
+        ]
+    if state in TOOL_SHIFT_STATES:
+        # The left column as the choice's, the image's bar (the switch, the edge's select and the
+        # toggle), the picture and the three lines under it, all in the window (m5 §37 D9).
+        return [
+            stop,
+            (TOOL_SAVE_LIST, _tool_button(page, TOOL_SAVE_LIST)),
+            ("band input", page.locator(f".{TOOL_BAND_CLASS}").first),
+            (TOOL_CHOOSE_AGAIN, _tool_button(page, TOOL_CHOOSE_AGAIN)),
+            ("shift switch", page.locator(f".{TOOL_SHIFT_SWITCH_CLASS}").first),
+            ("edge select", page.locator(f".{TOOL_SHIFT_EDGE_CLASS}").first),
+            ("shift toggle", page.locator(f".{TOOL_SHIFT_APPLIED_CLASS}").first),
+            ("picture", figures.last),
+            ("legend", page.locator("pre").filter(has_text=TOOL_SHIFT_LEGEND)),
+            ("edge words", page.locator("pre").filter(has_text=TOOL_SHIFT_WORDS)),
+            ("hint", page.locator("pre").filter(has_text=TOOL_SHIFT_HINT)),
         ]
     if state in TOOL_CHOICE_STATES:
         # The question's button, the band's input and *Choose again* in the narrow left
