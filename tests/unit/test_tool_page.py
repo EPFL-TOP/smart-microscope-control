@@ -487,6 +487,24 @@ def seen_buttons(view: ToolView, label: str) -> int:
 # --- the screens ------------------------------------------------------------------------
 
 
+def test_the_tool_holds_one_model_named_as_the_image_so_the_browser_can_find_it(
+    page: PlatePage,
+) -> None:
+    # The editor's well picture is an ImageView too (m5 §36): with the default name, BokehJS's
+    # `get_model_by_name` throws on two models of one name, and `/ui-check` reads the image
+    # by that name on every screen of the tool (#1135's review).
+    from bokeh.document import Document
+
+    from smc.ui.image_view import IMAGE_FIGURE_NAME
+
+    view = shown(page)
+    root = view.layout.get_root(Document())
+    named = [m for m in root.references() if m.name == IMAGE_FIGURE_NAME]
+    assert len(named) == 1, [type(m).__name__ for m in named]
+    assert named[0] is view.image_view.figure
+    assert view.edit_map.figure.name == tool_page.EDIT_MAP_NAME
+
+
 def test_a_closed_stand_is_the_plate_screen_with_one_button_to_connect(
     page: PlatePage,
 ) -> None:

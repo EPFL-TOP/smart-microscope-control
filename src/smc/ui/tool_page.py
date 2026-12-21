@@ -258,6 +258,7 @@ __all__ = [
     "CHOOSE_AGAIN_NAME",
     "DRIVE_LABEL",
     "DRIVE_ON",
+    "EDIT_MAP_NAME",
     "EDIT_NAME",
     "FOCUS_AGAIN_LABEL",
     "FOCUS_AGAIN_NAME",
@@ -470,6 +471,10 @@ CHOICE_LAYERS_NAME = "smc-tool-choice-layers"
 #: The field editor's classes (m5 §36): *Look at the fields at the 40x* and its buttons.
 WALK_BUTTON_NAME = "smc-tool-walk"
 EDIT_NAME = "smc-tool-edit"
+#: The editor's well picture is an ``ImageView`` too, whose figure is named ``IMAGE_FIGURE_NAME``
+#: by default: two models of one name make BokehJS's ``get_model_by_name`` throw, and
+#: ``/ui-check`` reads the image by that name on every screen of the tool. It gets its own.
+EDIT_MAP_NAME = "smc-tool-edit-map"
 #: The plugin whose ``route`` record is the list made of the proposal (m5 §36.2 D2).
 FIELDS_EDIT = FieldsEditPlugin.name
 #: The texts, ASCII (FM-20), ``um`` for micrometres as the folder's lines write them.
@@ -2661,6 +2666,7 @@ class ToolView:
         self._choose_again_armed_s: float | None = None
         self._monotonic: Callable[[], float] = time.monotonic
         self.edit_map = ImageView(height_px=EDIT_MAP_PX, range_padding=0.0)
+        self.edit_map.figure.name = EDIT_MAP_NAME
         self.edit_map.clear(TIME_TARGET)
         self.field_line = _prose()
         self.edit_problems_line = _prose()
