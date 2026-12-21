@@ -14,7 +14,8 @@ Every position is a stage position (``XYStage.position_um()``), never an image s
 to have it with the target, the convention of ``objective_shift_um`` (m2 §13.2).
 
 The fields #1043 added (``ShiftEdge.texture``, ``ShiftWell.walls_shift_xy_um``,
-``ObjectiveShiftResult.measured_from``) are left out of the written record when ``None``,
+``ObjectiveShiftResult.measured_from``) and the two #1056 added (the matrices each objective
+was measured with) are left out of the written record when ``None``,
 as ``NisExportResult.offset_um`` is, so that a record without them is written as before and
 an older smc reads it (FM-107); a record written before them loads here with ``None``.
 """
@@ -26,6 +27,7 @@ from typing import Any, Literal
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from smc.plugins.api import PluginResult
+from smc.plugins.geometry import Matrix2
 from smc.plugins.slots.base import SlotValue
 from smc.plugins.slots.plate import WallFrame, WallSide
 
@@ -130,6 +132,16 @@ class ObjectiveShiftResult(PluginResult):
     a record of the code before #1043, whose ``shift_xy_um`` is the walls' fit and is wrong
     where the two objectives see the wall apart (the Ti2-E, 2026-12-15): ``nis-export``
     applies none (D17).
+
+    ``origin_matrix_um_per_px`` and ``target_matrix_um_per_px`` are the ``matrix_um_per_px``
+    of the calibration of each objective **as the run measured with it** (``(dx, dy) = M @
+    (d_col, d_row)``, µm; m3 §34.9 D21), one for each objective and never one for each edge.
+    ``calibration_origin`` and ``calibration_target`` only name the documents, and
+    ``the run document`` is replaced by any later run of ``camera-calibration`` while a typed
+    path lies on the PC that ran the measure: the overlay of the operator's tool draws the
+    two frames with these matrices, so that it draws what the measure saw. ``None`` in a
+    record written before #1056 (the overlay then says it cannot be drawn); both are left
+    out of the written record when ``None``, as ``measured_from`` is (FM-107).
     """
 
     origin: str
@@ -146,6 +158,8 @@ class ObjectiveShiftResult(PluginResult):
     folder: str | None
     elapsed_s: float = Field(ge=0.0)
     measured_from: Literal["texture"] | None = None
+    origin_matrix_um_per_px: Matrix2 | None = None
+    target_matrix_um_per_px: Matrix2 | None = None
 
     @model_serializer(mode="wrap")
     def _leave_out_a_measure_not_named(
@@ -154,4 +168,8 @@ class ObjectiveShiftResult(PluginResult):
         data: dict[str, Any] = handler(self)
         if self.measured_from is None:
             data.pop("measured_from", None)
+        if self.origin_matrix_um_per_px is None:
+            data.pop("origin_matrix_um_per_px", None)
+        if self.target_matrix_um_per_px is None:
+            data.pop("target_matrix_um_per_px", None)
         return data

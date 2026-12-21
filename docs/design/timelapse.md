@@ -15,6 +15,7 @@ This document fixes the interfaces of the three issues that build the skeleton:
 | 3 | #990 | the marks: a click on a well's mosaic marks an object, Drive armed goes to it (`goto-point`), every well's marks on the plate map | `src/smc/run/document.py`, `src/smc/plugins/goto_point.py`, `src/smc/ui/` |
 | 4 | #861 | the recipe `plate-to-timelapse` and the choice of recipe on the tool | `src/smc/recipes/`, `src/smc/ui/` |
 | 4.3 | #1067 | version 2: the recipe at a stand whose autofocus does not hold focus (the Zeiss's Definite Focus 2), the wells scanned at the operator's focus | `src/smc/recipes/plate_to_timelapse.py`, `src/smc/ui/tool_page.py`, `scripts/dev/` |
+| 4.4 | #1068 | version 3: the objects proposed on each well's mosaic by `dark-objects` called by name (the plugin `well-objects`), corrected by a click, visited by Next and Previous, ticked on a sheet of thumbnails as the list to image | `src/smc/plugins/well_objects/`, `src/smc/run/document.py`, `src/smc/recipes/`, `src/smc/ui/`, `src/smc/testing/`, `profiles/` |
 
 #989 and #990 run in parallel: no module of `src/` in common; each appends one entry point to `pyproject.toml`
 and one `ToolCase` to `tests/test_tool_contracts_demo.py`, and the second to merge takes the first's line in.
@@ -828,6 +829,230 @@ No DF2 shot by the recipe (D37); no change of `PLATE_TO_NIS`, of the `scan` plug
 step made good at the Zeiss (#1073, and DF2 per position is #559); no embryo proposed (#1068); no plate position
 for a stand whose XY restarts (#1038); no rows toward +Y in the demo (#1069).
 
+### 4.4 Version 3: the objects proposed, corrected, visited and ticked (#1068)
+
+Fixed by #1068's plan (design session, 2026-12-21). The January visit at the Zeiss is to confirm "on the complete
+scan of the well, the position of the embryos; the user sees them and goes from one to the other to select which
+ones to image" (#1054). No embryo detector exists (#864 is the analysis track's, at its own pace, and is not waited
+for); the owner: "they are quite big, so we should see them very easily". Version 3 proposes the objects with the
+existing `dark-objects` detection, called by its name, on each well's mosaic, and turns the marks screen into a
+review: the stage goes from one object to the next, the operator ticks the ones to image. The owner's two notes of
+2026-12-16 on #1068 (a review mode at the keyboard; a sheet of thumbnails) are placed in D52 and D53. **Merging this
+section decides it.**
+
+#### 4.4.1 What was measured
+
+On Zeiss session 2's 8 x 8 brightfield grid of B4 at the 5x (`local/surveys/zeiss-observer7/session2/well1/`, the
+frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c`, the camera of
+`replay-zeiss-2026-12-10.toml` (2.127 µm a pixel, -177.6°, mirrored, through `replay_stand.survey_matrix`):
+
+- **The 64 frames stitched into one picture of the well at 10 µm a pixel** (1656 x 1656, each pixel the mean of the
+  frames over it) show **6 hatched larvae** (2 dpf, about 3 mm long, heads of about 400 µm), counted by eye on that
+  picture by the design session; the session's notes say "about 5" at the stand and "about 7, overlaps counted
+  twice" on the contact sheet.
+- **`contrast_and_objects` of `dark_objects.py` on that picture** with `background_sigma_um=500`,
+  `smooth_sigma_um=20`, `min_area_um2=20000`, `min_contrast=0.15` (the other three at their defaults), the objects
+  kept whose diameter at half depth lies in 150 to 1000 µm and whose centre lies inside the well (radius 7826 µm,
+  #1040's fit), and of two objects closer than 700 µm the larger kept: **6 proposals, 6 of 6 larvae found, no
+  proposal that is not a larva**, in 1.25 s on the laptop. Each proposal is the darkest part of a head (an eye or
+  the yolk): the part of a 3 mm larva that a 10x field (about 1.3 mm) is to hold.
+- Without the band and the well: two more objects, the darker vignetted corner of the stitched frames (5570 µm)
+  and the black outside the well (1908 µm). Without the 700 µm merge: two larvae proposed twice (their eye and
+  their yolk, 450 and 620 µm apart).
+- The same on the picture made 8-bit as the page holds it (stretched to the 99.5th percentile): 6 of 6, one
+  proposal on a yolk 690 µm from its eye's; the float picture is the plugin's (D46).
+- **Per frame** (the `cells` stage's way, then merged on the stage): with a 500 µm background the detection took
+  more than 5 s a frame on the laptop and was stopped after 12 minutes for 128 frame passes; and a larva is cut by
+  the frames' edges. Not chosen (D45).
+- `demo-zeiss` draws no object larger than `cell_radius_um <= 50` µm, all bright: nothing for a proposal (D50).
+
+#### 4.4.2 Decisions
+
+- **D45. The proposal is the plugin `well-objects`, run by the recipe after the map.** It rebuilds each scanned
+  well's picture from the map's `scan` frames (the arithmetic of `smc.data.draw`: `canvas_of(well,
+  PICTURE_MAX_PX)`, `place_frame`, the frames' mean where they overlap, the pixels no frame covers marked) and
+  finds the dark objects on it with `smc.selection.dark_objects.contrast_and_objects`, the detection the `cells`
+  stage's `dark-objects` runs per frame. ADR-0010 holds: the stand calls the detection by its name and gives it
+  parameters; nothing under `src/smc/selection/` changes. A plugin, so that the name and the parameters are a
+  stage record (`params` as typed, the result's `detector` with every default resolved), a re-run follows its
+  `scan` like every reader (FM-300), and `smc run well-objects --offline --run-doc <doc>` runs it on a recorded
+  scan.
+  - Not chosen: *the `cells` stage with `detector=dark-objects`* (per frame): more than 5 s a frame at the 5x with a
+    background wide enough for an embryo, and objects cut by the frames' edges (§4.4.1).
+  - Not chosen: *the page's own mosaic, in the session*: the session's picture is 8-bit and exists only while a
+    page holds it; a plugin reads the frames and leaves a record.
+  - Not chosen: *a selector* (`route`'s contract, algorithms §5): a `Choice` is an imaging field with its checks
+    (`fields_per_well`, no overlap), not an object; no selector finds objects of this size today, and making one is
+    the analysis track's (#864, which states it will come through that contract: its wiring issue then gives
+    `well-objects` a second `detector` name, or replaces the step).
+- **D46. The plugin.**
+
+  ```python
+  # smc/plugins/well_objects/find.py (pure: no hardware, no file)
+  # the page's MOSAIC_MAX_PX, pinned by a test
+  PICTURE_MAX_PX: Final = 2000
+
+
+  @dataclass(frozen=True)
+  class WellPictureF:
+      pixels: npt.NDArray[np.float32]  # the frames' mean; 0 where none
+      imaged: npt.NDArray[np.bool_]  # a frame covers the pixel
+      canvas: Canvas  # smc.data.draw's
+
+
+  def well_picture(
+      frames: Sequence[tuple[npt.NDArray[Any], float, float]],
+      *,
+      well: WellGeometry,
+      matrix_um_per_px: Matrix2,
+      max_px: int = PICTURE_MAX_PX,
+  ) -> WellPictureF: ...
+  def find_objects(
+      picture: WellPictureF, *, well: WellGeometry, params: WellObjectsParams
+  ) -> tuple[WellObject, ...]: ...
+
+
+  # smc/plugins/slots/well_objects.py
+  class WellObject(SlotValue):
+      well: str
+      x_um: float
+      y_um: float
+      diameter_um: float  # at half depth (dark_objects' rule)
+      depth: float  # how much darker than its background, (0, 1]
+
+
+  class WellObjectsResult(PluginResult):
+      # route's model: name "dark-objects", the validated DarkObjectParams
+      detector: AlgorithmUse
+      objective: str  # the scan's
+      wells: tuple[str, ...]  # the scan's wells, in its order
+      # well by well in that order; in a well, deepest first
+      objects: tuple[WellObject, ...]
+      # a frame not read, a well with no frame, a dry run: in words
+      notes: tuple[str, ...] = ()
+
+
+  # smc/plugins/well_objects/plugin.py; §4.4.1's values
+  EMBRYO_DETECTION: Final = {
+      "background_sigma_um": 500.0,
+      "smooth_sigma_um": 20.0,
+      "min_area_um2": 20000.0,
+      "min_contrast": 0.15,
+  }
+
+
+  class WellObjectsParams(PluginParams):
+      detector: Literal["dark-objects"] = "dark-objects"
+      # validated against DarkObjectParams
+      detector_params: dict[str, JsonValue] = EMBRYO_DETECTION
+      min_diameter_um: float = 150.0  # gt 0
+      max_diameter_um: float = 1000.0  # gt min_diameter_um
+      merge_um: float = 700.0  # ge 0: of two objects closer, the deeper kept
+      # ge 0: a centre this close to the wall, or past it, is left out
+      wall_margin_um: float = 300.0
+      max_per_well: int = 24  # [1, 48]: the deepest kept
+  ```
+
+  `requires = ()`, `provides = "well-objects"`, `reads = ("scan",)`; it reads the frames through
+  `smc.data.load_scan(ctx.run_doc)` and the scan-plan's plate for each well's geometry (`well_geometry`). Before the detection the
+  pixels no frame covers are set to the median of the imaged ones, and an object whose centre is on such a pixel is
+  left out: an unimaged gap is not a dark object (a map at `coverage < 1` leaves gaps). A frame that cannot be
+  read leaves its pixels unimaged and its problem in `notes`; a well with no frame read is in `wells`
+  with no object. A dry run reads no frame: the result has no object and its note says `dry run: no frame to look
+  at`. No `ctx.wait_s`, nothing moves; STOP is checked between wells (FM-310).
+- **D47. The record carries the marks' proposal; the session writes the marks.** D26's one writer stays: a new
+  `Run` field `proposes_marks: bool = False` (`smc.recipes.shape`) makes the session, when that run ends `done` in a
+  real run, write the record's objects as marks, under its document lock with a fresh read, as its own write (no
+  busy refusal: the activity is this run's). `RunDocument.marks_proposed_from: str | None = None` (left out when
+  `None`) names the `well-objects` attempt so written. The rule, pure, `smc.ui.marks.adopt_proposals(marks, given,
+  objects, *, frames, fields, merge_um) -> tuple[tuple[Mark, ...], dict[str, int]]`: the marks with `proposed` and
+  not `ticked` are dropped (an older proposal nobody chose); each object, in the record's order, becomes a mark
+  `proposed=True`, `ticked=False`, named by `next_mark_name`, with its field's Z (D24), unless a mark kept lies
+  within `merge_um` of it in its well or it lies on no field with a Z. A mark placed or ticked by the operator is
+  never dropped by a proposal.
+- **D48. The marks gain two fields.** `Mark.ticked: bool = True` and `Mark.proposed: bool = False`. A mark placed
+  by a click is ticked (version 2's behaviour); a proposed one waits for the operator's tick. A document written by
+  version 2 reads with both defaults, so its marks stay the time-lapse's positions; an older smc refuses a document
+  with the new fields (`extra="forbid"`, FM-107, intended). `MAX_MARKS` (48, the time-lapse's cap) counts the
+  **ticked** marks: the 49th tick, and a click that would place a 49th ticked mark, are refused with
+  `TOO_MANY_MARKS`.
+- **D49. Version 3's steps.** Version 2's thirteen, and `proposals` between `map` and `marks`:
+
+  | # | Key | Title | Actions | Closed when |
+  |---|---|---|---|---|
+  | 12 | `proposals` | `The objects found at {map}` | `Run("well-objects", rerun_unless_closed=True, proposes_marks=True)` | `facts.unusable("well-objects")` is `None` and, in a real run, `marks_proposed_from` is that record's attempt; else `PROPOSALS_AGAIN = "the objects found were not written as marks: press Try again"` |
+  | 13 | `marks` | `The objects to image` | `Ask(MARKS_ASK, ...)`, version 3's words | a ticked mark: else `NO_TICK` |
+  | 14 | `timelapse` | version 1's | `positions` from the **ticked** marks, in D51's order | |
+
+  No pairs from the recipe: the plugin's defaults are §4.4.1's, and a stand tunes them in `[suggest.well-objects]`
+  (`own_pairs_only` stays `False`). `dry_run_ends_after="map"` holds: a dry run ends before `proposals`. Words,
+  ASCII (FM-20): `ASK_MARKS = AskTemplate("Choose the objects to image", ("the objects found are circled on each
+  well's mosaic and shown below it", "Next and Previous take the stage to each in turn; tick the ones to image", "a
+  click on the mosaic adds an object, a click on a circle removes it"))`; `NO_TICK = "tick at least one object to
+  image"` (it replaces `NO_MARK` in `marks`, the time-lapse's refusal and the tool's blocked button);
+  `LABEL_MARKED = "Chosen: go on"`; `MARKS_HINT = "Tick the objects to image: a click on the mosaic adds one, a
+  click on a circle removes it."`. The version is 3; a version 2 timeline is another recipe's (D42's rule).
+- **D50. `demo-zeiss`'s plate holds embryos.** `SampleSection` gains `embryos_per_well: int = 0` ([0, 10]),
+  `embryo_radius_um: float = 350.0` ((0, 1000]) and `embryo_intensity: float = -2500.0` (dark on the well's 3000).
+  `sample_stand.scatter_embryos(section, *, mirrored) -> tuple[Blob, ...]`: per well, row by row, centres uniform
+  over the disc of 0.6 times the well's radius, at least `3 * embryo_radius_um` apart (up to 100 draws per
+  embryo, then fewer), from `default_rng(section.seed + 1)` so that the cells' stream and positions do not change;
+  `sample_of` adds them to the cells. `profiles/demo-zeiss.toml` sets `embryos_per_well = 3` with its `why`; no
+  other profile changes. A blob of radius 350 µm has a width at half depth of about 410 µm, inside D46's band.
+  m1 §8's `SampleSection` lists the three fields.
+- **D51. The order the page shows is the time-lapse's.** `smc.run.document.ordered_marks(marks: Sequence[Mark])
+  -> tuple[Mark, ...]`: by well in the plate's order (the row's letters, then the column's number: `A2` before
+  `A10` before `B1`), in a well by the mark's number. The sheet (D53) and Next and Previous follow it, and
+  `_timelapse_pairs` gives the ticked ones in it: one function that the recipe and the page both import, so that
+  the two orders cannot part. Version 2 gave the marks in the order they were placed.
+- **D52. Visited by Next and Previous.** On the marks screen, beside Drive: buttons `Previous` and `Next`, and a
+  line `MARK_AT = "{name}: {i} of {n}, {state}"` (`state` is `to image` or `not to image`). Next goes to the
+  mark after the current one in D51's order (the first when none is current), Previous to the one before; at an
+  end, nothing moves and the line says `LAST_MARK = "{name} is the last one"` or `FIRST_MARK = "{name} is the first
+  one"`. A visit is `PlatePage.goto_mark(name)` (D25: XY, then the mark's Z), the well shown becomes the mark's,
+  and the mark becomes the current one (`PlatePage.current_mark() -> str | None`, the page's, not the document's).
+  A visit refused (Live, an activity) says why in the line, as Drive's does, and the current mark does not change.
+  The keyboard of the owner's note is a follow-up after #1074, which builds `smc.ui.keys.KeyListener` (m5 §36
+  D9): `N` and `P` as Next and Previous, `Space` is not used (a focused button takes it); one owner per step.
+- **D53. The sheet of thumbnails.** Under the well's mosaic, a `pn.FlexBox` of one card per mark, in D51's order:
+  the crop of the well's picture centred on the mark (`smc.ui.marks.thumbnail(grey, canvas, flips, x_um, y_um,
+  *, side_um=THUMB_SIDE_UM, out_px=THUMB_PX) -> NDArray[uint8]`, `THUMB_SIDE_UM = 1600` (a 10x field at the Zeiss
+  is about 1300 µm), `THUMB_PX = 120`, black past the picture's edge, drawn with the map's flips), the checkbox
+  `"{name}: image it"` bound to `ticked`, and the button `Go to {name}` (a visit, D52). The current card has the
+  CSS class `smc-current` (a 3 px border in `MARK_SPOT_COLOUR`). The sheet is rebuilt when the marks' names, ticks
+  or the current mark change, and a card's PNG is kept by `(name, picture identity)`. On the mosaic, a ticked mark
+  is drawn in `MARK_SPOT_COLOUR`, an unticked one in `MARK_UNTICKED_COLOUR = "#ffb000"`, the current one's name in
+  brackets. Over the sheet: `TICKED_LINE = "{k} of {n} ticked: the time-lapse images them in this order"`. A tick
+  is `PlatePage.tick_mark(name, ticked) -> str` and `StandSession.tick_mark(name, ticked) -> str` (D26's writer and
+  refusals; lines `"{name} will be imaged"`, `"{name} will not be imaged"`). The hover that lights a thumbnail's
+  mark (the owner's note) is not built: the current mark, lit on both, answers it on a click.
+- **D54. `/ui-check`.** A preset `profiles/presets/zeiss-embryos.toml` (`stand = "demo-zeiss"`, `plate =
+  "24-well"`, `wells = "B2,B3"`, `[params] scan-plan = ["coverage=1.0"]`) is chosen by the tool walk on
+  `demo-zeiss`, so that both wells are scanned whole (14 s measured for 328 fields, §4.3.1) and their embryos are on
+  the mosaics; the walk test of §4.3 D44 loads the same preset in place of writing its own. On `demo-zeiss`,
+  `tool-marks` is photographed with the proposals as found, then the act ticks the first card of each well;
+  `tool-mark-visited` (new, after `tool-marks`, before `tool-mark-driven`) presses Next once: readings the `MARK_AT`
+  line, `TICKED_LINE` and the stage's XY; regions the mosaic, the sheet and the Next row. On `demo-sample` (no
+  embryo) the same states show the hand marks, the sheet of those, and a visit.
+
+#### 4.4.3 Failure modes
+
+FM-20 (ASCII words), FM-24 (frame paths run-relative, read through `smc.data`), FM-98 (a frame's read error kept as
+text in the notes), FM-107 (an older smc refuses the new fields), FM-115 (the marks written atomically), FM-145 (no
+file read in a tick: the thumbnails come from the picture in memory), FM-151 and FM-169 (a tick, a visit and a
+removal read the marks again on the server; a removed mark's card does nothing), FM-161 (the sheet's buttons and
+checkboxes proved through a served session, `/ui-check`, not only by direct calls), FM-166 (a scan with no frame
+read proposes nothing and says so), FM-236 and FM-300 (a `well-objects` record of an older `scan` is not read; the
+step runs again), FM-310 (STOP between wells), FM-353 (a refusal stamps nothing).
+
+#### 4.4.4 What this does not do
+
+No change under `src/smc/selection/`, of `PLATE_TO_NIS`, of the `scan` or `cells` plugins or of the layer; no
+embryo detector of its own (#864); no orientation of a larva or a box as the tracker's ROI (#32, #864's
+bounding box); no keys (D52, after #1074); no hover between the sheet and the mosaic (D53); no proposal in a dry
+run; nothing at the Zeiss (the January checklist adds one line: on a plate with embryos, the proposals counted
+against the eye's, D43's list).
+
 ## 5. Tests (by issue)
 
 - **#989** `tests/unit/test_timelapse_plan.py` (validators, `plane_offsets_um`, `wait_before` with an overrun,
@@ -868,7 +1093,8 @@ tolerance), FM-310 (nothing deferred outlives STOP).
 ## 7. What this does not do
 
 - No turn to the scan objective, no offset between objectives (D4); no autofocus per position (#556, #559); no
-  worker or timeout for the tracker (#32); no detector of embryos (#864); no budget before START (#869); no
+  worker or timeout for the tracker (#32); no detector of embryos of its own (#864; §4.4 proposes the objects
+  with `dark-objects` called by name); no budget before START (#869); no
   editing of a mark's position (remove and place again); no ROIs drawn by the operator (the synthetic tracker uses
   the whole frame; LiLiTTool's ROIs are #32's); no needs of a stand declared by a recipe (#868).
 - No change of `PLATE_TO_NIS` or of its steps.

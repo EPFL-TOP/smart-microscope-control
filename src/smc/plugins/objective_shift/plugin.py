@@ -563,6 +563,8 @@ class ObjectiveShiftPlugin:
             elapsed_s=time.monotonic() - started,
             assumed=tuple(assumed),
             measured_from="texture",
+            origin_matrix_um_per_px=objectives["origin"].calibration.matrix_um_per_px,
+            target_matrix_um_per_px=objectives["target"].calibration.matrix_um_per_px,
         )
 
 

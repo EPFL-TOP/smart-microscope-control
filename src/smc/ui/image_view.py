@@ -100,6 +100,9 @@ _ENLARGED_CLASS = "smc-image-enlarged"
 _BOX_CLASS = "smc-image-box"
 #: The class the root carries when its box follows the window's height (m5 §30.8 D14).
 _FIT_CLASS = "smc-image-fit"
+#: The class the root carries while the lines under the picture need more room than the page
+#: reserved (``ImageView.make_room_below``, m5 §37 D9).
+_ROOM_CLASS = "smc-image-room"
 
 #: The enlarged view (D3): the root over the whole window, the figure's box taking what the
 #: bar above it and the controls below it leave. Measured on Panel 1.11.1 (m5 §24.1): a height
@@ -140,6 +143,21 @@ def _fit_css(below_px: int, min_px: int) -> str:
         "  flex: 0 0 auto;\n"
         f"  height: calc(100vh - {below_px}px) !important;\n"
         f"  min-height: {min_px}px;\n"
+        "}\n"
+    )
+
+
+def _room_css(below_px: int, room_px: int) -> str:
+    """The box ``room_px`` shorter while the root carries the room class, under the fit rule's own conditions (m5 §37 D9).
+
+    Another class on the root, not another stylesheet written at run time: the rule is
+    loaded once with the others and the class is what the page toggles (the way the
+    enlarged view is). It names every class of the fit rule and one more, so that it wins
+    the fit rule whatever the order of the two in the sheet; not while enlarged.
+    """
+    return (
+        f":host(.{_FIT_CLASS}.{_ROOM_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
+        f"  height: calc(100vh - {below_px + room_px}px) !important;\n"
         "}\n"
     )
 
@@ -208,14 +226,15 @@ class Overlay:
 class ImageView:
     """A frame as the page and a notebook show it, with its boxes over it (m5 §24.3).
 
-    ``figure``, ``source``, ``boxes_source``, ``scale_bar``, ``note_title`` and ``enlarge_toggle`` are
-    public because the page's tests and ``/ui-check`` read them; the view is fed through
-    ``show`` and ``clear`` only. Bokeh models are touched by the thread that owns the
-    document: the page's callbacks, a notebook's cell.
+    ``figure``, ``source``, ``colour_source``, ``boxes_source``, ``scale_bar``, ``note_title`` and
+    ``enlarge_toggle`` are public because the page's tests and ``/ui-check`` read them; the view
+    is fed through ``show``, ``show_colour`` and ``clear`` only. Bokeh models are touched by the
+    thread that owns the document: the page's callbacks, a notebook's cell.
     """
 
     figure: Any
     source: Any
+    colour_source: Any
     boxes_source: Any
     spots_source: Any
     scale_bar: Any
@@ -230,6 +249,7 @@ class ImageView:
         title: str = "",
         fit_window_below_px: int | None = None,
         range_padding: float | None = None,
+        room_below_px: int = 0,
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
@@ -253,18 +273,26 @@ class ImageView:
                 the data's bounds to the frame's aspect and then pads each range on its own, so
                 a padding on one range alone draws the picture stretched (measured: a round
                 well 564 px wide and 620 px high).
+            room_below_px: With ``fit_window_below_px``, how much shorter the box is while
+                ``make_room_below(True)`` is on: the lines under a picture that are longer
+                than the page reserved for (the shift view's legend and words, m5 §37 D9).
+                ``0``: the view has no such state.
         """
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
+        self._room = False
         self._stylesheets = [_ENLARGED_CSS]
         if fit_window_below_px is not None:
             self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
+            if room_below_px > 0:
+                self._stylesheets.append(_room_css(fit_window_below_px, room_below_px))
         self._root: pn.viewable.Viewable | None = None
         self._callbacks: list[Callable[[bool], None]] = []
         self._tap_callbacks: list[Callable[[float, float], None]] = []
         #: The extent (width, height in the figure's units) of the last picture drawn.
         self._extent: tuple[float, float] | None = None
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
+        self.colour_source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
         self.spots_source = ColumnDataSource(dict(_EMPTY_SPOTS))
         self.figure = figure(
@@ -285,6 +313,12 @@ class ImageView:
         self.figure.yaxis.visible = False
         self.figure.xgrid.visible = False
         self.figure.ygrid.visible = False
+        # A colour picture (``show_colour``) has a renderer of its own, under the grey one: two
+        # glyphs over two sources, only one holding data at a time. Built here with the others,
+        # never added to a figure that is on a page (FM-174).
+        self.figure.image_rgba(
+            image="image", x=0, y=0, dw="dw", dh="dh", source=self.colour_source
+        )
         # 8-bit grey from 0 to 255 (``display_image``), whatever the camera's bit depth is.
         self.figure.image(
             image="image",
@@ -295,9 +329,10 @@ class ImageView:
             source=self.source,
             color_mapper=LinearColorMapper(palette=Greys256, low=0, high=255),
         )
-        self.source.js_on_change(
-            "data", CustomJS(args={"plot": self.figure}, code=_RESET_ON_REFRAME)
-        )
+        for source in (self.source, self.colour_source):
+            source.js_on_change(
+                "data", CustomJS(args={"plot": self.figure}, code=_RESET_ON_REFRAME)
+            )
         self._build_overlays()
         # A box is an outline and its text at its top left, both in its own colour: over the
         # same source, so that they follow the zoom and the enlarged view together.
@@ -481,8 +516,7 @@ class ImageView:
             image, bit_depth=bit_depth, max_side_px=max_side_px, stretch=stretch
         )
         height, width = image.shape
-        known = math.isfinite(pixel_size_um) and pixel_size_um > 0.0
-        scale = pixel_size_um if known else 1.0
+        known, scale, extent, reframe = self._framing(height, width, pixel_size_um)
         drawn = [box for box in boxes if _encloses_an_area(box)]
         notes = [title] if title else []
         if not known:
@@ -490,9 +524,6 @@ class ImageView:
         skipped = len(boxes) - len(drawn)
         if skipped:
             notes.append(f"{skipped} box{'' if skipped == 1 else 'es'} not drawn")
-        extent = (width * scale, height * scale)
-        reframe = self._extent is not None and extent != self._extent
-        self._extent = extent
         # The boxes first, the picture last: the reframe (a ``CustomJS`` on the picture's data)
         # then reads the bounds of the boxes as they are now, not of the last picture's.
         self.boxes_source.data = {
@@ -515,6 +546,8 @@ class ImageView:
             "text": [spot.text[:BOX_TEXT_CHARS] for spot in placed],
         }
         self._draw_overlays(by_kind, scale)
+        # One picture at a time: a colour one left behind would be drawn under this grey one.
+        self.colour_source.data = dict(_EMPTY_FRAME)
         self.source.data = {
             "image": [np.ascontiguousarray(shown)],
             "dw": [extent[0]],
@@ -525,12 +558,91 @@ class ImageView:
         self.figure.title.text = "; ".join(notes)
         self.note_title.text = note
 
-    def clear(self, title: str) -> None:
-        """Show no frame, no box, no spot and no overlay, with ``title`` saying why."""
+    def show_colour(
+        self,
+        image: npt.NDArray[np.uint8],
+        *,
+        pixel_size_um: float,
+        title: str = "",
+        note: str = "",
+    ) -> None:
+        """Draw an ``(h, w, 3)`` ``uint8`` colour picture as it is, row 0 on top, with the extent, the scale bar and the reframe of ``show`` (m5 §37 D8).
+
+        The picture is the page's own (the shift's overlay, ``smc.ui.shift_overlay``): colours
+        that mean something, so no stretch and no stride, and a side above
+        ``STILL_MAX_SIDE_PX`` is refused rather than strided. It empties the grey picture, the
+        boxes, the spots and the overlays: a colour picture carries none of them, and each
+        ``show`` and ``clear`` empties this one in turn. Bokeh's ``image_rgba`` reads ``uint32``
+        pixels, so the three channels and an opaque alpha are packed as ``r | g << 8 | b << 16 |
+        255 << 24`` (red in the lowest byte: little-endian, every platform the project runs on,
+        measured in Chromium on Bokeh 3.10).
+
+        Raises:
+            ValueError: The picture is not ``(h, w, 3)`` ``uint8`` with both sides at least 1
+                and at most ``STILL_MAX_SIDE_PX``: nothing is drawn and the view is as it was.
+        """
+        if (
+            image.ndim != 3
+            or image.shape[2] != 3
+            or image.dtype != np.uint8
+            or min(image.shape[:2]) < 1
+        ):
+            raise ValueError(
+                f"a colour picture must be (h, w, 3) uint8 with both sides at least 1, "
+                f"got {image.shape} {image.dtype}"
+            )
+        height, width = int(image.shape[0]), int(image.shape[1])
+        if max(height, width) > STILL_MAX_SIDE_PX:
+            raise ValueError(
+                f"a colour picture is drawn at its own pixels, {STILL_MAX_SIDE_PX} a side "
+                f"at most, got {width} x {height}"
+            )
+        opaque = np.full((height, width, 1), 255, dtype=np.uint8)
+        rgba = np.ascontiguousarray(np.concatenate((image, opaque), axis=2))
+        packed = np.ascontiguousarray(rgba.view(np.uint32)[:, :, 0])
+        known, _scale, extent, reframe = self._framing(height, width, pixel_size_um)
+        notes = [title] if title else []
+        if not known:
+            notes.append(NO_SCALE_TEXT)
+        # Everything else is emptied first and the picture is written last, as in ``show``.
         self.source.data = dict(_EMPTY_FRAME)
+        self._empty_layers()
+        self.colour_source.data = {
+            "image": [packed],
+            "dw": [extent[0]],
+            "dh": [extent[1]],
+            "reframe": [1 if reframe else 0],
+        }
+        self.scale_bar.visible = known
+        self.figure.title.text = "; ".join(notes)
+        self.note_title.text = note
+
+    def _framing(
+        self, height: int, width: int, pixel_size_um: float
+    ) -> tuple[bool, float, tuple[float, float], bool]:
+        """Whether the pixel size is known, the scale (µm a pixel, or 1), the extent drawn, and whether it differs from the last picture's (the figure is then framed again); the extent is kept.
+
+        Shared by the grey and the colour picture, so that a zoom is kept or undone by the
+        same rule whichever was drawn before (FM-174).
+        """
+        known = math.isfinite(pixel_size_um) and pixel_size_um > 0.0
+        scale = pixel_size_um if known else 1.0
+        extent = (width * scale, height * scale)
+        reframe = self._extent is not None and extent != self._extent
+        self._extent = extent
+        return known, scale, extent, reframe
+
+    def _empty_layers(self) -> None:
+        """No box, no spot and no overlay: what a picture that carries none of them leaves."""
         self.boxes_source.data = dict(_EMPTY_BOXES)
         self.spots_source.data = dict(_EMPTY_SPOTS)
         self._draw_overlays({}, 1.0)
+
+    def clear(self, title: str) -> None:
+        """Show no frame, no box, no spot and no overlay, with ``title`` saying why."""
+        self.source.data = dict(_EMPTY_FRAME)
+        self.colour_source.data = dict(_EMPTY_FRAME)
+        self._empty_layers()
         self.scale_bar.visible = False
         self.figure.title.text = title
         self.note_title.text = ""
@@ -655,8 +767,23 @@ class ImageView:
         """
         return [
             *([_FIT_CLASS] if self._fit else []),
+            *([_ROOM_CLASS] if self._fit and self._room else []),
             *([_ENLARGED_CLASS] if enlarged else []),
         ]
+
+    def make_room_below(self, room: bool) -> None:
+        """Make the box shorter, or as high as the page says again, so that the lines under the picture stay in the window (m5 §37 D9).
+
+        Written only when it changes (FM-145): a tick that finds the view as it wants it
+        touches nothing. A view built without ``fit_window_below_px`` or ``room_below_px``
+        keeps its box and its classes.
+        """
+        if room == self._room:
+            return
+        self._room = room
+        if self._root is not None:
+            with pn.io.unlocked():
+                self._root.css_classes = self._classes(bool(self.enlarge_toggle.value))
 
     def _enlarge_changed(self, event: Any) -> None:
         """Set the class and the label, then tell the callbacks (the order D3 and the page rely on)."""

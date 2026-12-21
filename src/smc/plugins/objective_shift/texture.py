@@ -37,6 +37,11 @@ The shift is ``target - origin``, the convention of ``objective_shift_um``. No m
 on coordinates (FM-131): the map from the grid to the frame's pixels is written out entry by
 entry. Frames are read as ``float64`` and never cast back (FM-75); a ratio is tested as
 ``not ratio >= bound`` (FM-104).
+
+``edge_overlay`` (m3 §34.9, #1056) gives the operator the same two grids to look at: the
+measure's step, size, smoothing and band-pass, with the target sampled at the grid moved by a
+shift that is given (the edge's own), never searched. It lives here so that the picture is
+built from the functions the measure is built from, and cannot drift from them.
 """
 
 from __future__ import annotations
@@ -62,7 +67,9 @@ __all__ = [
     "MIN_TEXTURE_RATIO",
     "PEAK_EXCLUSION_UM",
     "TEXTURE_MARGIN_UM",
+    "EdgeOverlay",
     "TextureShift",
+    "edge_overlay",
     "texture_shift",
 ]
 
@@ -110,6 +117,23 @@ class TextureShift:
     peak: float | None
     ratio: float | None
     problem: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeOverlay:
+    """The two frames of an edge on the measure's grid, band-passed, the target moved by the shift (m3 §34.9 D22).
+
+    ``origin`` and ``target`` are ``(n, n)`` ``float64`` grids with rows along +Y and columns
+    along +X, ``NaN`` wherever either frame does not reach. ``step_um`` is the grid's pixel
+    (the coarser of the two frames'), ``centre_xy_um`` its centre in stage µm (the target's
+    readback) and ``shift_xy_um`` the shift the target was moved by.
+    """
+
+    origin: npt.NDArray[np.float64]
+    target: npt.NDArray[np.float64]
+    step_um: float
+    centre_xy_um: tuple[float, float]
+    shift_xy_um: tuple[float, float]
 
 
 def _refused(problem: str) -> TextureShift:
@@ -425,4 +449,82 @@ def texture_shift(
     shift_y = -(row - (k + row0)) * step + 0.0
     return TextureShift(
         shift_xy_um=(shift_x, shift_y), peak=best, ratio=ratio, problem=None
+    )
+
+
+def edge_overlay(
+    origin_frame: npt.NDArray[Any],
+    origin_matrix: Matrix2,
+    origin_xy_um: tuple[float, float],
+    target_frame: npt.NDArray[Any],
+    target_matrix: Matrix2,
+    target_xy_um: tuple[float, float],
+    *,
+    shift_xy_um: tuple[float, float] = (0.0, 0.0),
+) -> EdgeOverlay:
+    """The two frames of an edge on the measure's grid, the target moved by ``shift_xy_um``, for the operator to look at (m3 §34.9 D22).
+
+    Everything the measure does to the pixels is done here by the same private functions:
+    the grid's step is the coarser pixel of the two frames and its size the target's
+    (``HALF_SHARE`` of its shorter side), centred on the target's readback; each frame is
+    smoothed by half a step first and sampled by ``_on_grid``; both grids are band-passed.
+    The origin is sampled at the grid and the target at the grid moved by the shift: what
+    the origin sees at ``x`` the target sees at ``x + shift`` (``target - origin``, the
+    convention of ``texture_shift``), so with the edge's own shift the two grids coincide
+    wherever the texture is common. Nothing is searched: the shift is given, so the picture
+    cannot disagree with the record about what was found, and no wall is drawn.
+
+    The grids are ``NaN`` wherever **either sampled grid** leaves its frame (the mask is
+    taken before the band-pass fills holes with a median), so the overlay holds the region
+    both frames hold and nothing else. ``(0, 0)`` draws the frames as the stage read them.
+
+    Raises:
+        ValueError: A frame that is not 2-D or holds a value that is not finite, a matrix
+            that cannot be inverted, a readback or a shift that is not finite.
+    """
+    origin = _checked_frame(origin_frame, "origin")
+    target = _checked_frame(target_frame, "target")
+    origin_det = _determinant(origin_matrix, "origin")
+    target_det = _determinant(target_matrix, "target")
+    origin_at = _checked_xy(origin_xy_um, "origin")
+    target_at = _checked_xy(target_xy_um, "target")
+    if not (math.isfinite(shift_xy_um[0]) and math.isfinite(shift_xy_um[1])):
+        raise ValueError(f"the shift {shift_xy_um!r} is not a finite shift")
+    shift = (float(shift_xy_um[0]), float(shift_xy_um[1]))
+
+    origin_px_um = math.sqrt(abs(origin_det))
+    target_px_um = math.sqrt(abs(target_det))
+    step = max(origin_px_um, target_px_um)
+    half = math.floor(HALF_SHARE * min(target.shape) * target_px_um / step)
+    size = 2 * half + 1
+
+    origin_grid = _on_grid(
+        _smoothed(origin, origin_px_um, step),
+        origin_matrix,
+        origin_det,
+        origin_at,
+        target_at,
+        size,
+        step,
+    )
+    target_grid = _on_grid(
+        _smoothed(target, target_px_um, step),
+        target_matrix,
+        target_det,
+        target_at,
+        (target_at[0] + shift[0], target_at[1] + shift[1]),
+        size,
+        step,
+    )
+    # Taken from the sampled grids, before the band-pass fills them: the band-passed grid
+    # has no NaN, and a hole it filled is not a place both frames saw.
+    common = np.isfinite(origin_grid) & np.isfinite(target_grid)
+    origin_band = _band_passed(origin_grid, step)
+    target_band = _band_passed(target_grid, step)
+    return EdgeOverlay(
+        origin=np.where(common, origin_band, np.nan),
+        target=np.where(common, target_band, np.nan),
+        step_um=step,
+        centre_xy_um=target_at,
+        shift_xy_um=shift,
     )
