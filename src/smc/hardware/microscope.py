@@ -650,12 +650,15 @@ class Microscope:
         device adapter is loaded, the core is a ``FakeCore`` copy of the demo's
         with the catalogue's misbehaviours on (``smc.testing.rough_stand``,
         imported inside the branch), a new one at each open, and ``from_core``
-        takes it from there. A failure of ``from_core`` closes it as any core.
+        takes it from there, with the profile whose ``[sample]`` has the keys the
+        catalogue sets (a depth of field per objective, m1 §8 D10), so that
+        :attr:`profile` states the sample the camera renders. A failure of that
+        merge or of ``from_core`` closes the core as any core.
 
         Raises:
             ProfileError: The profile cannot be found or does not validate, or a
                 ``[rough] off`` names a misbehaviour the catalogue does not
-                have.
+                have, or ``[rough] plate`` is beyond the catalogue's plates.
             CoreError: The configuration cannot be loaded; or the process's one
                 MTB session is held and this open would share it wrongly:
                 the profile has a ``[fake_mtb]`` table and another stand (or a
@@ -669,8 +672,11 @@ class Microscope:
         _hand_over_mtb_settings(loaded)
         stand_in = _enter_stand_in(loaded)
         try:
+            # What the stand has: the profile as written, except on a rough stand, whose
+            # ``[sample]`` gains the keys the catalogue sets (m1 §8 D10).
+            stand = loaded
             if loaded.rough is not None:
-                core = cls._rough_core(loaded.microscope.name, loaded.rough)
+                core, stand = cls._rough_stand(loaded, loaded.rough)
             else:
                 try:
                     core = open_core(
@@ -683,7 +689,7 @@ class Microscope:
                         raise
                     raise CoreError(f"{exc}; {diagnosis}") from exc
             try:
-                microscope = cls.from_core(core, loaded, dry_run=dry_run)
+                microscope = cls.from_core(core, stand, dry_run=dry_run)
             except BaseException:
                 # One connection per stand: a half-built facade must not keep it.
                 close_core(core)
@@ -706,8 +712,10 @@ class Microscope:
         return microscope
 
     @staticmethod
-    def _rough_core(stand: str, section: RoughSection) -> CMMCorePlus:
-        """The core of a ``[rough]`` stand: ``FakeCore``'s demo copy with the misbehaviours on.
+    def _rough_stand(
+        loaded: Profile, section: RoughSection
+    ) -> tuple[CMMCorePlus, Profile]:
+        """The core and the profile of a ``[rough]`` stand: ``FakeCore``'s demo copy with the misbehaviours on, and the ``[sample]`` it has.
 
         Built in place of ``open_core``, so that the stand opens where
         Micro-Manager is not installed. ``smc.testing`` is imported here and
@@ -715,24 +723,57 @@ class Microscope:
         other stand loads it. The cast is the one ``smc.testing.fixtures`` makes:
         the layer calls the subset of MMCore that ``FakeCore`` implements.
 
-        Raises:
-            ProfileError: ``[rough] off`` names no misbehaviour of the catalogue;
-                nothing was built.
-        """
-        from smc.testing.rough_stand import CATALOGUES, rough_core
+        The profile returned is ``loaded`` with the ``[sample]`` keys of every
+        entry that is on merged in (``rough_profile``, m1 §8 D10), so that
+        ``Microscope.profile.sample`` is the sample the camera renders: a depth of
+        field that the camera applies and the profile does not state would read as
+        a file that has none. A failure of that merge closes the core that was just
+        built, as a failure of ``from_core`` does (FM-49); a second error in that
+        cleanup is logged and never raised over the first.
 
-        core = rough_core(section)
+        Raises:
+            ProfileError: ``[rough] off`` names no misbehaviour of the catalogue,
+                ``[rough] plate`` is beyond the catalogue's, or the merged
+                ``[sample]`` does not validate; nothing is left open.
+        """
+        from smc.testing.rough_stand import (
+            CATALOGUES,
+            PLATES,
+            rough_core,
+            rough_profile,
+        )
+
+        fake = rough_core(section)
+        core = cast("CMMCorePlus", fake)
+        try:
+            stand = rough_profile(loaded)
+        except BaseException:
+            try:
+                close_core(core)
+            except Exception as exc:
+                log.warning(
+                    "%s: closing the rough stand's core after its [sample] failed to "
+                    "merge also failed (%s)",
+                    loaded.microscope.name,
+                    exc,
+                )
+            raise
         on = [
             entry.name
             for entry in CATALOGUES[section.like]
             if entry.name not in section.off
         ]
+        plate = PLATES[section.like][section.plate - 1]
         log.info(
-            "%s: rough stand: FakeCore's demo devices, no adapter loaded; on: %s",
-            stand,
+            "%s: rough stand: FakeCore's demo devices, no adapter loaded; "
+            "plate %d (%s, %+g µm); on: %s",
+            loaded.microscope.name,
+            section.plate,
+            plate.name,
+            plate.shift_um,
             ", ".join(on) or "none",
         )
-        return cast("CMMCorePlus", core)
+        return core, stand
 
     @classmethod
     def offline(cls, profile: Profile) -> Microscope:
@@ -769,9 +810,11 @@ class Microscope:
 
         A profile with a ``[rough]`` table is a ``[sample]`` stand here, and
         nothing more: the core is the caller's. :meth:`open` is what builds the
-        ``FakeCore`` with the Ti2-E's misbehaviours on and hands it to this call
-        (m1 §8, "The rough demo-sample stand"), so a test that passes a core of
-        its own gets that core, as for every stand.
+        ``FakeCore`` with the Ti2-E's misbehaviours on and hands it to this call,
+        with the profile whose ``[sample]`` the catalogue completed (m1 §8, "The
+        rough demo-sample stand", D10), so a test that passes a core of its own
+        gets that core and the profile's ``[sample]`` as written, as for every
+        stand.
 
         Raises:
             ProfileError: The profile has a ``[sample]`` or a ``[replay]`` and the

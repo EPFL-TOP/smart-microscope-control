@@ -67,6 +67,18 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
   Assumed shape: an offset per objective, put back on a turn, none for the 4x;
   when it lands against the call's return was not read. Set on the store and
   not logged, as the stand's own doing.
+* **The pixel size follows the turret** (``make_pixel_size_follow``; the demo's
+  camera reads 0.25 µm at the 40x, 1.0 at the 10x, 0.5 at the 20x and 0.0 at
+  the three other positions, measured 2026-12-21, #1070): a core given a table
+  reads the size of the position its turret is at, and ``demo_like()`` alone
+  keeps reading one number, 1.0, at every position.
+* **A locked autofocus can drive Z by a law of its offset**
+  (``make_autofocus_follow_a_law``; the Ti2-E's PFS, whose law is linear in the
+  offset per objective and whose constant moved by -66 to +57 µm between four
+  plates, session 8 #836 and #1047). The demo's autofocus holds Z where it is.
+* **A lock can fail to come** (``refuse_locks``; session 10, #1045 F19): the
+  first switch-on from off reads enabled and never locked until switched off,
+  the next locks as the demo's does. Assumed shape: that the first one is it.
 * **Config groups** (measured on the demo 2026-10-19, m2 §8.1). Groups and
   presets list sorted. ``defineConfig`` *merges*: it changes or adds one
   setting and keeps the others, creates a missing group, and accepts a
@@ -82,7 +94,7 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -228,6 +240,22 @@ class FakeCore:
       ``State`` device to the position ``label`` sets the autofocus offset to
       ``offset``: a ``Stage`` device's position, or with ``device=None`` the
       AutoFocus slot's own offset; nothing is logged (#407).
+    * ``make_pixel_size_follow(device, sizes)``: ``getPixelSizeUm()`` reads the
+      size of the position the ``device`` turret is at, 0.0 for one not listed,
+      as the demo's camera does (0.25 µm at the 40x, 1.0 at the 10x, 0.5 at the
+      20x, measured 2026-12-21, #1070) where ``demo_like()`` reads one number at
+      all six positions; a core given no table still reads ``pixel_size_um``.
+    * ``make_autofocus_follow_a_law(intercept_um, um_per_unit, *, shift_um=0.0)``:
+      a locked autofocus drives Z to ``intercept + shift + um_per_unit * offset``
+      with the offset read live, as the Ti2-E's PFS does by a law that is linear
+      in the offset, per objective, with a constant that moved by -66 to +57 µm
+      between four plates of the same objective (#1047, #1070); ``shift_um`` is
+      the plate's. It sets ``autofocus_target_um``.
+    * ``refuse_locks(times)``: the next ``times`` switch-ons of the autofocus
+      from off never read locked, as with no reference in range, until the layer
+      or a Z move switches it off; the one after locks as ever (session 10, a
+      lock that never read locked, #1045 F19, #1070). Assumed shape: that the
+      first switch-on is the one refused.
     """
 
     def __init__(
@@ -298,6 +326,14 @@ class FakeCore:
         #: ``device`` is the label of the ``Stage`` that holds the offset, or
         #: ``None`` for the AutoFocus slot's own.
         self._turn_offset: dict[str, tuple[float, str | None]] = {}
+        #: ``(device, {state label: µm per pixel})`` (``make_pixel_size_follow``):
+        #: ``None`` reads the single ``pixel_size_um``.
+        self._pixel_size_by_state: tuple[str, dict[str, float]] | None = None
+        #: Switch-ons from off still to refuse (``refuse_locks``), and the
+        #: AutoFocus devices whose current switch-on is one of them: such a
+        #: device reads enabled and never locked until it is switched off.
+        self._locks_to_refuse = 0
+        self._refused_on: set[str] = set()
 
         self._devices: dict[str, FakeDevice] = {}
         for device in devices:
@@ -809,6 +845,134 @@ class FakeCore:
             raise ValueError("set_offset_on_turn: no device is in the AutoFocus slot")
         self._turn_offset[label] = (float(offset), device)
 
+    def make_pixel_size_follow(self, device: str, sizes: Mapping[str, float]) -> None:
+        """Make ``getPixelSizeUm`` read the size of the position the ``device`` turret is at.
+
+        The demo's camera reads 0.25 µm per pixel at the 40x, 1.0 at the 10x, 0.5
+        at the 20x and 0.0 (no calibration) at the three other positions of its
+        turret (measured 2026-12-21, #1070), while ``demo_like()`` reads one
+        number, 1.0, at all six: a 40x frame rendered over the fake was the 10x's
+        field at the 10x's scale, and a blur that depends on the scale did the
+        same to both. After this call ``getPixelSizeUm()`` reads
+        ``sizes[<the state label of device>]``, and 0.0 for a label that is not
+        listed, as MMCore does with no pixel-size configuration for the position:
+        the layer then falls back on the profile's ``[camera] pixel_size_um``, or
+        reports it unknown, never guesses. The single ``pixel_size_um`` stays for
+        a core that was not given a table (every test that reads its 1.0) and is
+        not read by one that was. The label is read from the store without
+        spending a stale read (``make_reads_stale``): MMCore reads its own cache
+        of the resolution, not the turret. A second call replaces the table.
+
+        Raises:
+            ValueError: ``device`` is no loaded ``State`` device, a label of
+                ``sizes`` is no position of it, or a size is not a finite number
+                of at least 0 (a boolean included): a misspelt label would
+                otherwise build a stand that reads 0.0 where the test thinks it
+                reads a scale (FM-119).
+        """
+        found = self._devices.get(device)
+        if found is None or found.type != DeviceType.State:
+            raise ValueError(
+                f"make_pixel_size_follow: {device!r} is no loaded State device"
+            )
+        table: dict[str, float] = {}
+        for label, size in sizes.items():
+            if label not in found.state_labels:
+                raise ValueError(
+                    f"make_pixel_size_follow: {label!r} is no position label of "
+                    f"{device!r}"
+                )
+            if (
+                isinstance(size, bool)
+                or not isinstance(size, (int, float))
+                or not math.isfinite(size)
+                or size < 0.0
+            ):
+                raise ValueError(
+                    f"make_pixel_size_follow: the size for {label!r} must be a finite "
+                    f"number of at least 0, got {size!r}"
+                )
+            table[label] = float(size)
+        self._pixel_size_by_state = (device, table)
+
+    def make_autofocus_follow_a_law(
+        self, intercept_um: float, um_per_unit: float, *, shift_um: float = 0.0
+    ) -> None:
+        """Make a locked autofocus drive Z to ``intercept + shift + um_per_unit * offset``.
+
+        The Ti2-E's PFS drives Z to the plane its offset names, by a law that is
+        linear in the offset per objective, and whose constant moved by -66 to +57
+        µm between four plates of the same objective (#1047): the layer keeps one
+        constant per objective, so it is right for the plate it was learned on and
+        about 60 µm out on another. The demo's autofocus holds Z where it is, so
+        nothing could show that. This sets ``autofocus_target_um`` to read the
+        AutoFocus slot's offset **live**, at each locked read, so that an offset
+        the layer sets moves where the lock drives Z, as the stand's does;
+        ``shift_um`` is the plate's. Everything else about the drive is
+        ``autofocus_target_um``'s: it is set on the store, never trips the Nikon
+        quirk, and starts after ``autofocus_drive_after_reads`` locked reads.
+        The closure holds this core, a reference cycle by construction that the
+        fake lives with (FM-92 is about the facade). A second call replaces the
+        first; a test that set ``autofocus_target_um`` itself is replaced too.
+
+        Raises:
+            ValueError: A number is not finite (a boolean is refused), the slope
+                is 0 (a law that ignores the offset is no law), or no device is
+                in the AutoFocus slot: nothing would read it (FM-119).
+        """
+        for name, value in (
+            ("intercept_um", intercept_um),
+            ("um_per_unit", um_per_unit),
+            ("shift_um", shift_um),
+        ):
+            if isinstance(value, bool) or not math.isfinite(value):
+                raise ValueError(
+                    f"make_autofocus_follow_a_law: {name} must be a finite number, "
+                    f"got {value!r}"
+                )
+        if um_per_unit == 0.0:
+            raise ValueError(
+                "make_autofocus_follow_a_law: um_per_unit must not be 0, or the "
+                "lock would ignore the offset"
+            )
+        label = self._slots["autofocus"]
+        if not label:
+            raise ValueError(
+                "make_autofocus_follow_a_law: no device is in the AutoFocus slot"
+            )
+        constant_um = float(intercept_um) + float(shift_um)
+        slope = float(um_per_unit)
+        self.autofocus_target_um = lambda: (
+            constant_um + slope * self._af_offset.get(label, 0.0)
+        )
+
+    def refuse_locks(self, times: int) -> None:
+        """Make the next ``times`` switch-ons of the autofocus from off never read locked.
+
+        Session 10 meets a lock that never came, with no reference in range, and
+        the operator went on without it (#1045, F19): the layer's engage ended
+        False, or a tool took an autofocus that was not holding for one that was.
+        The demo locks at once, and ``autofocus_lockable`` refuses every switch-on,
+        which a walk that locks again after the refusal cannot do. Here the count
+        is of switch-ons **from off**, not of calls: a switch-on that is refused
+        reads enabled and not locked until it is switched off (by the layer, by
+        a Z move with the Nikon quirk, or unloaded), and the next switch-on
+        locks as ever once the count is spent. A call that finds the autofocus on
+        counts nothing, and neither does a switch-off. It acts on the device the
+        slot names at each switch-on. A new call replaces what is left of the
+        count; 0 is the default and spends nothing.
+
+        Raises:
+            ValueError: ``times`` is not a whole number of at least 0 (a boolean
+                is refused: ``True`` would read as 1).
+        """
+        if isinstance(times, bool) or not isinstance(times, int) or times < 0:
+            raise ValueError(
+                f"refuse_locks: times must be a whole number of at least 0, got "
+                f"{times!r}"
+            )
+        self._locks_to_refuse = times
+
     # --- helpers -------------------------------------------------------------
 
     def _record(self, name: str, *args: object) -> None:
@@ -1070,6 +1234,7 @@ class FakeCore:
             and autofocus
         ):
             self._continuous[autofocus] = False
+            self._refused_on.discard(autofocus)
 
     def deviceBusy(self, label: str) -> bool:
         """Busy only while the label is in ``busy_devices``: motion is instant."""
@@ -1141,9 +1306,20 @@ class FakeCore:
         return self.bit_depth if self._camera() is not None else 0
 
     def getPixelSizeUm(self) -> float:
-        """``pixel_size_um`` as set; 0.0 is MMCore's "no calibration"."""
+        """``pixel_size_um`` as set, or the turret's own size once ``make_pixel_size_follow`` is called.
+
+        0.0 is MMCore's "no calibration", which the follower reads for a turret
+        position it was given no size for.
+        """
         self._camera()
-        return self.pixel_size_um
+        following = self._pixel_size_by_state
+        if following is None:
+            return self.pixel_size_um
+        device, sizes = following
+        found = self._devices.get(device)
+        if found is None:
+            return 0.0
+        return sizes.get(found.properties["Label"].value, 0.0)
 
     def getMagnificationFactor(self) -> float:
         """The product of ``magnification`` over the ``Magnifier`` devices; 1.0 with none.
@@ -1314,7 +1490,13 @@ class FakeCore:
             return
         if enable and not self._continuous[label]:
             self._locked_reads = 0
+            if self._locks_to_refuse > 0:
+                # A switch-on from off, and the one the test said does not come.
+                self._locks_to_refuse -= 1
+                self._refused_on.add(label)
         self._continuous[label] = bool(enable)
+        if not enable:
+            self._refused_on.discard(label)
 
     def isContinuousFocusEnabled(self) -> bool:
         """The slot's device; ``False`` with the slot empty (measured)."""
@@ -1327,8 +1509,14 @@ class FakeCore:
         As on the demo, a lock comes at once; a real one takes time (assumed).
         With ``autofocus_target_um``, a locked read past the first
         ``autofocus_drive_after_reads`` drives the focus device to the target.
+        A switch-on that ``refuse_locks`` refused reads enabled and never locked
+        until the autofocus is switched off, and drives nothing.
         """
-        locked = self.isContinuousFocusEnabled() and self.autofocus_lockable
+        locked = (
+            self.isContinuousFocusEnabled()
+            and self.autofocus_lockable
+            and self._slots["autofocus"] not in self._refused_on
+        )
         if locked:
             self._locked_reads += 1
             target = self.autofocus_target_um
@@ -1487,6 +1675,7 @@ class FakeCore:
         self._z.pop(label, None)
         self._open.pop(label, None)
         self._continuous.pop(label, None)
+        self._refused_on.discard(label)
         self._af_offset.pop(label, None)
         self._whole_units.discard(label)
         self._stale_positions.pop(label, None)

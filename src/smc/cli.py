@@ -900,12 +900,16 @@ def doctor(
                 name = loaded.microscope.name
                 _say(f"Profile {name} ({loaded.source or 'built in'})")
                 _print_roles(microscope)
-                if loaded.sample is not None:
+                # The sample the stand has: a rough stand's catalogue completes the
+                # file's table (a depth of field per objective, m1 §8 D10), and the
+                # facade's profile says so; for every other stand it is the file's.
+                stand_sample = microscope.profile.sample
+                if stand_sample is not None:
                     # Inside the branch: only this stand loads the module (m1 §8).
                     from smc.testing.sample_stand import sample_lines
 
                     for line in sample_lines(
-                        loaded.sample,
+                        stand_sample,
                         mirrored=loaded.holder.stage_mirrored is True,
                     ):
                         _say(line)
