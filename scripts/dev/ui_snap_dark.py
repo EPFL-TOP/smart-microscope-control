@@ -21,8 +21,8 @@ calibration at the map objective and at the scan objective of the profile (the s
 recipe checks the scan objective's kept calibration before it measures the plate's shift.
 
 Nothing here moves anything but the simulator: the profile is the repository's ``demo-sample``
-with a copy of its ``[sample]`` keys, and ``ui_snap`` has refused any other stand before it gets
-here.
+(or ``demo-sample-rough``, the same over a ``FakeCore`` that misbehaves, #1066) with a copy of its
+``[sample]`` keys, and ``ui_snap`` has refused any other stand before it gets here.
 """
 
 from __future__ import annotations
@@ -109,7 +109,10 @@ def seed(profile: Path, scratch: Path) -> int:
     stand = Microscope.open(loaded)
     try:
         # The demo moves at 10 mm/s, and a registration from the walls would take minutes.
-        stand.core.setProperty("XY", "Velocity", "100000")
+        # The XY of the rough stand's FakeCore moves at once and has no such property
+        # (measured, #1066): only an XY that has it is hurried.
+        if stand.core.hasProperty("XY", "Velocity"):
+            stand.core.setProperty("XY", "Velocity", "100000")
         turret = stand.require(ObjectiveTurret)
         for label in labels:
             turret.select(str(label), confirm=True)

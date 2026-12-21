@@ -7,17 +7,22 @@ simulator stand in dry run, drives it with a headless Chromium through the state
 that matter, and writes a PNG of each, plus ``summary.txt`` with the texts a
 canvas hides. A session reads the PNGs with its Read tool (``/ui-check``).
 
-    python scripts/dev/ui_snap.py [--stand {demo-sample,demo,demo-zeiss}] [--out DIR]
+    python scripts/dev/ui_snap.py [--stand {demo-sample,demo,demo-zeiss,demo-sample-rough}] [--out DIR]
                                   [--width 1280] [--height 800]
                                   [--no-results] [--keep-work]
 
 The page can move a stage, so the script takes no profile: ``--stand`` is one of
-the three demo stands, checked again against the repository's own file, which is
+the four demo stands, checked again against the repository's own file, which is
 passed by absolute path (a name is looked up in the working directory and in
 ``$SMC_PROFILES``, and an operator's directory can shadow it). ``demo-zeiss`` is the Zeiss-like
 one (m1 §8, #867): the Zeiss's Python devices over a fake MTB, a one-shot autofocus, and a 24-well
 plate where ``demo-sample`` has 96 wells, so the states register and scan that plate (``SAMPLES``)
-and the few it cannot give are named (``STAND_CANNOT``, and the tool's ended screen). The page is always
+and the few it cannot give are named (``STAND_CANNOT``, and the tool's ended screen).
+``demo-sample-rough`` is ``demo-sample`` over a ``FakeCore`` that misbehaves as the Ti2-E's do, every
+misbehaviour that has a fake switched on at once (m1 §8, #1066): the same plate, the same dark copy for
+the scan server, and the states it reaches are ``demo-sample``'s; a browser walk meets the misbehaviours
+as a person does, and the page's 1 s tick may consume a read that a misbehaviour owes, so a run can
+differ from the one before it (``FakeCore`` is not thread-safe beyond the GIL). The page is always
 served with ``--dry-run``. The chain of tools that fills the run document runs
 *without* it, on the demo's simulated stage: in dry run the stage does not move,
 every frame is plastic, and no state past the first three could be reached. The four
@@ -59,7 +64,7 @@ card that names the lack with no button, and the tool's other states are named n
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
-The scan server of ``demo-sample`` serves a copy of the profile with its cells dark
+The scan server of ``demo-sample`` and of ``demo-sample-rough`` serves a copy of the profile with its cells dark
 (``[sample] cell_radius_um = 6.0`` and ``cell_intensity = -2500.0``) through ``ui_snap_dark.py``,
 which also draws the glass the survey reads as smooth (the 10x's frames; the 40x's keep the demo's
 own, so that the recipe's check of the scan objective's kept calibration reads its field, #1025)
@@ -106,8 +111,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILES_DIR = ROOT / "profiles"
 DEFAULT_OUT = ROOT / ".claude" / "ui-check"
 
-#: The two stands the script may serve, a constant and not a parameter (#268).
-ALLOWED_STANDS = ("demo-sample", "demo", "demo-zeiss")
+#: The stands the script may serve, a constant and not a parameter (#268). ``demo-sample-rough`` is
+#: ``demo-sample`` over a ``FakeCore`` that misbehaves (m1 §8, #1066): no adapter, no vendor DLL.
+ALLOWED_STANDS = ("demo-sample", "demo", "demo-zeiss", "demo-sample-rough")
 
 SERVING_LINE = "serving the plate page"
 #: The page redraws on a 1 s tick (m5 §3): one pause after each action.
@@ -659,8 +665,14 @@ DEMO_ZEISS_SAMPLE = StandSample(
     (("A1", -47500, -28500), ("D6", 47500, 28500)),
     ("B2", "B5"),
 )
-#: The stands whose camera images a sample: the others (``demo``) have none to register from.
-SAMPLES = {"demo-sample": DEMO_SAMPLE, "demo-zeiss": DEMO_ZEISS_SAMPLE}
+#: The stands whose camera images a sample: the others (``demo``) have none to register from. The
+#: rough stand's is ``demo-sample``'s, the very object: its ``[sample]`` is a byte for byte copy (a
+#: test keeps it equal, ``tests/unit/test_profile_rough.py``).
+SAMPLES = {
+    "demo-sample": DEMO_SAMPLE,
+    "demo-zeiss": DEMO_ZEISS_SAMPLE,
+    "demo-sample-rough": DEMO_SAMPLE,
+}
 
 
 def chain_steps(sample: StandSample) -> tuple[Step, ...]:
@@ -895,9 +907,10 @@ def child_env(base: Mapping[str, str], stand_data: Path) -> dict[str, str]:
     return env
 
 
-#: The stand whose scan states are served with dark cells, and the script that serves it and seeds
-#: its calibrations over the glass the survey reads as smooth (m5 §34 D13, #947).
-DARK_STAND = "demo-sample"
+#: The stands whose scan states are served with dark cells, and the script that serves them and seeds
+#: their calibrations over the glass the survey reads as smooth (m5 §34 D13, #947). The rough stand
+#: is the same plate and the same recipe over a misbehaving core (#1066).
+DARK_STANDS = frozenset({"demo-sample", "demo-sample-rough"})
 DARK_SCRIPT = ROOT / "scripts" / "dev" / "ui_snap_dark.py"
 #: The two keys of the profile's ``[sample]`` the dark variant sets (m5 §34 D14): cells of 6 um
 #: that the 10x sees as dark things, which ``dark-objects`` finds (``tests/
@@ -4567,7 +4580,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="demo-sample",
         help="the demo stand to serve (default: demo-sample, whose camera images a "
         "synthetic 96-well plate; demo-zeiss images a 24-well one over the Zeiss's own "
-        "devices; demo's camera images no sample)",
+        "devices; demo-sample-rough is demo-sample over a fake that misbehaves as the "
+        "Ti2-E's devices do; demo's camera images no sample)",
     )
     parser.add_argument(
         "--out",
@@ -4832,11 +4846,11 @@ def _serve_tool(
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
     sample = args.stand in SAMPLES
-    # The scan server of ``demo-sample`` serves a copy of the profile with its cells dark and
+    # The scan server of a stand of ``DARK_STANDS`` serves a copy of the profile with its cells dark and
     # over the glass the survey reads as smooth, and keeps the calibrations at both objectives
     # (m5 §34 D13): the recipe then reaches the choice of the fields. ``demo-zeiss`` has no scan
     # server: its recipe is refused before its first step (``NEEDS_REFUSED``, #868).
-    dark = not dry_run and not lapse and args.stand == DARK_STAND
+    dark = not dry_run and not lapse and args.stand in DARK_STANDS
     try:
         if dark:
             profile = dark_profile(profile, tool_work)
