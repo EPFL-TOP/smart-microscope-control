@@ -247,6 +247,51 @@ is drawn in the map objective's frame, over the cells each field holds. Only the
 here: the detector, the selector and its parameters are the recipe's, as before. A dry run takes
 no frame and never reaches this screen.
 
+### Looking at the shift between the objectives
+
+The list *adds* a shift to every field: the one measured between the two objectives, so that the
+40x images where the 10x saw an object (above, the line under the band). The picture of the choice
+can show you whether that shift is right **before** you save the list. Above the picture, when the
+run measured the shift from the plate's own texture (`objective-shift`, `measured_from` `texture`),
+a switch **The fields | The shift** appears; it is not there for a run with no shift, a run that
+measured the walls only, a done screen or a dry run (the line under the band already says that
+the list is not corrected, and why).
+
+Press **The shift**. The picture is now the two frames of one edge of one well, laid over each
+other as they were measured: what the 10x saw in **magenta**, what the 40x saw in **green**, the
+40x's moved by the shift of *that edge*. It is the band-passed texture the shift was measured on,
+not the plain frames, and the legend under the picture says so. Four lines to read it:
+
+1. Press *The shift*; the first edge that has a shift is shown. The list above the picture chooses
+   another edge (`B3 +Y (wall at the top): +16.9, -43.0 um`), with its shift, or `no shift`, or `not
+   measured`.
+2. Look **inside the well, away from the wall**. The wall looks different at the two objectives, so
+   it never coincides; do not judge the shift by it.
+3. **With the shift** (the default), the droplets and the objects that both objectives see are
+   white or black: the two colours agree to a grey. **Without the shift** (the second button,
+   offered for an edge that has one) the same frames as the stage read them: each droplet is a
+   magenta one and a green one side by side. The two pictures together are the proof that
+   something was measured.
+4. The wall, at the edge of the picture, is two bands whichever the shift: that is the two
+   objectives seeing different things there, not a wrong shift.
+
+The line under the legend says what the edge measured: `40x sees this edge (+16.4, -40.0) um
+from 10x: the best match is 2.7 times the next (1.5 asked), correlation 0.62.`, the distance the
+stage walked between the two frames when it was 1 µm or more, and how far this edge's shift lies
+from the one the list adds (`The list adds (+16.2, -39.1) um, 0.9 um from this edge's.`). An edge
+that has no picture says why in the same place: it gave no shift (its frames are shown as the stage
+read them, and the reason of the record is the line), it was not measured, the run did not keep its
+frames, or the record is from an older smc that did not keep the two objectives' calibrations (run
+`objective-shift` again to see it overlaid).
+
+The left column does not change in this view: *Save the list for NIS-Elements*, the band and
+*Choose again* stay where they are, so the list can be saved from here, and it is the same list
+whichever view is shown. *The fields* brings back the well and its layers. The view is forgotten
+when you leave the choice screen, and with a new plate. Whether the overlay agrees with the stand
+(a real well, with medium and cells, may show less texture near its wall than old glass with
+droplets) is for the owner to say at the Ti2-E, with one overlay, before the list is loaded in
+NIS-Elements.
+
 ### The marks
 
 On the **Marks** screen (a recipe that asks for marks, [`timelapse.md`](../design/timelapse.md)

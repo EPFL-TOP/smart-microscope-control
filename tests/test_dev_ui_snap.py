@@ -531,7 +531,9 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_twenty_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
+    snap,
+) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
@@ -548,6 +550,8 @@ def test_the_tool_states_are_the_twenty_in_the_order_of_their_servers(snap) -> N
     # is confirmed) and `tool-going-offline` between `tool-well-mosaic` and `tool-choice` (the
     # fields' going screen, which says the stand does not move); §35 D9 (#868): `tool-lacks`
     # after `tool-recipe`, before the states that need a press a stand that lacks no longer offers;
+    # §37 D9 (#1056): the choice's second view, `tool-shift` and `tool-shift-620`, after
+    # `tool-choice-band` on the same server, the second at the stand's height.
     # timelapse §4.3 D44 (#1067): `tool-mark-driven` after `tool-marks`, on the same server: a
     # click on a mark with Drive armed, which sends the stage there.
     assert snap.TOOL_SCAN_STATES == (
@@ -558,8 +562,11 @@ def test_the_tool_states_are_the_twenty_in_the_order_of_their_servers(snap) -> N
         "tool-going-offline",
         "tool-choice",
         "tool-choice-band",
+        "tool-shift",
+        "tool-shift-620",
     )
     assert snap.TOOL_CHOICE_STATES == ("tool-choice", "tool-choice-band")
+    assert snap.TOOL_SHIFT_STATES == ("tool-shift", "tool-shift-620")
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
@@ -579,14 +586,16 @@ def test_the_tool_states_are_the_twenty_in_the_order_of_their_servers(snap) -> N
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-20:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-21] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 37
+    assert snap.STATE_NAMES[-22:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-23] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 39
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
-    # and the plane question's the card above them (§30.15 D107, D108).
+    # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
+    # bar, the picture and the three lines under it (§37 D9).
     assert snap.TOOL_SHORT_STATES == (
         "tool-ask-plane",
+        "tool-shift-620",
         "tool-closed-short",
         "tool-focus-short",
         "tool-focus-condenser",
@@ -608,6 +617,8 @@ def test_the_tool_states_are_the_twenty_in_the_order_of_their_servers(snap) -> N
         "tool-going-offline": "tool-well-mosaic",
         "tool-choice": "tool-well-mosaic",
         "tool-choice-band": "tool-choice",
+        "tool-shift": "tool-choice",
+        "tool-shift-620": "tool-choice",
         "tool-folder-refused": "tool-wells",
         "tool-folder-used": "tool-wells",
         "tool-focus": "tool-wells",
@@ -625,7 +636,7 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
     # every other tool state is reached.
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-20:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-22:]] == [
         (
             name,
             name != "tool-lacks",
@@ -641,24 +652,26 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-20:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-20:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-22:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-22:]
         ]
 
 
-def test_the_rough_stand_names_the_four_states_that_go_on_from_the_map_scans_stop(
+def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop(
     snap,
 ) -> None:
     # #1066: the rough stand's XY moves at once, so the map's scan has ended when
     # `tool-going-scan`'s STOP comes and there is no Resume for `tool-well-mosaic` to press: its
     # first run timed out ten seconds on the button and left the three after it `needs ...`.
-    # The four are named with that reason, never dropped, and every other state of the page and
-    # of the tool is as on `demo-sample`.
+    # The six (the shift view's two came with #1056) are named with that reason, never dropped,
+    # and every other state of the page and of the tool is as on `demo-sample`.
     stop_states = (
         "tool-well-mosaic",
         "tool-going-offline",
         "tool-choice",
         "tool-choice-band",
+        "tool-shift",
+        "tool-shift-620",
     )
     assert stop_states == snap.TOOL_STOP_STATES
     assert {"demo-sample-rough"} == snap.INSTANT_XY_STANDS
@@ -680,7 +693,7 @@ def test_the_rough_stands_xy_moves_at_once_which_is_why_a_stop_cannot_catch_its_
 ) -> None:
     # `INSTANT_XY_STANDS` and `SCAN_ENDS_BEFORE_STOP` are a fact about `FakeCore`'s XY (measured,
     # #1066): no `Velocity` property, a move that has landed when it returns. A stand that gains
-    # a travel time turns this red, and the four states are then reached by the walk again.
+    # a travel time turns this red, and the six states are then reached by the walk again.
     from smc.hardware.profile import RoughSection
     from smc.testing.rough_stand import rough_core
 
@@ -702,7 +715,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-20:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-22:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -710,6 +723,8 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-going-offline", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-choice", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-shift", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-shift-620", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", False, snap.LACKS_AT_THE_START),
         ("tool-closed-short", False, snap.LACKS_AT_THE_START),
         ("tool-recipe", False, snap.LACKS_AT_THE_START),
@@ -725,8 +740,8 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-mark-driven", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-20:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-20:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-22:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-22:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -744,7 +759,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its two states, `tool-marks`
     # and the drive to a mark that goes on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-20:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-22:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
         ("tool-going-scan", False, snap.NEEDS_REFUSED),
@@ -752,6 +767,8 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-going-offline", False, snap.NEEDS_REFUSED),
         ("tool-choice", False, snap.NEEDS_REFUSED),
         ("tool-choice-band", False, snap.NEEDS_REFUSED),
+        ("tool-shift", False, snap.NEEDS_REFUSED),
+        ("tool-shift-620", False, snap.NEEDS_REFUSED),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
         ("tool-recipe", True, None),
@@ -1290,6 +1307,10 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # The choice of the fields, at the stand's band and at another (m5 §34 D13, #947).
         "tool-choice",
         "tool-choice-band",
+        # The choice's second view, the shift's two frames overlaid, at the stand's two heights
+        # (m5 §37 D9, #1056).
+        "tool-shift",
+        "tool-shift-620",
         "tool-closed",
         "tool-closed-short",
         # The closed plate screen with the second recipe chosen in its select (timelapse D36).
@@ -1344,9 +1365,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's seven scan states register the plate through the recipe: `demo-sample` only (the
-    # two of the choice, m5 §34 D13, among them, and the plane question and the fields' going
-    # screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
+    # The tool's nine scan states register the plate through the recipe: `demo-sample` only (the
+    # two of the choice, m5 §34 D13, and the two of its second view, §37 D9, among them, and the
+    # plane question and the fields' going screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
     # and the one with the second recipe chosen (timelapse D36) need no sample and no objectives,
     # so a stand whose profile lacks nothing reaches them; `tool-lacks` (§35 D9, #868) is the
     # card of a stand that lacks something, which `demo-sample` never draws, and the plain demo,
@@ -1354,16 +1375,16 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # Connect (the condenser's among them, #745, and the two folder states, #950) need a recipe
     # that is not refused, `demo-sample` only; the time-lapse's marks screen and the drive to a
     # mark, on their own server, need the sample to register too.
-    failed_seed = [*[True] * 11, False, *[True] * 9]
+    failed_seed = [*[True] * 13, False, *[True] * 9]
     failed_seed_demo = [
         *[True],
-        *[False] * 7,
+        *[False] * 9,
         *[False] * 3,
         *[True],
         *[False] * 7,
         *[False] * 2,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 21
+    assert len(failed_seed) == len(failed_seed_demo) == 23
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -1404,7 +1425,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
     assert [p.reason for p in skipped[12:]] == [
-        *[None] * 15,
+        *[None] * 17,
         snap.NOTHING_LACKS,
         *[None] * 9,
     ]
@@ -4006,6 +4027,9 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
         # choice), and the band's state from the choice.
         ("tool-choice", False, "needs tool-well-mosaic"),
         ("tool-choice-band", False, "needs tool-choice"),
+        # The shift view's two go on from the choice, each by itself (m5 §37 D9).
+        ("tool-shift", False, "needs tool-choice"),
+        ("tool-shift-620", False, "needs tool-choice"),
     ]
 
 
@@ -6490,10 +6514,315 @@ def test_the_choice_states_say_the_names_and_the_lines_the_page_does(snap) -> No
     # The band the second state types is one the page accepts and is not the stand's own.
     assert 0 < snap.TOOL_BAND_UM <= tool_page.MAX_BAND_UM
     assert snap.TOOL_BAND_UM != tool_page.WALL_MARGIN_UM
-    # The choice states come last of the scan server's and each goes on from the one before.
-    assert snap.TOOL_SCAN_STATES[-2:] == snap.TOOL_CHOICE_STATES
+    # The choice states follow the mosaic on the scan server's, each goes on from the one before,
+    # and the shift view's two (m5 §37 D9) come after them, each from the choice.
+    assert snap.TOOL_SCAN_STATES[-4:-2] == snap.TOOL_CHOICE_STATES
+    assert snap.TOOL_SCAN_STATES[-2:] == snap.TOOL_SHIFT_STATES
     assert snap.TOOL_NEEDS["tool-choice"] == "tool-well-mosaic"
     assert snap.TOOL_NEEDS["tool-choice-band"] == "tool-choice"
+
+
+def test_the_shift_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
+    # The script imports nothing of smc at import: its copies of the second view's names, labels
+    # and lines are pinned here (m5 §37 D1, D9).
+    from smc.ui import shift_overlay, tool_page
+
+    assert snap.TOOL_SHIFT_SWITCH_CLASS == shift_overlay.SHIFT_SWITCH_NAME
+    assert snap.TOOL_SHIFT_EDGE_CLASS == shift_overlay.SHIFT_EDGE_NAME
+    assert snap.TOOL_SHIFT_APPLIED_CLASS == shift_overlay.SHIFT_APPLIED_NAME
+    assert (snap.TOOL_THE_FIELDS, snap.TOOL_THE_SHIFT) == shift_overlay.SHIFT_SWITCH
+    assert (
+        snap.TOOL_WITH_THE_SHIFT,
+        snap.TOOL_WITHOUT_THE_SHIFT,
+    ) == shift_overlay.SHIFT_APPLIED
+    # The three lines the readings find by what each says: the legend, the edge's words (with and
+    # without the match it came from) and the hint; the fields' own lines are not taken for them.
+    legend = shift_overlay.SHIFT_LEGEND.format(origin="10x", target="40x")
+    assert snap.TOOL_SHIFT_LEGEND.search(legend) is not None
+    assert snap.TOOL_SHIFT_LEGEND.search(tool_page.LAYERS_LEGEND) is None
+    for words in (
+        shift_overlay.SHIFT_WORDS.format(
+            target="40x",
+            origin="10x",
+            dx=16.4,
+            dy=-40.0,
+            ratio=2.7,
+            asked=1.5,
+            peak=0.7,
+        ),
+        shift_overlay.SHIFT_WORDS_BARE.format(
+            target="40x", origin="10x", dx=16.4, dy=-40.0
+        ),
+    ):
+        assert snap.TOOL_SHIFT_WORDS.search(words) is not None
+    assert snap.TOOL_SHIFT_WORDS.search(legend) is None
+    hint = shift_overlay.SHIFT_ZOOM_HINT.format(um=0.5)
+    assert snap.TOOL_SHIFT_HINT.search(hint) is not None
+    assert snap.TOOL_SHIFT_HINT.search(tool_page.ZOOM_HINT.format(um=0.5)) is None
+    # The states are read by their parts: the left column, the bar's three controls, the picture
+    # and the three lines under it (the list's own line stays in the left column, read by
+    # ``TOOL_SHIFT_LINE`` as on the choice).
+    for state in snap.TOOL_SHIFT_STATES:
+        parts = snap._tool_parts(_ToolPage(), state)
+        assert [name for name, _ in parts] == [
+            "STOP",
+            snap.TOOL_SAVE_LIST,
+            "band input",
+            snap.TOOL_CHOOSE_AGAIN,
+            "shift switch",
+            "edge select",
+            "shift toggle",
+            "picture",
+            "legend",
+            "edge words",
+            "hint",
+        ]
+    assert snap.TOOL_SHORT_STATES.count("tool-shift-620") == 1
+    assert "tool-shift" not in snap.TOOL_SHORT_STATES
+    assert snap.TOOL_ACTIONS["tool-shift"] is snap._act_tool_shift
+    assert snap.TOOL_ACTIONS["tool-shift-620"] is snap._act_tool_shift_620
+    assert snap.TOOL_AFTER_ACTIONS["tool-shift"] is snap._after_tool_choice
+    assert snap.TOOL_AFTER_ACTIONS["tool-shift-620"] is snap._after_tool_shift_620
+    assert snap.TOOL_NEEDS["tool-shift"] == "tool-choice"
+    assert snap.TOOL_NEEDS["tool-shift-620"] == "tool-choice"
+
+
+def _group_page(snap: Any, **groups: Any) -> Any:
+    """A page whose radio groups are ``{class: (drawn, buttons, active)}`` by keyword of the class's last word."""
+    by_class = {
+        snap.TOOL_SHIFT_SWITCH_CLASS: groups.get("switch"),
+        snap.TOOL_SHIFT_APPLIED_CLASS: groups.get("toggle"),
+    }
+
+    def locator(selector: str) -> MagicMock:
+        found = MagicMock()
+        css = selector.removeprefix(".").split(" ")[0]
+        group = by_class.get(css)
+        found.count.side_effect = lambda: 0 if group is None else 1
+        if group is None:
+            return found
+        drawn, buttons, active = group
+        found.first.is_visible.side_effect = lambda: drawn
+        if selector.endswith("button.bk-active"):
+            found.count.side_effect = lambda: 0 if active is None else 1
+            found.first.inner_text.side_effect = lambda: f" {active} "
+        elif selector.endswith(" button"):
+            found.all_inner_texts.side_effect = lambda: [f" {b} " for b in buttons]
+        return found
+
+    return SimpleNamespace(locator=locator)
+
+
+def test_a_radio_group_is_read_as_what_it_shows_and_offers(snap) -> None:
+    both = ("The fields", "The shift")
+    page = _group_page(snap, switch=(True, both, "The shift"))
+
+    assert (
+        snap._group_state(page, snap.TOOL_SHIFT_SWITCH_CLASS)
+        == "shows 'The shift' of The fields, The shift"
+    )
+    # A group the page does not draw, or draws hidden, says so, and is never guessed.
+    assert snap._group_state(page, snap.TOOL_SHIFT_APPLIED_CLASS) == "not on the page"
+    hidden = _group_page(snap, toggle=(False, both, None))
+    assert snap._group_state(hidden, snap.TOOL_SHIFT_APPLIED_CLASS) == "not drawn"
+
+
+def test_the_shift_is_pressed_only_when_the_switch_does_not_show_it_and_a_missing_switch_is_a_failure(
+    snap, monkeypatch
+) -> None:
+    clicked: list[str] = []
+    drawn = {"switch": True, "shows": "The fields"}
+    button = MagicMock()
+    button.first.is_visible.side_effect = lambda: drawn["switch"]
+    button.first.click.side_effect = lambda **kw: clicked.append("The shift")
+    monkeypatch.setattr(snap, "_group_button", lambda page, css, label: button)
+    monkeypatch.setattr(
+        snap,
+        "_group_state",
+        lambda page, css: f"shows {drawn['shows']!r} of The fields, The shift",
+    )
+    monkeypatch.setattr(snap, "_panes", lambda page: [])
+    page = _ToolPage()
+
+    snap._press_the_shift(page)
+    assert clicked == ["The shift"]
+
+    drawn["shows"] = "The shift"
+    snap._press_the_shift(page)
+    assert clicked == ["The shift"]
+
+    # No second view on the screen: the recipe measured no shift from the texture. Said with the
+    # page's shift line, not photographed on the fields' view.
+    drawn["switch"] = False
+    monkeypatch.setattr(snap, "TOOL_DRY_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(snap, "_panes", lambda page: [SHIFT_LINE])
+    with pytest.raises(snap.ChainFailedError, match="offers no second view") as found:
+        snap._press_the_shift(page)
+    assert SHIFT_LINE in str(found.value)
+
+
+def test_the_wait_for_the_shift_picture_ends_on_the_figure_title_of_the_state_asked(
+    snap, monkeypatch
+) -> None:
+    fields = "B2: the choice at 1500 um"
+    applied = (
+        "B2, +Y wall: 10x (magenta) and 40x (green), shift (+16.4, -40.0) um applied"
+    )
+    unmoved = "B2, +Y wall: 10x (magenta) and 40x (green), as the stage read them, no shift applied"
+    titles = [fields, applied, unmoved]
+    seen: list[str] = []
+
+    def image(page: Any) -> dict[str, Any]:
+        seen.append("read")
+        return {"title": titles[min(len(seen) - 1, len(titles) - 1)]}
+
+    monkeypatch.setattr(snap, "_tool_image", image)
+    page = _ToolPage()
+
+    # The fields' title is not the picture's: one more poll, then it is drawn.
+    snap._wait_for_the_shift_picture(page, applied=True)
+    assert len(seen) == 2
+    assert page.waits == [snap.TOOL_DRY_POLL_MS]
+
+    # "no shift applied" says "applied" too: the state asked decides, not the word.
+    seen.clear()
+    titles[:] = [unmoved, unmoved]
+    monkeypatch.setattr(snap, "TOOL_DRY_TIMEOUT_S", 0.0)
+    with pytest.raises(snap.ChainFailedError, match="did not appear"):
+        snap._wait_for_the_shift_picture(page, applied=True)
+    snap._wait_for_the_shift_picture(page, applied=False)
+
+    # And the other way: the title still on screen after *Without the shift* was pressed is the
+    # applied one, which is not the state asked: one more poll before it is the unmoved picture.
+    seen.clear()
+    titles[:] = [applied, unmoved]
+    monkeypatch.setattr(snap, "TOOL_DRY_TIMEOUT_S", 30)
+    snap._wait_for_the_shift_picture(page, applied=False)
+    assert len(seen) == 2
+
+
+def test_a_shift_picture_that_could_not_be_drawn_is_a_failure_said_with_the_pages_words(
+    snap, monkeypatch
+) -> None:
+    title = "B2, +Y wall: nothing to overlay"
+    words = "The frames of this edge could not be read: no such file."
+    monkeypatch.setattr(snap, "_tool_image", lambda page: {"title": title})
+    monkeypatch.setattr(snap, "_panes", lambda page: ["strip", words])
+
+    with pytest.raises(snap.ChainFailedError, match="drew no picture") as found:
+        snap._wait_for_the_shift_picture(_ToolPage(), applied=True)
+
+    assert title in str(found.value)
+    assert words in str(found.value)
+
+
+def test_the_shift_view_is_read_for_its_switch_select_toggle_title_lines_and_picture(
+    snap, monkeypatch
+) -> None:
+    panes = [
+        "strip",
+        "Magenta: what 10x sees. Green: what 40x sees.",
+        "40x sees this edge (+16.4, -40.0) um from 10x: the best match is 2.7 times the next.",
+        "Wheel: zoom in (0.50 um a pixel); Enlarge: the whole window",
+        SHIFT_LINE,
+    ]
+    monkeypatch.setattr(snap, "_panes", lambda page: panes)
+    monkeypatch.setattr(
+        snap,
+        "_tool_image",
+        lambda page: {
+            **FILLS_HEIGHT,
+            "title": "B2, +Y wall: 10x (magenta) and 40x (green)",
+        },
+    )
+    monkeypatch.setattr(snap, "_group_state", lambda page, css: f"group {css}")
+    monkeypatch.setattr(snap, "_select_state", lambda select: "shows 'B2 +Y' of B2 +Y")
+    page = _ToolPage()
+
+    readings = dict(snap._shift_readings(page))
+
+    assert list(readings) == [
+        "switch",
+        "edge select",
+        "toggle",
+        "figure title",
+        "legend",
+        "edge words",
+        "hint",
+        "picture drawn",
+        "picture fills the inner height",
+        "figure inner",
+        "shift",
+    ]
+    assert readings["switch"] == f"group {snap.TOOL_SHIFT_SWITCH_CLASS}"
+    assert readings["toggle"] == f"group {snap.TOOL_SHIFT_APPLIED_CLASS}"
+    assert readings["edge select"] == "shows 'B2 +Y' of B2 +Y"
+    assert readings["legend"].startswith("Magenta: ")
+    assert readings["edge words"].startswith("40x sees this edge (+16.4")
+    assert readings["hint"].startswith("Wheel: zoom in (0.50 um")
+    assert readings["picture drawn"] == "612 x 612 px"
+    assert readings["picture fills the inner height"].startswith("yes")
+    assert readings["figure inner"] == "780 x 612 px"
+    assert readings["shift"] == SHIFT_LINE
+    # A line the page does not draw is said as none and never guessed.
+    monkeypatch.setattr(snap, "_panes", lambda page: ["strip"])
+    assert dict(snap._shift_readings(page))["legend"] == "none"
+
+
+def test_the_shift_states_go_through_their_presses_in_order_and_the_short_one_puts_the_viewport_back(
+    snap, monkeypatch
+) -> None:
+    order: list[str] = []
+    stand = _fake_stand()
+
+    def button(page: Any, css: str, label: str) -> MagicMock:
+        found = MagicMock()
+        found.click.side_effect = lambda **kw: order.append(f"click:{label}")
+        return found
+
+    monkeypatch.setattr(snap, "_press_the_shift", lambda page: order.append("press"))
+    monkeypatch.setattr(snap, "_group_button", button)
+    monkeypatch.setattr(snap, "_short_page", lambda page: order.append("short"))
+    monkeypatch.setattr(
+        snap, "_after_short", lambda page, stand: order.append("viewport back")
+    )
+    monkeypatch.setattr(snap, "_mouse_away", lambda page: order.append("mouse away"))
+    monkeypatch.setattr(
+        snap,
+        "_wait_for_the_shift_picture",
+        lambda page, *, applied: order.append(f"wait applied={applied}"),
+    )
+    monkeypatch.setattr(snap, "_shift_readings", lambda page: [("title", "t")])
+    page = _ToolPage()
+
+    assert snap._act_tool_shift(page, stand) == [("title", "t")]
+    assert order == ["press", "wait applied=True"]
+
+    # At the stand's height the page is shrunk before the toggle is pressed, so that the view is
+    # laid out short and never resized under the photograph; the after-action puts it back.
+    order.clear()
+    assert snap._act_tool_shift_620(page, stand) == [("title", "t")]
+    assert order == [
+        "press",
+        "short",
+        "click:Without the shift",
+        "wait applied=False",
+        "mouse away",
+    ]
+    order.clear()
+    assert snap._after_tool_shift_620(page, stand) == []
+    assert order == ["viewport back"]
+
+    # A failure after the shrink puts the viewport back at once and goes on raising.
+    order.clear()
+
+    def refused(page: Any, *, applied: bool) -> None:
+        raise snap.ChainFailedError("the shift view drew no picture")
+
+    monkeypatch.setattr(snap, "_wait_for_the_shift_picture", refused)
+    with pytest.raises(snap.ChainFailedError, match="drew no picture"):
+        snap._act_tool_shift_620(page, stand)
+    assert order[-1] == "viewport back"
 
 
 @pytest.mark.parametrize(
@@ -6951,6 +7280,14 @@ def test_the_dark_profile_is_a_copy_with_the_cells_dark_and_the_original_is_unto
     assert loaded.sample is not None
     assert loaded.sample.cell_radius_um == 6.0
     assert loaded.sample.cell_intensity == -2500.0
+    # The 40x sees the plate 16 um to the right and 40 um above where the 10x does, so that the
+    # shift view has a shift to apply (m5 §37 D9, #1056); the repository's profile has none.
+    assert loaded.sample.objective_shift_um == {
+        "Nikon 40X Plan Fluor ELWD": (16.0, -40.0)
+    }
+    untouched = Profile.load(original).sample
+    assert untouched is not None
+    assert untouched.objective_shift_um == {}
     # Nothing else of the profile changed: every other line is the original's.
     changed = [
         (a, b)
@@ -6961,10 +7298,11 @@ def test_the_dark_profile_is_a_copy_with_the_cells_dark_and_the_original_is_unto
         )
         if a != b
     ]
-    assert len(changed) == 2
+    assert len(changed) == 3
     assert {a.split("=")[0].strip(" #") for a, _ in changed} == {
         "cell_radius_um",
         "cell_intensity",
+        "objective_shift_um",
     }
 
 
@@ -6974,6 +7312,8 @@ def test_the_dark_profile_is_a_copy_with_the_cells_dark_and_the_original_is_unto
         # A profile rewritten with no such line, or with two: no quiet pass on bright cells.
         ("cell_radius_um", "cell_radius = "),
         ("# cell_intensity", "# cell_brightness"),
+        # The shift line too: no shift to apply is a plate the shift view could not be tried on.
+        ("# objective_shift_um", "# objective_offset_um"),
     ],
 )
 def test_a_profile_without_the_line_to_set_is_refused_so_the_cells_are_never_quietly_bright(

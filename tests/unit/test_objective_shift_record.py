@@ -210,3 +210,60 @@ def test_an_edge_that_did_not_tell_keeps_its_reason() -> None:
         "problem": reason,
     }
     assert ShiftEdge.model_validate(dump).texture == texture
+
+
+# The two matrices #1056 added (m3 §34.9 D21): the calibration of each objective as the run
+# measured with it, so that the overlay draws the frames with what the measure used.
+ORIGIN_MATRIX = ((0.65, 0.01), (-0.01, 0.65))
+TARGET_MATRIX = ((0.1625, 0.004), (-0.004, 0.1625))
+MATRIX_KEYS = ("origin_matrix_um_per_px", "target_matrix_um_per_px")
+
+
+def test_a_result_keeps_the_two_matrices_and_leaves_them_out_when_none() -> None:
+    old = ObjectiveShiftResult.model_validate(RECORD_OF_2026_12_15)
+    kept = ObjectiveShiftResult.model_validate(
+        {
+            **RECORD_OF_2026_12_15,
+            "origin_matrix_um_per_px": ORIGIN_MATRIX,
+            "target_matrix_um_per_px": TARGET_MATRIX,
+        }
+    )
+
+    # None: the dump is key for key what it was, in every dump a document is written with.
+    for dump in (old.model_dump(), old.model_dump(mode="json")):
+        assert not (_keys(dump) & set(MATRIX_KEYS))
+    assert not (_keys(old.model_dump_json()) & set(MATRIX_KEYS))
+    assert old.model_dump(mode="json") == RECORD_OF_2026_12_15
+
+    # Set: each objective's own matrix, never swapped, and it round-trips.
+    dump = kept.model_dump(mode="json")
+    assert dump["origin_matrix_um_per_px"] == [[0.65, 0.01], [-0.01, 0.65]]
+    assert dump["target_matrix_um_per_px"] == [[0.1625, 0.004], [-0.004, 0.1625]]
+    assert ObjectiveShiftResult.model_validate(dump) == kept
+    assert kept.origin_matrix_um_per_px == ORIGIN_MATRIX
+    assert kept.target_matrix_um_per_px == TARGET_MATRIX
+
+
+def test_a_result_with_only_one_matrix_keeps_that_one() -> None:
+    # Each is left out for its own `None`, not both for either: the serializer tests two fields.
+    only_origin = ObjectiveShiftResult.model_validate(
+        {**RECORD_OF_2026_12_15, "origin_matrix_um_per_px": ORIGIN_MATRIX}
+    )
+
+    dump = only_origin.model_dump(mode="json")
+
+    assert "origin_matrix_um_per_px" in dump
+    assert "target_matrix_um_per_px" not in dump
+
+
+def test_a_record_written_before_the_matrices_loads_with_none() -> None:
+    loaded = ObjectiveShiftResult.model_validate(RECORD_OF_2026_12_15)
+
+    assert loaded.origin_matrix_um_per_px is None
+    assert loaded.target_matrix_um_per_px is None
+    # A record of #1043 (a texture record, no matrices) loads the same way.
+    texture_record = ObjectiveShiftResult.model_validate(
+        {**RECORD_OF_2026_12_15, "measured_from": "texture"}
+    )
+    assert texture_record.origin_matrix_um_per_px is None
+    assert texture_record.target_matrix_um_per_px is None

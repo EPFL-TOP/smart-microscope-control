@@ -1151,6 +1151,7 @@ def test_nothing_else_in_the_page_writes_confirm_turns() -> None:
         "scan_drawing.py": 0,
         "selection.py": 0,
         "session.py": 0,
+        "shift_overlay.py": 0,
         "tool.py": 0,
         "tool_page.py": 0,
         "well_choice.py": 0,

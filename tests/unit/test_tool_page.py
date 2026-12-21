@@ -10,6 +10,7 @@ the map at 1280 x 800 and the look of a line is ``/ui-check``'s (FM-161).
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import json
 import logging
@@ -34,6 +35,12 @@ else:
     pn = pytest.importorskip("panel")
 
 from bokeh.events import Tap
+from test_objective_shift_texture import _scene
+from test_shift_overlay import _edge as _shift_edge
+from test_shift_overlay import _record as _shift_record_of
+from test_shift_overlay import _u16
+from test_shift_overlay import _well as _shift_well
+from test_shift_overlay import _write as _write_shift_frame
 from test_well_mosaic import SHAPE as MOSAIC_SHAPE
 from test_well_mosaic import TOKEN as MOSAIC_TOKEN
 from test_well_mosaic import _camera as _mosaic_camera
@@ -96,7 +103,7 @@ from smc.run.document import (
     append_recipe_event,
 )
 from smc.testing import FakeCore
-from smc.ui import tool_page
+from smc.ui import shift_overlay, tool_page
 from smc.ui import tool_page as tool_page_mod
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
@@ -107,6 +114,16 @@ from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, TextPane, plate_drawing
 from smc.ui.session import RunClock, _map_frames
+from smc.ui.shift_overlay import (
+    SHIFT_APPLIED,
+    SHIFT_NONE,
+    SHIFT_STATE_APPLIED,
+    SHIFT_STATE_UNMOVED,
+    SHIFT_SWITCH,
+    SHIFT_ZOOM_HINT,
+    draw_edge,
+    legend_of,
+)
 from smc.ui.tool import (
     BEGIN_HEADLINE,
     BEGIN_WHY,
@@ -182,6 +199,7 @@ from smc.ui.tool_page import (
     RIGHT_VIEWS,
     SHIFT_ADDED,
     SHIFT_NOT_ADDED,
+    SHIFT_ROOM_BELOW_PX,
     SHORT_WINDOW_PX,
     WELL_MAP_PX,
     WELL_VIEW,
@@ -2289,6 +2307,10 @@ def test_the_sizes_of_the_focus_and_going_screens_fit_the_stands_620_px_window()
     assert BIG_MAP_PX >= 330
     assert (PLATE_MAP_PX, WELL_MAP_PX, BIG_MAP_PX) == (205, 205, 330)
     assert FRAME_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
+    # The shift view's box is shorter by the room its three lines need (§37 D9), and the least
+    # box still fits the window.
+    assert SHIFT_ROOM_BELOW_PX > 0
+    assert FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
     # What the header row, the image's bar and the Z row take, measured on the page (§30.9
     # D28): the box may not be given more of the window than there is.
     assert FRAME_BELOW_PX >= 128
@@ -2907,9 +2929,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher,
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
     # the well select and the layers' toggles, then the recipe's select (timelapse D35), and
-    # *Focus {first} again* (m5 §30.13.8 D89).
+    # *Focus {first} again* (m5 §30.13.8 D89), then the shift view's three (m5 §37): the switch,
+    # the edge's select and the toggle.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 30
+    assert len(ours) == 33
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -6474,8 +6497,13 @@ def test_a_save_pressed_before_the_tab_drew_anything_is_not_called_stale(
     assert calls == [1]
 
 
-def _write_shift(page: PlatePage, measured: ObjectiveShiftResult) -> None:
-    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice."""
+def _write_shift(
+    page: PlatePage,
+    measured: ObjectiveShiftResult,
+    *,
+    started: datetime = STARTED - timedelta(hours=1),
+) -> None:
+    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice (``started`` another time: another measure)."""
     write_stage(
         page.run_doc,
         StageRecord(
@@ -6483,8 +6511,8 @@ def _write_shift(page: PlatePage, measured: ObjectiveShiftResult) -> None:
             provides="objective-shift",
             attempt="s1",
             status=StageStatus.done,
-            started_utc=STARTED - timedelta(hours=1),
-            finished_utc=STARTED - timedelta(minutes=50),
+            started_utc=started,
+            finished_utc=started + timedelta(minutes=10),
             profile=Profile.demo().microscope.name,
             dry_run=False,
             smc_version="0",
@@ -6758,6 +6786,602 @@ def test_the_route_problem_reaches_the_pure_state_from_the_document_read_at_each
     assert view.state.blocked.startswith("The fields could not be chosen: ")
     _status, _timeline, fresh = view._read()
     assert fresh.blocked == view.state.blocked
+
+
+# --- the choice's second view: the shift's two frames overlaid (m5 §37, #1056) ---------------
+#
+# The record is written by hand, its frames are those of ``test_objective_shift_texture``'s
+# scene under the run folder where ``objective-shift`` keeps them. The picture the page draws is
+# compared with the one ``draw_edge`` makes of the same record, which ``test_shift_overlay``
+# proves against the scene's own shift: here it is the page's wiring that is tested.
+
+
+@functools.cache
+def _shift_frames() -> tuple[Any, Any]:
+    """The two frames of the scene the shift tests share, as the camera's 16-bit counts (built once)."""
+    scene = _scene()
+    return _u16(scene[0]), _u16(scene[3])
+
+
+def _a_shift_record(*, first_without: bool = False) -> ObjectiveShiftResult:
+    """A texture record of the choice's two wells: A1's ``+Y`` has the scene's shift, A1's ``-X`` none, A2's ``+Y`` another.
+
+    ``first_without`` puts A1's edge with no shift first: the view opens on the first that has one.
+    """
+    with_shift = _shift_edge("+Y")
+    without = _shift_edge("-X", shift=None, texture_problem="too little of the well")
+    return _shift_record_of(
+        (
+            _shift_well(
+                "A1", (without, with_shift) if first_without else (with_shift, without)
+            ),
+            _shift_well("A2", (_shift_edge("+Y", shift=(16.04, -39.96)),)),
+        )
+    )
+
+
+def _the_shift(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    record: ObjectiveShiftResult | None = None,
+    frames: bool = True,
+    asked: bool = True,
+    flips: MapFlips | None = None,
+) -> tuple[ToolView, ObjectiveShiftResult, Seed]:
+    """The choice screen of ``_the_choice`` over a plate that measured the shift: its record and its frames written, and the view has read them (the second view is not pressed)."""
+    view, seed = _the_choice(page, monkeypatch, asked=asked, flips=flips)
+    measured = _a_shift_record() if record is None else record
+    if frames:
+        origin, target = _shift_frames()
+        for side in ("+Y", "-X"):
+            _write_shift_frame(page.run_doc.parent, "origin", f"B2_{side}.tif", origin)
+            _write_shift_frame(page.run_doc.parent, "target", f"B2_{side}.tif", target)
+    _write_shift(page, measured)
+    # The scan is read once for each choice: the list's line and the words of an edge read the
+    # shift from the scan's own document, so the choice is made again, as a measure that came
+    # before it would have been there for the first (as ``test_the_shift_line_says_the_lists_own_rule``).
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    update(view)
+    return view, measured, seed
+
+
+def _colour_drawn(view: ToolView) -> Any:
+    """The colour picture the right half holds as ``(h, w, 3)`` ``uint8``, read back from the packed pixels; ``None`` when it holds none."""
+    drawn = view.image_view.colour_source.data["image"]
+    if len(drawn) == 0:
+        return None
+    packed = np.asarray(drawn[0])
+    return np.stack([(packed >> shift) & 255 for shift in (0, 8, 16)], axis=-1).astype(
+        np.uint8
+    )
+
+
+def _room(view: ToolView) -> bool:
+    """Whether the image's box has given up its room for the shift view's lines (the root's class)."""
+    return "smc-image-room" in view.image_view.panel().css_classes
+
+
+def _edge_drawn(
+    page: PlatePage,
+    record: ObjectiveShiftResult,
+    well: str,
+    side: Any,
+    *,
+    applied: bool = True,
+    flips: MapFlips | None = None,
+) -> Any:
+    """What ``draw_edge`` makes of ``record`` for the edge: the picture the page must be drawing."""
+    return draw_edge(
+        record,
+        page.run_doc.parent,
+        well,
+        side,
+        applied=applied,
+        flips=MapFlips() if flips is None else flips,
+        list_adds_xy_um=None,
+    )
+
+
+def test_the_shift_view_is_offered_on_the_choice_screen_only_for_a_texture_record(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    fields_title = view.image_view.figure.title.text
+    fields_legend = view.legend_line.object
+
+    # No record: the left column's line says the list is not corrected, and no view is offered.
+    for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
+        assert not widget.visible
+    assert view.shift_words.object == ""
+    assert "was not measured on this plate" in view.shift_line.object
+
+    # A record measured from the walls (written before #1043): no picture means anything.
+    walls = _a_shift_record().model_copy(update={"measured_from": None})
+    _write_shift(page, walls, started=STARTED - timedelta(hours=3))
+    update(view)
+    assert not view.shift_switch.visible
+
+    # A texture record that holds no edge: nothing to choose.
+    _write_shift(page, _shift_record_of(()), started=STARTED - timedelta(hours=2))
+    update(view)
+    assert not view.shift_switch.visible
+
+    # A texture record with edges: the switch is offered, on *The fields*, which are as they were.
+    _write_shift(page, _a_shift_record(), started=STARTED - timedelta(minutes=30))
+    update(view)
+    assert view.shift_switch.visible
+    assert list(view.shift_switch.options) == list(SHIFT_SWITCH)
+    assert view.shift_switch.value == SHIFT_SWITCH[0]
+    assert not view.shift_edge.visible
+    assert not view.shift_applied.visible
+    assert view.choice_well.visible
+    assert view.choice_layers.visible
+    assert view.image_view.figure.title.text == fields_title
+    assert view.legend_line.object == fields_legend
+    assert view.shift_words.object == ""
+    assert view.image_view.colour_source.data["image"] == []
+
+
+def test_the_done_screen_and_a_dry_run_offer_no_shift_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The done screen is read only (m5 §34 D10): the list is saved, the picture a look back.
+    view, _record, _seed = _the_shift(page, monkeypatch, asked=False)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.right.visible
+    for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
+        assert not widget.visible
+    assert view.shift_words.object == ""
+
+
+def test_pressing_the_shift_draws_the_overlay_and_the_fields_come_back_redrawn(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, record, _seed = _the_shift(page, monkeypatch)
+    fields_title = view.image_view.figure.title.text
+    fields_legend, fields_hint = view.legend_line.object, view.zoom_hint.object
+    fields_names = view.image_view.overlay_names
+    assert fields_names
+
+    assert not _room(view)
+
+    view.shift_switch.value = SHIFT_SWITCH[1]
+
+    # The lines under the picture are three, two of them two lines long: the box gives up
+    # SHIFT_ROOM_BELOW_PX of its height for as long as the view is on, so that the edge's words
+    # stay in the stand's 620 px window (measured by /ui-check, m5 §37 D9).
+    assert _room(view)
+    stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
+    assert f"calc(100vh - {FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX}px)" in stylesheet
+    # The right half is the shift's: its own select and toggle in place of the fields' (D1).
+    assert view.shift_edge.visible
+    assert view.shift_applied.visible
+    assert not view.choice_well.visible
+    assert not view.choice_layers.visible
+    assert view.shift_edge.value == "A1 +Y"
+    assert dict(view.shift_edge.options) == {
+        "A1 +Y (wall at the top): +13.7, -21.3 um": "A1 +Y",
+        "A1 -X (wall at the left): no shift": "A1 -X",
+        "A2 +Y (wall at the top): +16.0, -40.0 um": "A2 +Y",
+    }
+    # The picture is the edge's two frames, in colour, with its shift applied (D2, D3).
+    expected = _edge_drawn(page, record, "A1", "+Y")
+    assert expected.image is not None
+    assert np.array_equal(_colour_drawn(view), expected.image)
+    assert len(view.image_view.source.data["image"]) == 0
+    assert view.image_view.overlay_names == frozenset()
+    assert view.image_view.figure.title.text == expected.title
+    assert (
+        SHIFT_STATE_APPLIED.format(dx=13.7, dy=-21.3)
+        in view.image_view.figure.title.text
+    )
+    # Its legend, its hint and its words; the list's own line stays in the left column (D5, D8).
+    assert view.legend_line.object == legend_of(record)
+    assert view.zoom_hint.object == SHIFT_ZOOM_HINT.format(um=expected.pixel_size_um)
+    assert view.shift_words.object.startswith(
+        f"{FORTY} sees this edge (+13.7, -21.3) um from {TEN}"
+    )
+    assert (
+        "The list adds (+13.7, -21.3) um, 0.0 um from this edge's."
+        in view.shift_words.object
+    )
+    assert view.shift_line.object == SHIFT_ADDED.format(
+        map=TEN, scan=FORTY, dx=13.7, dy=-21.3
+    )
+
+    view.shift_switch.value = SHIFT_SWITCH[0]
+
+    # The fields are drawn again as they were: their key would have found itself unchanged
+    # over the shift's picture (FM-145), and their box is the page's own again.
+    assert not _room(view)
+    assert not view.shift_edge.visible
+    assert not view.shift_applied.visible
+    assert view.choice_well.visible
+    assert view.choice_layers.visible
+    assert view.image_view.colour_source.data["image"] == []
+    assert len(view.image_view.source.data["image"]) == 1
+    assert view.image_view.figure.title.text == fields_title
+    assert view.image_view.overlay_names == fields_names
+    assert view.legend_line.object == fields_legend
+    assert view.zoom_hint.object == fields_hint
+    assert view.shift_words.object == ""
+
+
+def test_the_edge_select_opens_on_the_first_edge_with_a_shift_and_holds_the_operators_choice(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = _a_shift_record(first_without=True)
+    view, _record, seed = _the_shift(page, monkeypatch, record=record)
+
+    view.shift_switch.value = SHIFT_SWITCH[1]
+
+    # A1's first edge gave no shift: the view opens on the first that did (D7).
+    assert list(view.shift_edge.options.values()) == ["A1 -X", "A1 +Y", "A2 +Y"]
+    assert view.shift_edge.value == "A1 +Y"
+    # The page's own write of the default edge is not the operator's choice (FM-145): the
+    # handler of the select does nothing for a write of the tick's.
+    assert not view._shift_edge_chosen
+
+    view.shift_edge.value = "A2 +Y"
+
+    assert view._shift_edge_chosen
+    title = view.image_view.figure.title.text
+    assert title.startswith("A2, +Y wall: ")
+    assert SHIFT_STATE_APPLIED.format(dx=16.04, dy=-39.96) in title
+    # Ticks, a refresh and the choice made again over the same measure leave the edge chosen.
+    for _ in range(2):
+        view.tick()
+    update(view)
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=71.0)
+    update(view)
+    assert view.shift_edge.value == "A2 +Y"
+    assert view.image_view.figure.title.text.startswith("A2, +Y wall: ")
+
+    # Another measure of the shift: the edge was of the last one, and the view opens as it did.
+    _write_shift(page, record, started=STARTED - timedelta(minutes=30))
+    update(view)
+
+    assert view._shift_view
+    assert view.shift_edge.value == "A1 +Y"
+    assert not view._shift_edge_chosen
+    assert view.image_view.figure.title.text.startswith("A1, +Y wall: ")
+
+
+def test_without_the_shift_draws_the_frames_unmoved_and_an_edge_that_gave_none_has_no_toggle(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    moved = _colour_drawn(view)
+
+    view.shift_applied.value = SHIFT_APPLIED[1]
+
+    # The same frames as the stage read them: the proof that something was measured (D3).
+    unmoved = _edge_drawn(page, record, "A1", "+Y", applied=False)
+    assert unmoved.image is not None
+    assert np.array_equal(_colour_drawn(view), unmoved.image)
+    assert not np.array_equal(moved, unmoved.image)
+    assert view.image_view.figure.title.text == unmoved.title
+    assert SHIFT_STATE_UNMOVED in view.image_view.figure.title.text
+    # The edge's words are its own whatever the toggle says.
+    assert view.shift_words.object.startswith(
+        f"{FORTY} sees this edge (+13.7, -21.3) um from {TEN}"
+    )
+
+    view.shift_applied.value = SHIFT_APPLIED[0]
+    assert np.array_equal(_colour_drawn(view), moved)
+
+    # An edge whose texture gave no shift is drawn unmoved with the record's reason, and there
+    # is nothing to apply: the toggle is not offered (D3, D4).
+    view.shift_edge.value = "A1 -X"
+
+    assert not view.shift_applied.visible
+    assert SHIFT_STATE_UNMOVED in view.image_view.figure.title.text
+    assert view.shift_words.object == SHIFT_NONE.format(
+        problem="too little of the well"
+    )
+    view.shift_edge.value = "A2 +Y"
+    assert view.shift_applied.visible
+
+
+def test_a_tick_that_finds_the_same_key_does_not_read_the_frames_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145: the frames are read on the server's loop, once for each thing the picture is of.
+    view, _record, _seed = _the_shift(page, monkeypatch)
+    reads: list[str] = []
+    real = shift_overlay.read_edge_frame
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        reads.append(str(args[2]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shift_overlay, "read_edge_frame", counting)
+
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    assert reads == ["origin", "target"]
+
+    for _ in range(3):
+        view.tick()
+    update(view)
+    assert reads == ["origin", "target"]
+
+    # Another toggle is another picture.
+    view.shift_applied.value = SHIFT_APPLIED[1]
+    assert reads == ["origin", "target"] * 2
+
+
+def test_the_shift_view_is_forgotten_on_leaving_the_choice(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    view.shift_edge.value = "A2 +Y"
+    view.shift_applied.value = SHIFT_APPLIED[1]
+    assert view._shift_edge_chosen
+
+    # The save fails and the screen is *ended*: what comes back is drawn again from nothing.
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+    update(view)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert not view._shift_view
+    assert not _room(view)
+    assert view._shift_edge is None
+    assert not view._shift_edge_chosen
+    assert not view._shift_without
+    for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
+        assert not widget.visible
+    assert view.shift_switch.value == SHIFT_SWITCH[0]
+    assert view.shift_applied.value == SHIFT_APPLIED[0]
+    assert view.shift_words.object == ""
+    assert view.image_view.colour_source.data["image"] == []
+
+
+def test_a_record_that_offers_no_view_any_more_ends_the_shift_view_and_gives_the_room_back(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The measure is run again while the shift view is on, and the new record is a walls' one
+    # (or holds no edge): the screen is still the choice, so only the record says that no view
+    # is offered, and the fields' picture, its box and its lines come back.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    assert view._shift_view
+    assert _room(view)
+
+    walls = record.model_copy(update={"measured_from": None})
+    _write_shift(page, walls, started=STARTED + timedelta(minutes=5))
+    update(view)
+
+    assert view.state is not None
+    assert view.state.screen == "choice"
+    assert not view._shift_view
+    assert not _room(view)
+    for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
+        assert not widget.visible
+    assert view.shift_switch.value == SHIFT_SWITCH[0]
+    assert view.choice_well.visible
+    assert view.shift_words.object == ""
+    assert view.image_view.colour_source.data["image"] == []
+    assert len(view.image_view.source.data["image"]) == 1
+
+
+def test_a_new_document_forgets_the_shift_view_with_the_rest(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, fixed_day: date
+) -> None:
+    view, _record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    view.shift_edge.value = "A2 +Y"
+    assert view._shift_result is not None
+    assert view._shift_view
+
+    page.new_plate()
+    # The refresh alone, not a tick: a tick would draw again what the view forgot.
+    view.refresh()
+
+    assert view._shift_result is None
+    assert view._shift_key is None
+    assert not view._shift_view
+    assert view._shift_edge is None
+    assert not view._shift_edge_chosen
+    assert view._shift_drawn is None
+    assert view.shift_edge.options == {}
+    assert view.shift_switch.value == SHIFT_SWITCH[0]
+    for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
+        assert not widget.visible
+    assert view.shift_words.object == ""
+
+
+def test_a_press_from_a_tab_whose_screen_is_not_the_choice_sets_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-169: the recipe moved on in another tab, and these two have not refreshed since: one on
+    # the fields, one on the shift, their widgets still on the screen. Each press is read again
+    # on the server, and the tab that has not refreshed keeps drawing the screen it knows, so the
+    # press that was refused is seen in what it left unset.
+    view, _record, _seed = _the_shift(page, monkeypatch)
+    on_the_fields = shown(page)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+
+    on_the_fields.on_shift_switch(SHIFT_SWITCH[1])
+    view.on_shift_edge("A2 +Y")
+    view.on_shift_applied(SHIFT_APPLIED[1])
+
+    assert not on_the_fields._shift_view
+    assert on_the_fields.image_view.colour_source.data["image"] == []
+    assert view._shift_view
+    assert view._shift_edge == ("A1", "+Y")
+    assert not view._shift_edge_chosen
+    assert not view._shift_without
+    assert view.image_view.figure.title.text.startswith("A1, +Y wall: ")
+    assert view.message.object == ""
+
+    # Refreshed, both tabs find the ended screen with nothing of the shift view left.
+    for tab in (view, on_the_fields):
+        update(tab)
+        assert tab.state is not None
+        assert tab.state.screen == "ended"
+        assert not tab._shift_view
+        assert not tab.shift_switch.visible
+
+
+def test_a_tap_on_the_shift_picture_changes_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A tap opens a field on the screens that show the well's mosaic; the choice's picture takes none.
+    view, _record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    before = (
+        view.image_view.figure.title.text,
+        view._right,
+        _colour_drawn(view).tobytes(),
+    )
+
+    figure = view.image_view.figure
+    figure._trigger_event(Tap(figure, x=10.0, y=10.0, sx=0, sy=0))
+
+    assert view.image_view.figure.title.text == before[0]
+    assert view._right == before[1]
+    assert _colour_drawn(view).tobytes() == before[2]
+    assert view.message.object == ""
+
+
+def test_save_and_the_band_stay_in_the_left_column_in_the_shift_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    calls = spy_run_recipe(page, monkeypatch, refuse="the recipe was run")
+
+    assert view.choice_column.visible
+    assert view.choice_button.visible
+    assert not view.choice_button.disabled
+    assert view.band_input.value == WALL_MARGIN_UM
+    view.choice_button.clicks += 1
+
+    # The press is the recipe's, as on the fields' view: the list is written from the record.
+    assert calls == [1]
+    assert view.message.object == "the recipe was run"
+    assert view._shift_view
+
+
+def test_choosing_the_fields_again_leaves_the_shift_view_as_it_is(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _record, seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    view.shift_edge.value = "A2 +Y"
+    view.shift_applied.value = SHIFT_APPLIED[1]
+    picture = _colour_drawn(view)
+    drawn: list[Any] = []
+    real_draw = tool_page.draw_edge
+    monkeypatch.setattr(
+        tool_page,
+        "draw_edge",
+        lambda *args, **kwargs: drawn.append(args[3]) or real_draw(*args, **kwargs),
+    )
+    update(view)
+    # A tick over the same record, edge, toggle, flips and scan draws nothing (FM-145).
+    assert drawn == []
+
+    # The choice made again: a new ``route`` record over the same measure of the shift.
+    _write_route(page, _route_of(seed, CHOICE_STOPS), band_um=600.0, took_s=71.0)
+    update(view)
+
+    # The scan is read again with it, and the words that say what the list adds are drawn
+    # again from it, once: the key holds the scan's as well as the record's.
+    assert drawn == ["+Y"]
+    assert view._shift_view
+    assert view.shift_switch.value == SHIFT_SWITCH[1]
+    assert view.shift_edge.value == "A2 +Y"
+    assert view.shift_applied.value == SHIFT_APPLIED[1]
+    assert np.array_equal(_colour_drawn(view), picture)
+    assert view.shift_line.object == SHIFT_ADDED.format(
+        map=TEN, scan=FORTY, dx=13.7, dy=-21.3
+    )
+
+
+def test_a_failed_draw_of_the_shift_is_a_line_and_not_an_exception(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A run folder that kept no frames (scrubbed, or measured on another PC): the system's
+    # words with no path of this PC (FM-50), and the operator can choose another edge.
+    view, _record, _seed = _the_shift(page, monkeypatch, frames=False)
+
+    view.shift_switch.value = SHIFT_SWITCH[1]
+
+    assert view.image_view.colour_source.data["image"] == []
+    assert view.image_view.figure.title.text == "A1, +Y wall: nothing to overlay"
+    assert view.shift_words.object.startswith(
+        "The frames of this edge could not be read: "
+    )
+    assert str(page.run_doc.parent) not in view.shift_words.object
+    assert view.shift_edge.visible
+    assert view.message.object == ""
+
+    # A defect of the drawing is the choice view's line, once, and costs the tick nothing else.
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(tool_page, "draw_edge", boom)
+    view.shift_edge.value = "A2 +Y"
+
+    # The press that drew it keeps the line: ``_guarded`` takes away that of a press that worked.
+    assert view.message.object == (
+        "the choice view failed: RuntimeError (see the server's log)"
+    )
+    assert view.shift_switch.visible
+
+
+def test_the_flips_of_the_stand_face_the_picture_as_the_map_is(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flips = MapFlips(x=True, y=True)
+    view, record, _seed = _the_shift(page, monkeypatch, flips=flips)
+
+    view.shift_switch.value = SHIFT_SWITCH[1]
+
+    # The wall is named where the stand's flips put it (FM-189), and the picture faces the same way.
+    assert next(iter(view.shift_edge.options)) == (
+        "A1 +Y (wall at the bottom): +13.7, -21.3 um"
+    )
+    faced = _edge_drawn(page, record, "A1", "+Y", flips=flips)
+    plain = _edge_drawn(page, record, "A1", "+Y")
+    assert np.array_equal(_colour_drawn(view), faced.image)
+    assert not np.array_equal(_colour_drawn(view), plain.image)
+
+
+def test_a_change_of_the_flips_draws_the_shift_picture_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The view is read again with the document: a profile that now says another facing is a new key.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    view.shift_switch.value = SHIFT_SWITCH[1]
+    plain = _colour_drawn(view)
+    flips = MapFlips(x=True)
+    real_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), facing=flips)
+    )
+
+    update(view)
+
+    faced = _edge_drawn(page, record, "A1", "+Y", flips=flips)
+    assert np.array_equal(_colour_drawn(view), faced.image)
+    assert not np.array_equal(_colour_drawn(view), plain)
+    assert next(iter(view.shift_edge.options)) == (
+        "A1 +Y (wall at the top): +13.7, -21.3 um"
+    )
+    assert "A1 -X (wall at the right): no shift" in view.shift_edge.options
 
 
 # --- the second recipe: the choice and the time-lapse's end (timelapse D34, D35, #861) ------
