@@ -15909,6 +15909,9 @@ On `main` `bb23d19`, Python 3.13, with throwaway scripts outside the repository.
   Not declared: the turret's labels (a device read the `stand` step's check says after Connect), the kept camera
   calibrations (a state an expert makes on the bench while the service runs, §30.14 D72), `[suggest.*]` (the plugins
   run at their defaults without it), a light source or a condenser (no step reads them).
+  *Amended by #1067 (timelapse §4.3 D41)*: `PLATE_TO_TIMELAPSE.needs = (MAP_OBJECTIVE, HOLDER_CENTRE)`. Version 2 of
+  the recipe scans the wells at the operator's focus on a stand whose autofocus does not hold focus, so it runs on
+  `demo-zeiss` and is refused on `zeiss-observer7` for its holder only; `PLATE_TO_NIS` is refused on both, as above.
 - **D3. A stand need is judged only on a held stand.** `lacks(needs, stand)` gives the `lacking` words of every need
   `stand` does not meet, in the recipe's order; a need `on_the_stand` is skipped when `stand.connected` is false:
   what a closed stand's autofocus can do is not known, and unknown is not lacking. `StandSide` holds the five facts
@@ -15985,6 +15988,8 @@ On `main` `bb23d19`, Python 3.13, with throwaway scripts outside the repository.
   (`demo-sample lacks nothing the recipe needs`). The tool's later states on `demo-zeiss` and `demo` are named not
   reached with the reason `NEEDS_REFUSED` (`the recipe is refused before its first step on this stand (#868)`),
   replacing the focus map's and `NO_RECIPE_OBJECTIVES`.
+  *Amended by #1067 (timelapse §4.3 D44)*: the time-lapse is walked on `demo-zeiss`, and its tool states
+  (`tool-marks`, `tool-mark-driven`) are reached there; the refusal on `demo-zeiss` is `PLATE_TO_NIS`'s only.
 
 ### 35.3 Interface
 
@@ -16062,7 +16067,7 @@ refusal written into the record it refuses, which fixes the choice the refusal a
 
 - No need of a turret label, a kept calibration, a light source by wavelength or a condenser (D2); no needs of a
   plugin run from the bench.
-- No recipe made to run at a one-shot autofocus (#1067), no plate position for a stand whose XY restarts (#1038).
+- No recipe made to run at a one-shot autofocus (#1067: timelapse §4.3 since), no plate position for a stand whose XY restarts (#1038).
 - No change of a plugin, of a step's actions or order, or of the recipe's version.
 
 ## 36. The fields looked at and edited at the 40x, in the tool (#1074)

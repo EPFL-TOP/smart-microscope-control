@@ -14,6 +14,7 @@ This document fixes the interfaces of the three issues that build the skeleton:
 | 2 | #989 | the `timelapse` plugin: its plan, the pure schedule and correction, the stack call, the loop, LiLiTTool's layout, the `Tracker` protocol, the synthetic tracker, the drifting demo sample | `src/smc/plugins/timelapse/`, `src/smc/hardware/stack.py`, `src/smc/inference/tracker.py`, `src/smc/testing/` |
 | 3 | #990 | the marks: a click on a well's mosaic marks an object, Drive armed goes to it (`goto-point`), every well's marks on the plate map | `src/smc/run/document.py`, `src/smc/plugins/goto_point.py`, `src/smc/ui/` |
 | 4 | #861 | the recipe `plate-to-timelapse` and the choice of recipe on the tool | `src/smc/recipes/`, `src/smc/ui/` |
+| 4.3 | #1067 | version 2: the recipe at a stand whose autofocus does not hold focus (the Zeiss's Definite Focus 2), the wells scanned at the operator's focus | `src/smc/recipes/plate_to_timelapse.py`, `src/smc/ui/tool_page.py`, `scripts/dev/` |
 
 #989 and #990 run in parallel: no module of `src/` in common; each appends one entry point to `pyproject.toml`
 and one `ToolCase` to `tests/test_tool_contracts_demo.py`, and the second to merge takes the first's line in.
@@ -684,6 +685,148 @@ def choose_recipe(self, name: str) -> str: ...
   changes; the `marks` screen is #990's.
 - **D36. `/ui-check`**: #861 adds `tool-recipe` (the choice on the plate screen) and `tool-marks` (two wells'
   marks, on `demo-sample`; on `demo-zeiss` named with its reason while `PLATE_TO_NIS`'s walk stops there, #868).
+  *Amended by §4.3 D44 (#1067)*: `tool-marks` is reached on `demo-zeiss` too, and `tool-mark-driven` follows it.
+
+### 4.3 Version 2: at a stand whose autofocus does not hold focus (#1067)
+
+Fixed by #1067's plan (design session, 2026-12-21). Version 1 shares `focus-map` and `map` with `PLATE_TO_NIS`:
+the operator locks the autofocus, and the map's `Engage` locks it again for a scan with `autofocus=required`.
+Definite Focus 2 holds focus one shot at a time (`Autofocus.can_engage()` is `False`, m4 §11.9) and refuses
+`Engage`, so #868 declared `AUTOFOCUS_HOLDS` and the recipe is refused on `demo-zeiss` before its first step.
+The January visit at the Zeiss is to confirm "two wells scanned whole, the embryos shown on each well's image,
+one click to go from one to the next, no console" (#1054). Version 2 runs the same recipe there, on the same
+tool, with two steps of its own that the stand's capability chooses. **Merging this section decides it.**
+
+#### 4.3.1 What was measured
+
+At the Zeiss (docs/hardware/zeiss-observer7.md, sessions 2 and 3):
+
+- `scan` with `autofocus=off` over two wells at the 5x: 98 fields in 66.2 s, about 0.43 s a snap, **Z unchanged**;
+  focused at the 10x and turned back to the 5x, the scan was sharp. By eye at the 5x the focus was 142 µm too low
+  and the first scan out of focus.
+- The turn 5x to 10x is parfocal, ±14.99 µm both ways, with and without a plate.
+- DF2 at the 10x: residuals 0.25 to 0.38 µm, stabilize 0.34 to 0.43 s; **at the 5x it answers `True` and can leave
+  2 to 4 µm** (#970).
+- Z has two frames (#968): while it is *in doubt* (a process opened before the first turn after a power-on),
+  every absolute Z move is refused, `goto-point`'s included; a jog and a scan's read of Z are not.
+
+On `demo-zeiss`, 2026-12-21 (`main` `c548c12`, the worktree's `.venv`, Python 3.13), with a prototype of this
+section in place of version 1's two shared steps:
+
+- `plate-walls` and `camera-calibration` move no Z (read in their code: XY moves only). The register at the map
+  objective therefore leaves Z where the operator focused.
+- The walk: three presses from Connect to the marks question (the plate, the focus, then the registration and the
+  map in one). With `coverage=1.0` (the tool's default, as on `zeiss-observer7`, which has no
+  `[suggest.scan-plan]`), the third press scanned **164 fields a well, 328 in all, in 14.1 s**; at the profile's
+  `coverage=0.09`, 4 fields a well in 2.4 s. Every frame `focus="none"`, `z_um` 0.0 (where Z stood).
+- A mark placed by `place_mark` takes its field's Z, 0.0; after a 3 µm move of Z away, `PlatePage.goto_mark` put
+  the stage at the mark's X and Y and Z back at 0.0 (`Go to a mark done`).
+- A dry run: `focus-map` and `map` end `done` with `not needed: ...`, and the dry run ends after `map` with
+  `RECIPE_DRY_RUN_END_TIMELAPSE`; no frame, no mosaic.
+- A STOP at the start of the second well visited ended the step `stopped` (`Run the recipe stopped at The wells at
+  Fluar 10x/0.50: Scan stopped`, checkpoint `wells_done` the first well); the press before *Resume* said `Scan: Press
+  Resume (top right) first: the stand is halted.`; after it the press continued the scan from its checkpoint (the
+  first well's end checked once) and reached the marks question; a further press with no mark ran no scan.
+- A `scan` record written into the document before the first press is not the step's: the step ran its own (another
+  `attempt`, the wells clicked).
+
+#### 4.3.2 Decisions
+
+- **D37. At a stand whose autofocus does not hold focus, the wells are scanned at the operator's focus, kept.**
+  The operator focuses by eye in the first well clicked at the map objective, and the map's `scan` runs with
+  `autofocus=off` at that Z: nothing moves Z between the focus and the scan (§4.3.1), and the scan
+  reads Z at every field without moving it. The recipe calls no `learn_reference` and no `stabilize_now`.
+  - Not chosen: *one DF2 shot per well* (learn at the operator's focus, stabilize at each well's first field). The
+    scan has no one-shot hook (m3 §7.4 D4 leaves it to #559), DF2 at the 5x answers `True` and can leave 2 to
+    4 µm (#970), and the one scan measured at the Zeiss was sharp without it. It is the first change if the
+    January visit finds the second well out of focus.
+  - Not chosen: *one DF2 shot per field*: 0.34 to 0.43 s a field, about 40 s more on the 98 fields measured, and
+    #970 at the 5x.
+  - **Assumed**, and a line of the January checklist each (D43): the second well's objects lie within the map
+    objective's depth of field at the first well's focus; a focus by eye at the 5x on the tool's Live is sharp
+    enough (session 3's was 142 µm off, at the stand's eyepieces).
+- **D38. One recipe, two paths, chosen by the stand's capability.** Version 2's steps, in order:
+
+  | # | Key | Title | Actions | Closed when | Skipped (whole, `Step.skip_when`) |
+  |---|---|---|---|---|---|
+  | 1, 2 | `stand`, `plate-on` | version 1's | | | |
+  | 3 | `map-objective` | `PLATE_TO_NIS`'s | | | |
+  | 4 | `focus-map` | `PLATE_TO_NIS`'s | the same objects | theirs | `SKIP_LOCK` at a held stand whose autofocus cannot engage |
+  | 5 | `focus-eye` | `The focus at {map}` | `GoTo()`, `Ask("focus-eye", ASK_FOCUS_EYE, refuse_when=...)` (D39) | always | `SKIP_EYE` at a held stand whose autofocus can engage |
+  | 6 to 9 | `calibrate-map`, `register-objective`, `calibrate-register`, `register` | `PLATE_TO_NIS`'s | | | |
+  | 10 | `map-eye` | `The wells at {map}` | `Turn("map")`, `map`'s own `Run("scan-plan")`, `Run("scan", ("autofocus=off",), rerun_unless_closed=True, mosaic=True)` (D40) | D40 | `SKIP_EYE` |
+  | 11 | `map` | `PLATE_TO_NIS`'s | the same objects | theirs | `SKIP_LOCK` |
+  | 12, 13 | `marks`, `timelapse` | version 1's | | | |
+
+  The capability is `RecipeFacts.autofocus_can_engage` (`Autofocus.can_engage()`, ADR-0003), never a class, a
+  label or a vendor; a stand with no autofocus reads `False` and takes the eye's path. A stand that is not
+  connected skips neither: the press opens the stand before any step (m5 §35 D5), and unknown is not lacking.
+  `map-eye` comes before `map` so that `dry_run_ends_after="map"` holds on both paths: a step skipped whole ends
+  `done`, which is what the dry run's end reads (measured). The words, ASCII (FM-20):
+  `SKIP_LOCK = "this stand's autofocus does not hold focus: the wells are scanned at the operator's focus"`,
+  `SKIP_EYE = "this stand's autofocus holds focus: the wells are mapped under its lock"`.
+  **D29 amended**: `focus-map` and `map` are `dataclasses.replace(<PLATE_TO_NIS's step>, skip_when=...)`; their
+  `actions` and `closed` are `PLATE_TO_NIS`'s very objects (a test pins them with `is`), and the five other shared
+  steps are the objects themselves. `map-eye`'s `scan-plan` is the `Run` object of `PLATE_TO_NIS`'s `map`, found by
+  its plugin's name, so that the map's fields are the same on both paths. `PLATE_TO_NIS` does not change.
+  - Not chosen: *a recipe of its own for the Zeiss*: the owner's rule is the same tools on every stand, and the
+    operator would choose between two titles that say the same thing.
+  - Not chosen: *the one-shot path inside `PLATE_TO_NIS`'s steps*: it would change `plate-to-nis`, whose later
+    steps read locked frames (m5 §30.12's wells left out), for a stand it is refused on anyway.
+- **D39. `focus-eye`**: `GoTo()` to the first well clicked, then the question
+  `ASK_FOCUS_EYE = AskTemplate("Focus on the cells in {well} at {map}", ("find the cells with Live and the Z buttons",),
+  "smc scans the wells at this focus.")`. Its key is `focus-eye`, so the tool draws its focus screen with the hint
+  and **without** *Lock the autofocus* (`shows_the_lock` is true for `focus-map` and the planes' questions only).
+  `refuse_when` refuses an answer, on facts read at the click (FM-169), in a real run while the stand is not
+  connected or the turret reads another objective than the map's:
+  `FOCUS_NOT_AT_THE_MAP = "{why}: focus on the cells in {well} at {map}, then go on"`, `why` being `the stand is not
+  connected` or `the turret reads {now}, not {map}`; a dry run refuses nothing. The step's check is `None` (the
+  answer is the check, as `focus-map`'s).
+- **D40. `map-eye`**: the turn back to the map objective first (in place, it turns nothing), so that a restart
+  after anything left another objective in place scans at the map's; then `map`'s `scan-plan` and the scan with
+  `autofocus=off`, in a real run and a dry run alike (on a one-shot autofocus the scan uses none in either mode;
+  measured in both). Closed when `facts.unusable("scan")` is `None` and, in a real run, the `scan` record's
+  result names the map objective; otherwise `MAP_EYE_AGAIN = "the wells were not scanned at {map}: press Try
+  again to scan them again"` (the scan is `rerun_unless_closed`, m5 §28.10 D21). The page's kept focus map is not
+  written (no locked frame, FM-154) and nothing on this path reads it: the marks read the document's last `scan`
+  and its mosaics, and a mark's Z is the Z read back with its field, which `focus="none"` does not make unreliable
+  (no autofocus moved it).
+- **D41. The needs.** `PLATE_TO_TIMELAPSE.needs = (MAP_OBJECTIVE, HOLDER_CENTRE)`: `AUTOFOCUS_HOLDS` goes and no
+  need replaces it, since the eye's path needs no autofocus. m5 §35 D2 is amended so. `demo-zeiss` runs the recipe;
+  `zeiss-observer7` is refused before its first step for its holder only (`LACK_HOLDER_CENTRE`, #1038), with
+  `--no-stand` and with the stand; `PLATE_TO_NIS` keeps its four needs and is refused on both. What else the
+  recipe reads of the Zeiss's profile and it lacks is no lack: `[kept]` has defaults, no `[suggest.scan-plan]`
+  scans whole wells, no `[suggest.timelapse]` runs the plugin's defaults (#1073's step).
+- **D42. Version 2.** A timeline of version 1 is another recipe's (m5 §28.8 D15's rule), as for `PLATE_TO_NIS`. On a
+  stand that holds focus, version 2 runs version 1's plugins, turns and asks in the same order, and stamps
+  `focus-eye` and `map-eye` `done` with `not needed: SKIP_EYE`.
+- **D43. The January checklist** (`docs/hardware/zeiss-observer7.md`, *Not verified, for the next visit*): a turn
+  with nothing on the stage before smc starts (Z's frame, #968: otherwise the drive to a mark is refused); the
+  focus by eye at the 5x on the tool's Live in the first well, then both wells' mosaics read sharp (D37's two
+  assumptions; if not, the visit notes which, and one DF2 shot per well is the follow-up); the wells' scan timed
+  (`scripts/dev/recipe_times.py` gives `map-eye` its scan line); a click on a mark lands the embryo in the field.
+- **D44. The walk and the photographs.** `tests/test_recipe_timelapse_demo.py` walks `demo-zeiss` with the page's
+  own calls from Connect to two whole wells (a preset `scan-plan = ["coverage=1.0"]`), a mark by a click on each
+  well's mosaic (`click_mark`) and a drive to one (`goto_mark`), in place of the refusal test; `tests/test_cli_recipes.py`
+  says `plate-to-timelapse` passes on `demo-zeiss`. `/ui-check` reaches `tool-marks` on `demo-zeiss` (its walk
+  presses no lock and confirms no plane on a `ONE_SHOT_STANDS` stand) and adds `tool-mark-driven` after it on
+  both sample stands: Drive on, a click on a mark, the line that says the stage went there. `demo-zeiss`'s states
+  keep its profile's `coverage=0.09`: the PNGs are read for the page, not the image (m1 §8).
+
+#### 4.3.3 Failure modes
+
+FM-14 (the first ask's turns are the same on both paths: `map-eye` turns to the map objective only), FM-20 (ASCII
+words), FM-154 (no focus map is kept from frames that were not locked; a mark's Z is a read-back Z), FM-166 (a
+scan with no frame fails, so the step does not close on it), FM-169 (the focus answer refused on facts read at
+the click), FM-236 and FM-300 (a stopped scan continued from its checkpoint, one the step made and its check
+refused scanned again, one from before the step not taken), FM-297 (the guard that judges a restarted step
+reads `map-eye`'s skip as the run does), FM-353 (nothing stamped by a refusal).
+
+#### 4.3.4 What this does not do
+
+No DF2 shot by the recipe (D37); no change of `PLATE_TO_NIS`, of the `scan` plugin or of the layer; no time-lapse
+step made good at the Zeiss (#1073, and DF2 per position is #559); no embryo proposed (#1068); no plate position
+for a stand whose XY restarts (#1038); no rows toward +Y in the demo (#1069).
 
 ## 5. Tests (by issue)
 
