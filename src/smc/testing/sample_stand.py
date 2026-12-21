@@ -22,6 +22,15 @@ Two keys of ``[sample]`` make it less flat, both off as shipped (m5 §30.13 D66,
 makes the demo's autofocus hold Z at its offset's plane, as PFS holds the plate's bottom
 (``SampleLock``). Together they are the stand on which a tool that finds each well's
 plane can be seen working.
+
+A third, ``depth_of_field_um`` (m1 §8 D7, #1070), gives an objective a depth of field of
+its own: a frame under it is blurred by ``SHARP_BLUR_PX`` px at that distance from the
+well's plane, and by one more pixel for each half of it beyond, where an objective with no
+entry blurs one pixel per ``DEFAULT_UM_PER_BLUR_PX`` µm as every frame always has. The
+Ti2-E's 40x is sharp over a few µm, so that its frames are blurred where the 10x's are not,
+and the operator focuses it by eye (#1049): ``demo-sample-rough``'s catalogue sets it.
+``StandSampleCamera`` reads the turret to know which depth applies, once per frame and only
+when this table or the objectives' shifts name an objective.
 """
 
 from __future__ import annotations

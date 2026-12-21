@@ -417,7 +417,7 @@ nothing in the file; `demo` and `nikon-tie` name none of the three keys; `zeiss-
 | --- | --- | --- | --- |
 | `demo` | Micro-Manager's demo devices | the one shipped with the adapters | the regression bed of every test |
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
-| `demo-sample-rough` | `demo-sample`'s plate, on `FakeCore`'s copy of the demo devices with the Ti2-E's measured misbehaviours turned on at once (a Z move that unlocks the autofocus, a Z that lands off, a stale read, a STOP that is refused, ...) | none: `FakeCore` opens no adapter | for walking a tool or the whole `plate-to-nis` recipe on a stand that is not polite, with no microscope; the misbehaviours are measured at the Ti2-E, the stand is not, see [`[rough]`](#rough-the-ti2-es-misbehaviours-on-demo-sample) |
+| `demo-sample-rough` | `demo-sample`'s plate, on `FakeCore`'s copy of the demo devices with the Ti2-E's measured misbehaviours turned on at once (a Z move that unlocks the autofocus, a Z that lands off, a stale read, a STOP that is refused, a 40x sharp only near the plane, an offset constant that changes with the plate, a first lock that does not come, ...) | none: `FakeCore` opens no adapter | for walking a tool or the whole `plate-to-nis` recipe on a stand that is not polite, with no microscope; the misbehaviours are measured at the Ti2-E, the stand is not, see [`[rough]`](#rough-the-ti2-es-misbehaviours-on-demo-sample) |
 | `demo-zeiss` | The Zeiss's Python devices (MTB, Definite Focus 2, Colibri) over a fake MTB, with the demo camera imaging a synthetic 24-well plate | `demo-zeiss.cfg`, the ten `#py` devices of `zeiss-observer7.cfg` | for trying a tool on a Zeiss-shaped stand, a one-shot autofocus and a one-LED light source, with no Zeiss software; the optics are not the Zeiss's and its pixel sizes are assumed, see [`[fake_mtb]`](#fake_mtb-the-fake-mtb-under-the-zeiss-devices) |
 | `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `replay-zeiss-2026-12-10` | The demo devices, with a camera that serves the 64 brightfield frames of Zeiss session 2's grid of well B4 (Fluar 5x/0.25 M27) | the one shipped with the adapters | for walking the page and a scan of B4 with no microscope; the recording is a survey, not a run, and private (`local/surveys/zeiss-observer7/session2/well1/`, 176 MB, not in git), and the camera (2.127 µm per pixel, -177.6 deg, mirrored) is **typed** from the stand's calibration and a refit on the grid's own overlaps (#1040), see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
@@ -453,6 +453,7 @@ origin; `profiles/demo-sample.toml` writes each one out.
 | `seed` | `0` | The same seed gives the same cells, texture and noise. |
 | `objective_shift_um` | `{}` | Turret label → `[x, y]` µm, each within ±1000: under that objective a feature is centred at its stage position plus this, the offsets of `[objectives]` (m2 §13.2) from an objective whose shift is zero. A label with no entry has none. Empty: the camera reads no turret. It lets `objective-offsets` recover a declared shift on the demo (m3 §20.8). |
 | `well_plane_um` | `{}` | Well → the Z of its cells, µm, finite and within ±200: frames in that well are rendered at `z − plane`, so its cells are sharp at their own Z; a well not named is at 0. The wells are the plate's (`B03` is `B3`; one not on the plate, or named twice, is refused). Empty: one flat plane at z = 0, as m1 §9 says. `demo-sample` names it commented (m5 §30.13 D66). |
+| `depth_of_field_um` | `{}` | Turret label → the depth of field of that objective, µm, finite, above 0 and at most 1000: a frame under it is blurred by 2 px at that distance from the well's plane (the `z − plane` of `well_plane_um`) and by 1 px more for each `depth / 2` µm beyond, up to the largest blur the renderer draws. An objective with no entry blurs 1 px per 10 µm, which is the sample's own and the one every `demo-sample` frame has always had; the 40x of a real stand is sharp over a few µm, so that its frames are blurred where the 10x's are not. A label that is blank, a text or a TOML boolean is refused. Empty: every objective blurs 1 px per 10 µm, and the camera reads the turret on no account of this key. `demo-sample` leaves it out; `demo-sample-rough`'s catalogue sets the 40x's (`forty-sharp-near-plane`, below). |
 | `lock_follows_offset` | `false` | The autofocus's lock holds Z at its offset divided by the objective's `[autofocus] offset_per_um`, as PFS holds the plate's bottom (`SampleLock`, D67): engaged, an offset changed while locked, a locked `focus_by_um` and a relock each put Z there. No factor for the objective in place: Z is left where it is, with a WARNING. True with no `offset_per_um` is refused. A simulation of the lock, not of PFS's search. |
 | `condenser` | `[]` | The labels of a demo condenser, in position order: `DemoCamera`'s `DStateDevice`, loaded as `Condenser` before the roles are resolved, so it fills the `condenser` role (m2 §14.7). `demo-sample` gives it the Ti2-E's seven labels and maps its two objectives under [`[condenser]`](#condenser-the-position-that-follows-the-objective). No label is blank and none is given twice. Empty: none. |
 
@@ -472,14 +473,17 @@ that `FakeCore` already has a knob for, so that a tool, `/ui-check` and the whol
 `plate-to-nis` recipe meet them before a visit does (`smc.testing.rough_stand`; design in
 `docs/design/m1-hardware-layer.md` §8, "The rough demo-sample stand";
 `profiles/demo-sample-rough.toml`). It models nothing new: a faithful simulated Ti2-E was
-rejected (#912), and what no knob shows yet is #1070's.
+rejected (#912). What it shows beyond the first eight misbehaviours (#1066) is a 40x that
+is sharp only near the plane, an offset constant that changes with the plate and a first
+lock that does not come (#1070).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `like` | required | The stand whose misbehaviours are on: `"nikon-ti2"`, the one catalogue there is. |
-| `off` | `[]` | Misbehaviours of that catalogue to leave off, by name, none twice: for a walk that wants one of them out of the way. A name that is no entry of the catalogue is refused when the stand opens, with the names listed, so that a misspelling never leaves an entry on that a person thought off. Empty: all eight are on. |
+| `off` | `[]` | Misbehaviours of that catalogue to leave off, by name, none twice: for a walk that wants one of them out of the way. A name that is no entry of the catalogue is refused when the stand opens, with the names listed, so that a misspelling never leaves an entry on that a person thought off. Empty: all eleven are on. |
+| `plate` | `1` | Which of the catalogue's plates is on the stage, counting from 1, a whole number and no TOML boolean: the Ti2-E's offset law has one constant per plate (`offset-constant-per-plate`), and the catalogue knows two, the two extremes of the four plates of #1047: plate 1 is 2026-12-15 C3 (−66 µm) and plate 2 is 2026-12-10 B3 (+57 µm). A number beyond the catalogue's is refused when the stand opens, with the plates listed. The plate is per open: two plates are two opens (a second walk takes a copy of the profile with `plate = 2`), and `smc doctor` names the one on the stage. |
 
-The eight misbehaviours of `nikon-ti2`, each with the session and issue that measured it
+The eleven misbehaviours of `nikon-ti2`, each with the session and issue that measured it
 (`smc doctor -p demo-sample-rough` prints each one with its source, and what in it is
 assumed):
 
@@ -493,14 +497,23 @@ assumed):
 | `offset-whole-units` | The autofocus offset holds whole units: 7927.5 reads back 7927 (session 1, #207, FM-119). |
 | `stop-refused` | `stop()` of the XY stage and of Z raises `Unsupported device command (11)` (session 1, #208). |
 | `property-read-stale` | The first read of the camera's `Exposure` after a write gives the value before it (session 2, FM-188; the demo has no lamp, so the exposure stands in). |
+| `forty-sharp-near-plane` | A frame under the 40x is blurred by 2 px 3 µm from the well's plane and more beyond, so it is sharp only within a few µm of it and the operator focuses by eye: it sets the sample's [`depth_of_field_um`](#sample-the-synthetic-plate-of-demo-sample) for the 40x (session 10, #1049 F11, F15, #1046). The 3 µm is chosen, never measured. |
+| `offset-constant-per-plate` | The lock drives Z by a law of the autofocus offset whose constant is the kept one moved by the plate on the stage (`[rough] plate`): the layer's first lock is two locks, a probe under the focus and a second from the constant that probe reads, and it ends about 10 µm under the focus on either plate (#1047: the constant moved by −66 to +57 µm between four plates of the same objective). The law is the Ti2-E's moved into the demo's Z by −4200 µm, by construction, and the two plates are the extremes of the four reads. |
+| `lock-refused-once` | The first switch-on of the autofocus from off never reads locked and is switched off after `lock_timeout_s`, with Z where it was; the next one locks (session 10, #1045 F19). That it is the first one is assumed. |
 
 The table is refused with a `micromanager.config` other than `""`, with a `[fake_mtb]` or a
 `[replay]`, and without a `[sample]`. `demo-sample-rough` copies `demo-sample` and gives
-the Ti2-E's three limits that a rough stand needs (`stop_refused_by`, `max_segment_um`,
-`max_z_segment_um` under `[safety]`), so that the layer's guards meet what they meet at the
-Ti2-E. The stand is a simulation of the misbehaviours, not of the microscope: a lock that
-does not come, an offset constant per plate and a 40x that is sharp only near the plane
-are not faked yet (#1070), and `smc doctor` says so.
+the Ti2-E's limits that a rough stand needs: `stop_refused_by`, `max_segment_um`,
+`max_z_segment_um`, `max_autofocus_offset_jog`, `autofocus_offset_soft_limits`,
+`max_engage_excursion_um`, `first_lock_max_rise_um` and `z_away_from_sample` under
+`[safety]`, `offset_unit`, `engage_drives_z_to_offset`, `lock_timeout_s` (2 s, chosen, not the
+Ti2-E's), `offset_per_um` and `[autofocus.offset_law]` under `[autofocus]` (the law's
+declarations, without which the layer would seed no first lock and the law would be a knob
+that nothing reads), so that the layer's guards meet what they meet at the Ti2-E. The
+camera's pixel size follows the turret as the demo's does (0.25, 1.0 and 0.5 µm at the 40x,
+10x and 20x). The stand is a simulation of the misbehaviours, not of the microscope: a turn
+that lands Z 47.5 µm under (#988), wells at their own planes (#926) and a 40x focus 12 µm
+from the 10x's (#1049) are not faked yet, and `smc doctor` says so.
 
 ## `[fake_mtb]`: the fake MTB under the Zeiss devices
 

@@ -67,6 +67,18 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
   Assumed shape: an offset per objective, put back on a turn, none for the 4x;
   when it lands against the call's return was not read. Set on the store and
   not logged, as the stand's own doing.
+* **The pixel size follows the turret** (``make_pixel_size_follow``; the demo's
+  camera reads 0.25 µm at the 40x, 1.0 at the 10x, 0.5 at the 20x and 0.0 at
+  the three other positions, measured 2026-12-21, #1070): a core given a table
+  reads the size of the position its turret is at, and ``demo_like()`` alone
+  keeps reading one number, 1.0, at every position.
+* **A locked autofocus can drive Z by a law of its offset**
+  (``make_autofocus_follow_a_law``; the Ti2-E's PFS, whose law is linear in the
+  offset per objective and whose constant moved by -66 to +57 µm between four
+  plates, session 8 #836 and #1047). The demo's autofocus holds Z where it is.
+* **A lock can fail to come** (``refuse_locks``; session 10, #1045 F19): the
+  first switch-on from off reads enabled and never locked until switched off,
+  the next locks as the demo's does. Assumed shape: that the first one is it.
 * **Config groups** (measured on the demo 2026-10-19, m2 §8.1). Groups and
   presets list sorted. ``defineConfig`` *merges*: it changes or adds one
   setting and keeps the others, creates a missing group, and accepts a
@@ -228,6 +240,22 @@ class FakeCore:
       ``State`` device to the position ``label`` sets the autofocus offset to
       ``offset``: a ``Stage`` device's position, or with ``device=None`` the
       AutoFocus slot's own offset; nothing is logged (#407).
+    * ``make_pixel_size_follow(device, sizes)``: ``getPixelSizeUm()`` reads the
+      size of the position the ``device`` turret is at, 0.0 for one not listed,
+      as the demo's camera does (0.25 µm at the 40x, 1.0 at the 10x, 0.5 at the
+      20x, measured 2026-12-21, #1070) where ``demo_like()`` reads one number at
+      all six positions; a core given no table still reads ``pixel_size_um``.
+    * ``make_autofocus_follow_a_law(intercept_um, um_per_unit, *, shift_um=0.0)``:
+      a locked autofocus drives Z to ``intercept + shift + um_per_unit * offset``
+      with the offset read live, as the Ti2-E's PFS does by a law that is linear
+      in the offset, per objective, with a constant that moved by -66 to +57 µm
+      between four plates of the same objective (#1047, #1070); ``shift_um`` is
+      the plate's. It sets ``autofocus_target_um``.
+    * ``refuse_locks(times)``: the next ``times`` switch-ons of the autofocus
+      from off never read locked, as with no reference in range, until the layer
+      or a Z move switches it off; the one after locks as ever (session 10, a
+      lock that never read locked, #1045 F19, #1070). Assumed shape: that the
+      first switch-on is the one refused.
     """
 
     def __init__(
