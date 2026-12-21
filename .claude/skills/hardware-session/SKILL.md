@@ -346,12 +346,16 @@ only when that note ends on `Next: /hardware-session <stand> rehearse` (*Before*
    .venv/bin/python scripts/dev/rehearse.py check <scratchpad>/checklist.md
    .venv/bin/python scripts/dev/rehearse.py lines <scratchpad>/checklist.md
    ```
-   - `rough` prints the profile (exit 3: no rough stand, so no rehearsal: stop).
+   - `rough` prints the profile, by its file's name, which is what `SMC_PROFILE` and
+     `-p` take (exit 3: no rough stand, so no rehearsal: stop).
    - `fetch` writes the newest `## Note (hardware session prep` of the stand's
      session issue (#198 for the Ti2-E, #27 for the Observer 7; `--issue N` for
      another) and prints its URL on stderr.
    - `check` prints one finding for each line that names what the tool lacks, and
-     exits 1 when there is any. A finding is **failed** at once, whoever is wrong.
+     exits 1 when there is any. A finding is **failed** at once, whoever is wrong. Its
+     last line names the fences it read as output (a language that is not a shell's:
+     a `pwsh` fence is one) and says when it read nothing: read it, a clean answer
+     over a checklist it did not read is no answer.
    - `lines` is what it read, as JSON: the ids the verdicts use (`L316`), their
      sections and their kinds (`cli`, `python`, `pc`, `plumbing`, `unknown`; the
      session classifies an `unknown` one). It reads fenced blocks and inline code

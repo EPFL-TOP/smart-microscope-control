@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -467,18 +468,31 @@ def test_the_real_tree_takes_the_lines_the_notes_use_and_refuses_one_that_is_not
     # a plugin that is not registered is a finding, not an exception
     assert "no plugin" in rh.check_real(fence("smc run no-such-plugin"))[0].problem
 
-    # the screens and the steps are read from the tool's own types, never typed twice
-    from smc.recipes import RECIPES
+    # the screens and the steps are the tool's own, read here from the tool's types and not
+    # from the function under test (a `recipe_steps()` that dropped a step, reversed them or
+    # added a screen was green when the expectation came from the same function)
+    import typing
 
-    assert "choice" in rh.tool_screens()
-    steps = rh.recipe_steps()
-    assert list(steps) == [recipe.name for recipe in RECIPES]
-    nis = steps["plate-to-nis"]
-    n = nis.index("calibrate-scan") + 1
-    assert rh.check_real(f"The `choice` screen, and step {n} (`calibrate-scan`).") == []
+    from smc.recipes import RECIPES
+    from smc.ui.tool import ToolScreen
+
+    assert rh.recipe_steps() == {
+        recipe.name: tuple(step.key for step in recipe.steps) for recipe in RECIPES
+    }
+    nis = next(r for r in RECIPES if r.name == "plate-to-nis")
+    n = [step.key for step in nis.steps].index("calibrate-scan") + 1
+    assert rh.check_real(f"step {n} (`calibrate-scan`, first time).") == []
     wrong = rh.check_real(f"step {n + 1} (`calibrate-scan`)")
     assert [f.number for f in wrong] == [1]
     assert f"step {n} of plate-to-nis" in wrong[0].problem
+
+    screens = typing.get_args(ToolScreen)
+    assert rh.tool_screens() == screens
+    for screen in screens:
+        assert rh.check_real(f"The `{screen}` screen asks.") == [], screen
+    absent = rh.check_real("The `fields` screen asks.")
+    assert [f.number for f in absent] == [1]
+    assert "fields" not in screens
 
 
 # -- the rough stand (D7) and the note (D2) -----------------------------------------
@@ -548,14 +562,15 @@ class GhStub:
         self.asked: list[int] = []
 
     def __call__(self, *args):
-        assert args[0] == "api", args
-        # a part is not the whole (FM-256): a call that does not paginate is refused
-        assert "--paginate" in args, args
-        paths = [a for a in args if a.startswith("repos/")]
+        # the whole argv, as `gh` would get it: a part is not the whole (FM-256), and
+        # `{owner}/{repo}` are the placeholders gh fills from the repository of its cwd,
+        # so another owner or repository written out is a call that reads the wrong one
+        assert args[:2] == ("api", "--paginate"), args
+        assert len(args) == 3, args
         found = re.fullmatch(
-            r"repos/[^/]+/[^/]+/issues/(\d+)/comments(\?.*)?", paths[0]
+            r"repos/\{owner\}/\{repo\}/issues/(\d+)/comments\?per_page=100", args[2]
         )
-        assert found, paths
+        assert found, args
         self.asked.append(int(found[1]))
         return self.comments_by_issue[int(found[1])]
 
@@ -571,10 +586,13 @@ def test_fetch_reads_every_page_and_takes_the_issue_from_the_stand_unless_given(
     zeiss = comment("2026-12-14T15:31:35Z", "## Note (hardware session prep): Zeiss", 2)
     stub = GhStub({198: [ti2], 27: [zeiss]})
     assert rh.fetch("nikon-ti2", stub) is ti2
+    assert rh.fetch("zeiss-observer7", stub) is zeiss  # by name: the table's two rows
     assert rh.fetch(27, stub) is zeiss
-    assert stub.asked == [198, 27]  # two different values: the layers, not one default
+    assert rh.fetch(198, stub) is ti2
+    assert stub.asked == [198, 27, 27, 198]  # two different values: not one default
     with pytest.raises(ValueError, match="--issue"):
         rh.fetch("nikon-tie", stub)
+    stub.asked.clear()
 
     # the command line: the stand's issue, unless `--issue` says another
     point = rh._load_script("smc_dev_point", rh.HERE / "point.py")
@@ -585,7 +603,7 @@ def test_fetch_reads_every_page_and_takes_the_issue_from_the_stand_unless_given(
     assert "issuecomment-1" in capsys.readouterr().err
     assert rh.main(["fetch", "nikon-ti2", "--issue", "27", "--out", str(out)]) == 0
     assert out.read_text(encoding="utf-8") == zeiss["body"]
-    assert stub.asked == [198, 27, 198, 27]
+    assert stub.asked == [198, 27]
     # a stand with no prep note on its issue is exit 1, not an empty file
     quiet = GhStub({198: [comment("2026-12-14T17:00:00Z", "## Note (design session)")]})
     monkeypatch.setattr(point, "gh_json", quiet)
@@ -593,6 +611,222 @@ def test_fetch_reads_every_page_and_takes_the_issue_from_the_stand_unless_given(
     assert not (tmp_path / "none.md").exists()
     # and a stand it does not know, with no `--issue`, is a bad call
     assert rh.main(["fetch", "nikon-tie"]) == 2
+
+
+def test_fetch_out_writes_the_note_byte_for_byte_and_stdout_gets_its_utf_8(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsysbinary: pytest.CaptureFixture[bytes],
+) -> None:
+    # a note edited in the web editor comes back with CRLF; text mode on Windows would
+    # write each \n as \r\n and the ids of the lines would count every break twice (FM-101)
+    body = "## Note (hardware session prep): a\r\nstep " + MICRO + "\r\n"
+    point = rh._load_script("smc_dev_point", rh.HERE / "point.py")
+    monkeypatch.setattr(point, "gh_json", GhStub({198: [comment("2026-12-14Z", body)]}))
+    out = tmp_path / "note.md"
+    assert rh.main(["fetch", "nikon-ti2", "--out", str(out)]) == 0
+    assert out.read_bytes() == body.encode("utf-8")
+    capsysbinary.readouterr()
+    assert rh.main(["fetch", "nikon-ti2"]) == 0
+    assert capsysbinary.readouterr().out == body.encode("utf-8")
+
+
+def test_a_broken_profile_does_not_end_the_search_and_the_answer_is_the_files_name(
+    tmp_path: Path,
+) -> None:
+    # SMC_PROFILE resolves `<name>.toml`: the answer is the file's stem, and it is not
+    # `microscope.name` (here `demo-sample-rough`, in a file of another name)
+    shutil.copy(ROOT / "profiles" / "demo-sample-rough.toml", tmp_path / "z-copy.toml")
+    (tmp_path / "a-broken.toml").write_text("not [toml\n", encoding="utf-8")
+    assert rh.rough_stand("nikon-ti2", tmp_path) == "z-copy"
+    assert (
+        rh.main(["check", str(tmp_path)]) == 2
+    )  # a folder is a bad call, not a traceback
+
+
+def test_a_file_that_is_not_utf_8_is_a_bad_call_not_a_finding(tmp_path: Path) -> None:
+    # a note saved as "ANSI" holds 0xB5 for the micro sign: exit 1 means a finding
+    path = tmp_path / "ansi.md"
+    path.write_bytes(b"smc z get \xb5\n")
+    assert rh.main(["lines", str(path)]) == 2
+    assert rh.main(["check", str(path)]) == 2
+
+
+# -- the tables that decide what a word is: each row pinned by a literal ----------------
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        *("set", "cd", "title", "chcp", "mkdir", "md", "copy", "move", "del", "type"),
+        *("dir", "if", "echo", "rem", "cls", "pause", "call", "ECHO", "@echo", "::"),
+        "# a comment",
+    ],
+)
+def test_every_plumbing_word_is_plumbing(word: str) -> None:
+    assert rh.classify(word) == "plumbing"
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        *("ver", "tasklist", "taskkill", "findstr", "git", "pip", "certutil", "dotnet"),
+        *("powershell", "pwsh", "ssh", "scp", "ipconfig", "ping", "netstat", "wmic"),
+        *("systeminfo", "reg", "sc", "net", "start", "where", "hostname", "whoami"),
+        *("icacls", "robocopy", "xcopy", "GIT"),
+    ],
+)
+def test_every_pc_word_is_a_pc_word(word: str) -> None:
+    assert rh.classify(word) == "pc"
+
+
+@pytest.mark.parametrize("word", ["smc", "smc.exe", "SMC"])
+def test_smc_in_any_spelling_is_cli(word: str) -> None:
+    assert rh.classify(word) == "cli"
+    assert rh.classify("python3") == rh.classify("python.exe") == "python"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("USERPROFILE", "PROGRAMDATA", "PROGRAMFILES", "APPDATA", "LOCALAPPDATA"),
+        *("TEMP", "TMP", "SYSTEMROOT", "SYSTEMDRIVE", "HOMEDRIVE", "HOMEPATH"),
+        *("USERNAME", "COMPUTERNAME", "PATH", "CD", "DATE", "TIME", "ERRORLEVEL"),
+        *("RANDOM", "WINDIR", "COMSPEC", "ALLUSERSPROFILE", "USERDOMAIN", "OS"),
+        *("PUBLIC", "PROCESSOR_ARCHITECTURE", "PATHEXT", "PROGRAMW6432"),
+        "COMMONPROGRAMFILES",
+    ],
+)
+def test_every_variable_cmd_sets_itself_is_not_a_finding(name: str) -> None:
+    assert run_check(fence(f"echo %{name}%", f"echo %{name.lower()}%")) == []
+
+
+@pytest.mark.parametrize(
+    "language",
+    ["bat", "cmd", "powershell", "ps1", "sh", "bash", "console", "shell", "BAT"],
+)
+def test_a_fence_in_each_shell_language_is_read_as_commands(language: str) -> None:
+    findings = run_check(fence("smc z nudge 5", lang=language))
+    assert [f.number for f in findings] == [2]
+
+
+# -- shapes of a real checklist that the first tests did not name ------------------------
+
+
+def test_a_fence_closes_on_its_own_marker_and_a_sentence_that_starts_with_ticks_is_not_one() -> (
+    None
+):
+    text = "\n".join(
+        [
+            "- ```PowerShell",
+            "  smc z nudge 1",
+            "  ```",
+            "~~~bat",
+            "smc z nudge 2",
+            "```",  # a different marker: it does not close the tilde fence
+            "smc z nudge 3",
+            "~~~",
+            "```inline``` code at the start of a sentence",  # not a fence
+            "smc z nudge 4 is prose",
+            "````bat",
+            "smc z nudge 5",
+            "```",  # shorter than the opening: it does not close it
+            "smc z nudge 6",
+            "````",
+            "smc z nudge 7 is prose too",
+        ]
+    )
+    assert statements(text) == [f"smc z nudge {n}" for n in (1, 2, 3, 5, 6)]
+
+
+def test_an_option_written_with_an_equals_sign_or_attached_or_after_a_double_dash() -> (
+    None
+):
+    found = run_check(fence("smc run goto-well --param=wel=B2"))
+    assert [f.number for f in found] == [2]
+    assert "'wel'" in found[0].problem
+    clean = fence(
+        "smc run goto-well --param=well=B2",
+        "smc doctor -pdemo",
+        "smc doctor --help",
+        "smc z --help",
+        "smc run goto-well -- --not-an-option",
+        'smc snap --out "a -b.tif" --channel BF',
+    )
+    assert run_check(clean) == []
+
+
+def test_a_pipe_outside_quotes_and_an_escaped_ampersand_split_or_do_not() -> None:
+    assert statements(fence("echo y | smc z get")) == ["smc z get"]
+    assert statements(fence("echo a ^& smc z nudge 5")) == []  # `^&` is a literal `&`
+    assert (
+        statements(fence('echo "a | smc z nudge 5"')) == []
+    )  # a pipe in quotes is not
+
+
+def test_a_cmd_line_that_ends_in_a_caret_goes_on_in_the_next_line() -> None:
+    text = fence(
+        "smc run goto-well ^",
+        "    --run-doc a.json ^",
+        "    --param wel=B2",
+        "smc z get",
+        "smc z nudge 9 ^",  # an unfinished line at the end of the fence is still read
+    )
+    lines = [line for line in rh.parse(text) if line.kind == "cli"]
+    assert [(line.number, line.text) for line in lines] == [
+        (2, "smc run goto-well --run-doc a.json --param wel=B2"),
+        (5, "smc z get"),
+        (6, "smc z nudge 9"),
+    ]
+    assert [f.number for f in run_check(text)] == [2, 6]
+
+
+def test_a_variable_set_in_prose_or_in_any_case_is_set_and_a_repeated_one_is_one_finding() -> (
+    None
+):
+    text = "\n".join(
+        [
+            "In C1 type `set W1=B2`, and the guide sends the rest.",
+            "```bat",
+            "smc run goto-well --param well=%W1%",
+            "SET W3=",
+            "set /a N=1",
+            "set /p ANSWER=Which?",
+            "echo %w3% %N% %answer%",
+            "echo %UNSET% %UNSET% %unset%",
+            "```",
+        ]
+    )
+    findings = run_check(text)
+    assert [(f.number, f.text) for f in findings] == [
+        (8, "echo %UNSET% %UNSET% %unset%")
+    ]
+
+
+def test_a_checklist_that_read_nothing_or_skipped_a_fence_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # a fence in a language that is not a shell's is output (D5), and a checklist whose
+    # commands are all in one would read clean: the line says what was not read (FM-98)
+    path = tmp_path / "pwsh.md"
+    path.write_text(fence("smc z nudge 5", lang="pwsh"), encoding="utf-8")
+    assert rh.main(["check", str(path)]) == 0
+    said = capsys.readouterr().out
+    assert "0 statements read" in said
+    assert "fences read as output: pwsh x1" in said
+    assert "nothing was read" in said
+    assert rh.main(["lines", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["fences_read_as_output"] == {"pwsh": 1}
+    mixed = tmp_path / "mixed.md"
+    mixed.write_text(
+        fence("smc z get") + fence("x", lang="text") + fence("y", lang="text"),
+        encoding="utf-8",
+    )
+    assert rh.main(["check", str(mixed)]) == 0
+    said = capsys.readouterr().out
+    assert "1 statements read" in said
+    assert "text x2" in said
+    assert "nothing was read" not in said
 
 
 # -- the command line under a console that is not UTF-8 (FM-20, FM-42) -----------------

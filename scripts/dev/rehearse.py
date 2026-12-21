@@ -99,6 +99,16 @@ CMD_VARIABLES = frozenset(
         "TIME",
         "ERRORLEVEL",
         "RANDOM",
+        "WINDIR",
+        "COMSPEC",
+        "ALLUSERSPROFILE",
+        "USERDOMAIN",
+        "OS",
+        "PUBLIC",
+        "PROCESSOR_ARCHITECTURE",
+        "PATHEXT",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
     ]
 )
 
@@ -336,13 +346,31 @@ def _inline_lines(span: str, number: int, section: str) -> list[Line]:
 class _Scan:
     lines: list[Line]
     prose: list[tuple[int, str]]  # (number, text) of every line outside a fence
+    # (number, NAME) of a variable that an inline span tells the operator to set: it is
+    # no Line (D5 drops a `set X=Y&&` prefix) but it is set for the lines after it
+    inline_sets: list[tuple[int, str]]
+    # (number, language) of every fence read as output, so that a checklist whose
+    # commands are in a fence of a language that is not listed is not read as clean
+    skipped: list[tuple[int, str]]
 
 
 def _scan(text: str) -> _Scan:
     lines: list[Line] = []
     prose: list[tuple[int, str]] = []
+    inline_sets: list[tuple[int, str]] = []
+    skipped: list[tuple[int, str]] = []
     section = ""
     fence: tuple[str, int, bool] | None = None  # (character, length, holds commands)
+    carry: tuple[int, str] | None = (
+        None  # a cmd line that ends in `^` goes on in the next
+    )
+
+    def flush() -> None:
+        nonlocal carry
+        if carry is not None:
+            lines.extend(_fence_lines(carry[1], carry[0], section))
+            carry = None
+
     for number, raw in enumerate(text.splitlines(), start=1):
         found = _FENCE.match(raw)
         if found is not None and "`" in found["rest"]:
@@ -350,7 +378,10 @@ def _scan(text: str) -> _Scan:
         if fence is None:
             if found is not None:
                 ticks = found["ticks"]
-                fence = (ticks[0], len(ticks), found["lang"].lower() in COMMAND_LANGS)
+                language = found["lang"].lower()
+                fence = (ticks[0], len(ticks), language in COMMAND_LANGS)
+                if language not in COMMAND_LANGS:
+                    skipped.append((number, language))
                 continue
             heading = _HEADING.match(raw)
             if heading is not None:
@@ -359,7 +390,12 @@ def _scan(text: str) -> _Scan:
                 section = label["label"].strip()
             prose.append((number, raw))
             for span in _SPAN.finditer(raw):
-                lines.extend(_inline_lines(span[2].strip(), number, section))
+                body = span[2].strip()
+                lines.extend(_inline_lines(body, number, section))
+                if body.lower().startswith("set "):
+                    inline_sets.extend(
+                        (number, m[1].upper()) for m in _SET.finditer(body)
+                    )
             continue
         char, size, commands = fence
         if (
@@ -369,10 +405,20 @@ def _scan(text: str) -> _Scan:
             and found["ticks"][0] == char
             and len(found["ticks"]) >= size
         ):
+            flush()
             fence = None
         elif commands and raw.strip():
-            lines.extend(_fence_lines(raw.strip(), number, section))
-    return _Scan(lines, prose)
+            command = raw.strip()
+            start = number
+            if carry is not None:
+                start, command = carry[0], f"{carry[1]} {command}"
+                carry = None
+            if command.endswith("^") and not command.endswith("^^"):
+                carry = (start, command[:-1].rstrip())
+            else:
+                lines.extend(_fence_lines(command, start, section))
+    flush()
+    return _Scan(lines, prose, inline_sets, skipped)
 
 
 def parse(text: str) -> list[Line]:
@@ -601,19 +647,28 @@ def check(
         return answer
 
     # cmd expands %NAME% when it reads a line, before the line runs: a `set` on the same
-    # line is not there yet, so a name is known from the next line on.
-    known = {name.upper() for name in CMD_VARIABLES}
-    pending: set[str] = set()
-    current = 0
+    # line is not there yet, so a name is known from the next line on. The first line
+    # that sets a name is a command's, or an inline span's that tells the operator to.
+    first_set: dict[str, int] = {}
+    for number, name in [
+        *scan.inline_sets,
+        *(
+            (ln.number, m[1].upper())
+            for ln in scan.lines
+            for m in _SET.finditer(ln.text)
+        ),
+    ]:
+        first_set[name] = min(number, first_set.get(name, number))
+    builtin = {name.upper() for name in CMD_VARIABLES}
     for line in scan.lines:
-        if line.number != current:
-            known |= pending
-            pending = set()
-            current = line.number
         seen: set[str] = set()
         for found in _VARIABLE.finditer(line.text):
             name = found[1].upper()
-            if name not in known and name not in seen:
+            if (
+                name not in builtin
+                and first_set.get(name, line.number) >= line.number
+                and name not in seen
+            ):
                 seen.add(name)
                 findings.append(
                     Finding(
@@ -623,7 +678,6 @@ def check(
                         f"(write 'set {found[1]}=' first: cmd passes it as typed)",
                     )
                 )
-        pending.update(m[1].upper() for m in _SET.finditer(line.text))
         if line.kind == "cli":
             problem = _check_cli(_tokens(line.text)[1:], cli, params_of)
             if problem:
@@ -692,12 +746,15 @@ def check_real(text: str) -> list[Finding]:
 
 
 def rough_stand(stand: str, folder: Path) -> str | None:
-    """The profile in ``folder`` whose ``[rough].like`` is ``stand``, by its microscope name.
+    """The profile in ``folder`` whose ``[rough].like`` is ``stand``, by its file's name.
 
     ``demo-sample-rough`` has ``like = "nikon-ti2"`` and no other profile has a
     ``[rough]`` table (measured 2026-12-21). The Zeiss's stand, when it lands with
     ``like = "zeiss-observer7"``, is found with no edit here (D7). A profile that does
-    not load is skipped: one broken file does not end the search (FM-98).
+    not load is skipped: one broken file does not end the search (FM-98). The answer
+    is the file's stem, which is what ``SMC_PROFILE`` and ``-p`` resolve (``<dir>/<name>.toml``),
+    and not ``microscope.name``: the two are equal in every profile today, and the stem
+    is the one the skill gives to ``SMC_PROFILE``.
     """
     from smc.hardware.profile import Profile, ProfileError
 
@@ -707,7 +764,7 @@ def rough_stand(stand: str, folder: Path) -> str | None:
         except ProfileError:
             continue
         if profile.rough is not None and profile.rough.like == stand:
-            return str(profile.microscope.name)
+            return path.stem
     return None
 
 
@@ -835,7 +892,9 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     body = str(note.get("body") or "")
     _say(f"note: {note.get('html_url', '')} ({note.get('created_at', '')})", sys.stderr)
     if args.out:
-        Path(args.out).write_text(body, encoding="utf-8")
+        # bytes, not write_text: on Windows text mode turns each \n into \r\n, so a note
+        # that already has CRLF would come back with \r\r\n and every line twice (FM-101)
+        Path(args.out).write_bytes(body.encode("utf-8"))
     else:
         sys.stdout.buffer.write(body.encode("utf-8"))
         sys.stdout.buffer.flush()
@@ -843,31 +902,56 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 
 
 def _cmd_lines(args: argparse.Namespace) -> int:
-    lines = parse(_read(args.file))
+    text = _read(args.file)
+    lines = parse(text)
     kinds: dict[str, int] = {}
     for line in lines:
         kinds[line.kind] = kinds.get(line.kind, 0) + 1
     document = {
         "count": len(lines),
         "kinds": kinds,
+        "fences_read_as_output": _skipped_counts(_scan(text)),
         "lines": [vars(line) for line in lines],
     }
     _say(json.dumps(document, indent=1, ensure_ascii=True))
     return 0
 
 
+def _skipped_counts(scan: _Scan) -> dict[str, int]:
+    """``{language: how many fences}`` read as output, not as commands (D5)."""
+    counts: dict[str, int] = {}
+    for _, language in scan.skipped:
+        counts[language] = counts.get(language, 0) + 1
+    return counts
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     text = _read(args.file)
     findings = check_real(text)
+    scan = _scan(text)
+    # A fence in a language that is not a shell's is output, and a checklist whose commands
+    # are all in one (```pwsh) reads clean: the line says what was not read (FM-98).
+    skipped = _skipped_counts(scan)
+    skipped_note = (
+        "; fences read as output: "
+        + ", ".join(
+            f"{name or 'no language'} x{n}" for name, n in sorted(skipped.items())
+        )
+        if skipped
+        else ""
+    )
     if not findings:
-        statements = parse(text)
-        smc = sum(1 for line in statements if line.kind == "cli")
-        _say(f"ok: {len(statements)} statements read, {smc} of smc, no finding")
+        smc = sum(1 for line in scan.lines if line.kind == "cli")
+        empty = "; nothing was read: is this a checklist?" if not scan.lines else ""
+        _say(
+            f"ok: {len(scan.lines)} statements read, {smc} of smc, no finding"
+            f"{skipped_note}{empty}"
+        )
         return 0
     for finding in findings:
         _say(f"L{finding.number}: {finding.text}")
         _say(f"    {finding.problem}")
-    _say(f"{len(findings)} finding(s)")
+    _say(f"{len(findings)} finding(s){skipped_note}")
     return 1
 
 
@@ -883,6 +967,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_check(args)
     except (FileNotFoundError, IsADirectoryError, PermissionError) as exc:
         _say(f"rehearse.py: {exc.filename or exc}: {exc.strerror or exc}", sys.stderr)
+        return 2
+    except UnicodeDecodeError as exc:
+        # a note saved as "ANSI" (cp1252) or redirected through PowerShell 5.1 (UTF-16):
+        # a bad file is exit 2, and exit 1 stays what it says, a finding
+        _say(
+            f"rehearse.py: the file is not UTF-8 ({exc.reason}): use fetch --out",
+            sys.stderr,
+        )
         return 2
 
 
