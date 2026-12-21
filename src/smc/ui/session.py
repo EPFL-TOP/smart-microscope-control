@@ -120,10 +120,12 @@ from smc.plugins.slots import (
     ScanPlanResult,
     ScanResult,
     WellGeometry,
+    WellObjectsResult,
 )
 from smc.plugins.slots.plate import (
     PlateOrientation,
 )
+from smc.plugins.well_objects.plugin import WellObjectsParams
 from smc.recipes import (
     PLATE_TO_NIS,
     Ask,
@@ -167,6 +169,7 @@ from smc.run import (
     WellMosaicRecord,
     append_recipe_event,
     write_marks,
+    write_proposed_marks,
 )
 from smc.run.document import RecipeEventKind
 from smc.run.files import (
@@ -215,7 +218,13 @@ from smc.ui.guide import (
     turret_position,
     usual_orientation,
 )
-from smc.ui.marks import MAX_MARKS, NO_FRAME_HERE, TOO_MANY_MARKS, new_mark
+from smc.ui.marks import (
+    MAX_MARKS,
+    NO_FRAME_HERE,
+    TOO_MANY_MARKS,
+    adopt_proposals,
+    new_mark,
+)
 from smc.ui.plate_folder import FrameBasis
 from smc.ui.well_choice import (
     BAND_NOT_VALID,
@@ -6068,6 +6077,13 @@ class StandSession:
         ended = self._run_plugin(
             plugin, prepared.entry, prepared.parsed, event, preset, resume=resume
         )
+        if (
+            action.proposes_marks
+            and not self._dry_run
+            and ended.status == "done"
+            and not ended.stopped_by_stop
+        ):
+            self._adopt_proposals()
         return _ended_how(ended), ended.outcome
 
     def _recipe_calibrate_into(
@@ -6416,13 +6432,14 @@ class StandSession:
 
         The mark lies on the field of the well's mosaic under the point and takes the Z the map's
         scan read with that field's frame: off every field, or on a frame with no Z, nothing is
-        marked (``NO_FRAME_HERE``), and nor is a point once ``MAX_MARKS`` are placed
-        (``TOO_MANY_MARKS``). Refused while an activity other than ``live`` goes, whose
-        plugin writes the document then (``_write_marks``).
+        marked (``NO_FRAME_HERE``), and nor is a point once ``MAX_MARKS`` ticked marks are
+        placed (``TOO_MANY_MARKS``: the cap counts the ticked ones, a proposal waiting for its
+        tick is not one yet, timelapse D48). The mark is born ticked. Refused while an activity
+        other than ``live`` goes, whose plugin writes the document then (``_write_marks``).
         """
 
         def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
-            if len(doc.marks) >= MAX_MARKS:
+            if sum(mark.ticked for mark in doc.marks) >= MAX_MARKS:
                 return TOO_MANY_MARKS.format(n=MAX_MARKS)
             field = self._field_under(doc, well, x_um, y_um)
             mark = new_mark(
@@ -6457,6 +6474,121 @@ class StandSession:
             return kept, f"{name} removed"
 
         return self._write_marks(change)
+
+    def tick_mark(self, name: str, ticked: bool) -> str:
+        """Tick or untick the mark ``name``: the time-lapse images the ticked ones; the line (timelapse D48, D53).
+
+        Read fresh under the writer's lock, as every change of the marks is (FM-151, FM-169): a
+        mark another tab removed is ``{name} is not a mark of this plate`` and nothing is
+        written. The 49th tick is refused with ``TOO_MANY_MARKS`` (the cap counts the ticked
+        marks). A tick that changes nothing writes nothing and says the same line. Refused as
+        ``place_mark`` is, while an activity other than ``live`` goes.
+        """
+        line = f"{name} will be imaged" if ticked else f"{name} will not be imaged"
+
+        def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
+            mark = next((m for m in doc.marks if m.name == name), None)
+            if mark is None:
+                return f"{name} is not a mark of this plate"
+            if mark.ticked == ticked:
+                return line
+            if ticked and sum(m.ticked for m in doc.marks) >= MAX_MARKS:
+                return TOO_MANY_MARKS.format(n=MAX_MARKS)
+            return (
+                tuple(
+                    m.model_copy(update={"ticked": ticked}) if m is mark else m
+                    for m in doc.marks
+                ),
+                line,
+            )
+
+        return self._write_marks(change)
+
+    def _adopt_proposals(self) -> None:
+        """Write the objects ``well-objects`` found as the document's marks, unticked, and name the attempt (timelapse D47).
+
+        The session is the marks' one writer (D26): the plugin returns its objects and this
+        writes them, under ``_lock`` with the document read fresh, as ``_write_marks`` does. It
+        skips that method's refusal on purpose: the activity that goes is this run's own end,
+        and nobody else writes the document at that moment. A second writer that skipped the
+        refusal elsewhere would race a plugin's stage write.
+
+        The record is read as data (FM-125): a result that does not validate, a record that is
+        stale or not ``done``, or a document that cannot be read adopts nothing and says so in
+        the log by its text (FM-98). A write that fails leaves ``marks_proposed_from`` as it
+        was, so that the recipe's step finds the proposal not adopted (``PROPOSALS_AGAIN``) and
+        *Try again* runs it again. The marks the operator placed or ticked are never dropped
+        (``adopt_proposals``).
+        """
+        with self._lock:
+            path = self._run_doc
+            doc, unreadable = self.document()
+            if unreadable is not None:
+                log.warning(
+                    "the proposals were not adopted: run document: %s",
+                    _flat(unreadable),
+                )
+                return
+            record = doc.provider("well-objects")
+            problem = self.unusable(doc, "well-objects")
+            result: WellObjectsResult | None = None
+            params = WellObjectsParams.model_validate({})
+            if record is None or record.result is None:
+                problem = problem or "it holds no result"
+            elif problem is None:
+                try:
+                    result = WellObjectsResult.model_validate(record.result)
+                    params = WellObjectsParams.model_validate(record.params)
+                except ValidationError as exc:
+                    first = exc.errors()[0]
+                    where = ".".join(str(part) for part in first["loc"])
+                    problem = _flat(f"{where}: {first['msg']}")
+            if record is None or result is None or problem:
+                log.warning(
+                    "the proposals were not adopted: well-objects: %s",
+                    problem or "no record",
+                )
+                return
+            marks, counts = adopt_proposals(
+                doc.marks,
+                doc.marks_given,
+                result.objects,
+                frames=_map_frames(doc),
+                fields=lambda well, x_um, y_um: self._field_under(
+                    doc, well, x_um, y_um
+                ),
+                merge_um=params.merge_um,
+            )
+            try:
+                written = write_proposed_marks(path, marks, record.attempt)
+            except RunDocumentError as exc:
+                log.warning(
+                    "the proposals were not adopted: the marks were not written: %s",
+                    " ".join(exc.reason.split()),
+                )
+                return
+            self._remember_marks(path, written)
+        log.info(
+            "%d proposed objects adopted as marks (%d unticked proposals of before dropped, "
+            "%d left out near a mark, %d on no field or no Z)",
+            counts["added"],
+            counts["dropped"],
+            counts["near"],
+            counts["off_field"],
+        )
+
+    def _remember_marks(self, path: Path, written: RunDocument) -> None:
+        """File the marks just written under the stamp of their file, so that the next tick reads none again (FM-145); the caller holds ``_lock``."""
+        try:
+            status = path.stat()
+        except OSError:
+            self._marks_read = None
+        else:
+            self._marks_read = (
+                path,
+                (status.st_mtime_ns, status.st_size),
+                written.marks,
+            )
 
     def goto_point(self, x_um: float, y_um: float, z_um: float | None) -> None:
         """Drive the stage to the point and its Z with ``goto-point``, an activity like *Go to* (timelapse D25).
@@ -6503,16 +6635,7 @@ class StandSession:
             except RunDocumentError as exc:
                 # The text, never the error (FM-98).
                 return f"the marks were not changed: {' '.join(exc.reason.split())}"
-            try:
-                status = path.stat()
-            except OSError:
-                self._marks_read = None
-            else:
-                self._marks_read = (
-                    path,
-                    (status.st_mtime_ns, status.st_size),
-                    written.marks,
-                )
+            self._remember_marks(path, written)
         log.info("%s", line)
         return line
 

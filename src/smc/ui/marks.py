@@ -16,29 +16,46 @@ Two rules carry a decision:
   time-lapse's skeleton (D4), so a mark's Z is the one the map's scan read back with the frame
   it lies in. A point off every frame, or on a frame the scan read no Z for, is not marked: a
   Z made up there would send the stage to a plane nobody focused.
+
+Version 3 adds what the proposals of ``well-objects`` need (timelapse §4.4): ``adopt_proposals``
+turns the plugin's objects into marks the operator has not ticked yet (D47), ``neighbour`` is the
+Next and Previous of the marks screen (D52) and ``thumbnail`` the crop of a card of its sheet
+(D53). Pure like the rest: arrays and plain values in, so that the tests reach every case.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
-from typing import Final
+from collections.abc import Callable, Mapping, Sequence
+from typing import Final, Literal
 
-from smc.plugins.slots import ScanFrame
+import numpy as np
+import numpy.typing as npt
+from PIL import Image
+
+from smc.data.draw import Canvas
+from smc.plugins.slots import ScanFrame, WellObject
 from smc.run import Mark, MosaicField
 from smc.ui.frames import SPOT_RADIUS_PX
+from smc.ui.plate_drawing import MapFlips
 from smc.ui.tool import LABEL_END_LIVE
+from smc.ui.well_mosaic import drawn_point
 
 __all__ = [
     "GOTO_MARK_DURING_LIVE",
     "MARK_RADIUS_PX",
     "MAX_MARKS",
     "NO_FRAME_HERE",
+    "THUMB_PX",
+    "THUMB_SIDE_UM",
     "TOO_MANY_MARKS",
+    "adopt_proposals",
     "field_z_um",
     "mark_near",
+    "neighbour",
     "new_mark",
     "next_mark_name",
+    "thumbnail",
 ]
 
 #: A click this close to a mark, in screen pixels of the drawn picture, is on it (D27): about
@@ -54,11 +71,18 @@ NO_FRAME_HERE: Final = "No frame of the scan here: mark on an imaged part of the
 #: a refusal in the plugin's words that no screen can undo (FM-236's shape).
 MAX_MARKS: Final = 48
 
-#: What the line says of a click that would be the next mark past ``MAX_MARKS``.
+#: What the line says of a click that would be the next mark past ``MAX_MARKS``, or a tick
+#: that would make the 49th ticked one (D48: the cap counts the ticked marks).
 TOO_MANY_MARKS: Final = (
     "{n} marks are the most a time-lapse takes: click a mark to remove it before "
     "marking another object"
 )
+
+#: The side of a card's crop of the well's picture, in micrometres (D53): a 10x field at the
+#: Zeiss is about 1300 um, so the card shows the field the stage will image and a margin.
+THUMB_SIDE_UM: Final = 1600.0
+#: The side of a card's image, in pixels.
+THUMB_PX: Final = 120
 
 #: A click on a mark with Drive on while Live goes: the stand is the operator's until they end
 #: it (m5 §5.2), so the drive is refused with what to press, as a click on the map's well is
@@ -139,3 +163,123 @@ def new_mark(
         z_um=z_um,
         field=field.name,
     )
+
+
+def adopt_proposals(
+    marks: Sequence[Mark],
+    given: Mapping[str, int],
+    objects: Sequence[WellObject],
+    *,
+    frames: Sequence[ScanFrame],
+    fields: Callable[[str, float, float], MosaicField | None],
+    merge_um: float,
+) -> tuple[tuple[Mark, ...], dict[str, int]]:
+    """The marks after the objects of ``well-objects`` are proposed: the new ones unticked, the operator's untouched (timelapse D47).
+
+    The marks that were proposed and never ticked are dropped first: an older proposal nobody
+    chose is replaced, not piled on. A mark the operator placed (``proposed`` false) or ticked
+    is **never** dropped. Each object, in the record's order, becomes a mark with ``proposed``
+    true and ``ticked`` false, named by ``next_mark_name`` from ``given`` (a name is never given
+    twice, removed marks included), on the field ``fields(well, x_um, y_um)`` finds and with that
+    field's Z: the rule of ``new_mark``, so that a proposed mark has the Z a click at the same
+    point would give (D24). An object is left out when a mark kept lies within ``merge_um`` of it
+    in its well (it is that mark, placed by hand, or already chosen), and when it lies on no
+    field or on a frame with no Z.
+
+    Returns:
+        The marks, and how many were ``added``, ``dropped`` (the unticked proposals of before),
+        left out as ``near`` a kept mark and left out as ``off_field``: for the line the session
+        logs, since a proposal that vanished is otherwise a silence.
+    """
+    kept = [mark for mark in marks if not (mark.proposed and not mark.ticked)]
+    counts = {
+        "added": 0,
+        "dropped": len(marks) - len(kept),
+        "near": 0,
+        "off_field": 0,
+    }
+    taken = dict(given)
+    for found in objects:
+        field = fields(found.well, found.x_um, found.y_um)
+        z_um = None if field is None else field_z_um(frames, field.name)
+        if field is None or z_um is None:
+            counts["off_field"] += 1
+            continue
+        if mark_near(kept, found.well, found.x_um, found.y_um, merge_um) is not None:
+            counts["near"] += 1
+            continue
+        name = next_mark_name(found.well, taken)
+        taken[found.well] = taken.get(found.well, 0) + 1
+        kept.append(
+            Mark(
+                name=name,
+                well=found.well,
+                x_um=found.x_um,
+                y_um=found.y_um,
+                z_um=z_um,
+                field=field.name,
+                ticked=False,
+                proposed=True,
+            )
+        )
+        counts["added"] += 1
+    return tuple(kept), counts
+
+
+def neighbour(
+    order: Sequence[str], current: str | None, step: Literal[-1, 1]
+) -> str | None:
+    """The name Next (``step`` 1) or Previous (``-1``) goes to from ``current`` in ``order`` (timelapse D52).
+
+    The first name when ``current`` is ``None`` or is gone from the list (a mark removed in
+    another tab): the visit starts at the beginning, whichever button was pressed. ``None`` past
+    an end, and for an empty list: the buttons do not wrap, and the caller says which end it is.
+    """
+    if not order:
+        return None
+    if current is None or current not in order:
+        return order[0]
+    index = order.index(current) + step
+    return order[index] if 0 <= index < len(order) else None
+
+
+def thumbnail(
+    grey: npt.NDArray[np.uint8],
+    canvas: Canvas,
+    flips: MapFlips,
+    x_um: float,
+    y_um: float,
+    *,
+    side_um: float = THUMB_SIDE_UM,
+    out_px: int = THUMB_PX,
+) -> npt.NDArray[np.uint8]:
+    """The crop of a well's picture centred on a stage point, ``out_px`` pixels square (timelapse D53).
+
+    ``grey`` is the picture **as drawn** (``drawn_grey``: flipped as the map is), so that the
+    card shows the object as the mosaic beside it does; the point is placed on it by
+    ``drawn_point`` with the same flips. The crop is ``side_um`` wide, the part past the
+    picture's edge is black (an object near the wall has the wall's side of its card dark, and
+    is never drawn from another place), and it is reduced to ``out_px`` by block means.
+
+    Raises:
+        ValueError: ``side_um`` or ``out_px`` is not positive.
+    """
+    if not (side_um > 0.0 and out_px >= 1):
+        raise ValueError(
+            f"a thumbnail needs a side above 0 and a size of at least 1 pixel, got "
+            f"{side_um!r} um and {out_px!r} px"
+        )
+    rows, cols = grey.shape
+    row, col = drawn_point(canvas, flips, x_um, y_um)
+    side_px = max(1, round(side_um / canvas.um_per_px))
+    top = round(row - side_px / 2.0)
+    left = round(col - side_px / 2.0)
+    crop = np.zeros((side_px, side_px), dtype=np.uint8)
+    row_lo, row_hi = max(top, 0), min(top + side_px, rows)
+    col_lo, col_hi = max(left, 0), min(left + side_px, cols)
+    if row_lo < row_hi and col_lo < col_hi:
+        crop[row_lo - top : row_hi - top, col_lo - left : col_hi - left] = grey[
+            row_lo:row_hi, col_lo:col_hi
+        ]
+    reduced = Image.fromarray(crop).resize((out_px, out_px), Image.Resampling.BOX)
+    return np.ascontiguousarray(np.asarray(reduced, dtype=np.uint8))

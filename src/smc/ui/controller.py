@@ -2068,6 +2068,14 @@ class PlatePage:
             return self._session.remove_mark(near.name)
         return self._session.place_mark(well, x_um, y_um)
 
+    def tick_mark(self, name: str, ticked: bool) -> str:
+        """Tick or untick the mark ``name``: the time-lapse images the ticked ones; the line (timelapse D48, D53).
+
+        The session reads the marks again at the call and refuses a name that is gone (FM-169):
+        a card of a mark another tab removed says so and changes nothing.
+        """
+        return self._session.tick_mark(name, ticked)
+
     def goto_mark(self, name: str) -> None:
         """Drive the stage to the mark ``name``, its X, Y and Z, with ``goto-point`` (D3, D25).
 

@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
-from smc.plugins.slots import ScanFrame
+from smc.data.draw import Canvas
+from smc.plugins.slots import ScanFrame, WellObject
 from smc.run import Mark, MosaicField
 from smc.ui.marks import (
     MARK_RADIUS_PX,
+    adopt_proposals,
     field_z_um,
     mark_near,
+    neighbour,
     new_mark,
     next_mark_name,
+    thumbnail,
 )
+from smc.ui.plate_drawing import MapFlips
+from smc.ui.well_mosaic import drawn_point, picture_point
 
 
 def _mark(name: str, x_um: float = 0.0, y_um: float = 0.0) -> Mark:
@@ -128,3 +135,210 @@ def test_the_cap_on_marks_is_the_time_lapses_cap_on_positions() -> None:
     )
     assert limit == MAX_MARKS
     assert TOO_MANY_MARKS.format(n=MAX_MARKS).startswith(f"{limit} marks")
+
+
+# --- the proposals of well-objects become marks (timelapse §4.4 D47) -----------------------
+
+
+def _object(well: str, x_um: float, y_um: float) -> WellObject:
+    return WellObject(well=well, x_um=x_um, y_um=y_um, diameter_um=400.0, depth=0.8)
+
+
+def _everywhere(field: MosaicField | None = None):  # type: ignore[no-untyped-def]
+    found = field or _field("B2_0000")
+    return lambda _well, _x, _y: found
+
+
+FRAMES = [_frame("B2_0000", 12.5), _frame("B3_0000", -3.0, well="B3")]
+
+
+def test_a_proposal_becomes_an_unticked_proposed_mark_with_its_fields_z() -> None:
+    marks, counts = adopt_proposals(
+        (),
+        {},
+        [_object("B2", 100.0, 200.0), _object("B3", -50.0, 80.0)],
+        frames=FRAMES,
+        fields=lambda well, _x, _y: _field(f"{well}_0000"),
+        merge_um=700.0,
+    )
+
+    assert [m.name for m in marks] == ["B2_1", "B3_1"]
+    first, second = marks
+    assert (first.x_um, first.y_um, first.z_um, first.field) == (
+        100.0,
+        200.0,
+        12.5,
+        "B2_0000",
+    )
+    assert second.z_um == -3.0
+    assert all(m.proposed and not m.ticked for m in marks)
+    assert counts == {"added": 2, "dropped": 0, "near": 0, "off_field": 0}
+
+
+def test_new_proposals_drop_the_old_unticked_ones_and_keep_ticked_and_placed_marks() -> (
+    None
+):
+    placed = _mark("B2_1", 0.0, 0.0)  # a click's: ticked, not proposed
+    ticked = _mark("B2_2", 3000.0, 0.0).model_copy(update={"proposed": True})
+    waiting = _mark("B2_3", -3000.0, 0.0).model_copy(
+        update={"proposed": True, "ticked": False}
+    )
+    unticked_placed = _mark("B2_4", 0.0, 3000.0).model_copy(update={"ticked": False})
+
+    marks, counts = adopt_proposals(
+        (placed, ticked, waiting, unticked_placed),
+        {"B2": 4},
+        [_object("B2", -3000.0, 0.0), _object("B2", 0.0, -3000.0)],
+        frames=FRAMES,
+        fields=_everywhere(),
+        merge_um=700.0,
+    )
+
+    names = [m.name for m in marks]
+    # The operator's four stay; the old waiting proposal B2_3 is gone, and the object at its
+    # place is proposed again under a new name (a name never designates two places).
+    assert names[:3] == ["B2_1", "B2_2", "B2_4"]
+    assert "B2_3" not in names
+    assert names[3:] == ["B2_5", "B2_6"]
+    assert counts["dropped"] == 1
+    assert counts["added"] == 2
+    assert marks[0] == placed
+    assert marks[1] == ticked
+    assert marks[2] == unticked_placed
+
+
+def test_a_proposal_within_merge_um_of_a_kept_mark_is_not_added() -> None:
+    placed = _mark("B2_1", 0.0, 0.0)
+    marks, counts = adopt_proposals(
+        (placed,),
+        {"B2": 1},
+        [
+            _object("B2", 300.0, 400.0),  # 500 um from the placed mark: within 700
+            _object("B2", 1000.0, 0.0),  # 1000 um: apart
+            _object("B2", 1200.0, 0.0),  # 200 um from the proposal just added
+            _object("B3", 100.0, 0.0),  # another well's mark is no neighbour
+        ],
+        frames=FRAMES,
+        fields=lambda well, _x, _y: _field(f"{well}_0000"),
+        merge_um=700.0,
+    )
+
+    assert [(m.well, m.x_um) for m in marks] == [
+        ("B2", 0.0),
+        ("B2", 1000.0),
+        ("B3", 100.0),
+    ]
+    assert counts["near"] == 2
+    assert counts["added"] == 2
+
+
+def test_a_proposal_off_every_field_or_on_a_frame_with_no_z_is_not_added() -> None:
+    nowhere = lambda _w, _x, _y: None  # noqa: E731
+    marks, counts = adopt_proposals(
+        (), {}, [_object("B2", 0.0, 0.0)], frames=FRAMES, fields=nowhere, merge_um=700.0
+    )
+    assert marks == ()
+    assert counts["off_field"] == 1
+
+    no_z = [_frame("B2_0000", None)]
+    marks, counts = adopt_proposals(
+        (),
+        {},
+        [_object("B2", 0.0, 0.0)],
+        frames=no_z,
+        fields=_everywhere(),
+        merge_um=700.0,
+    )
+    assert marks == ()
+    assert counts["off_field"] == 1
+
+
+def test_a_proposal_takes_the_z_a_click_at_the_same_point_would() -> None:
+    # D24: one field rule and one Z rule, so that a proposed mark is where a clicked one is.
+    field = _field("B2_0000")
+    clicked = new_mark("B2", 10.0, 20.0, field=field, frames=FRAMES, given={})
+    proposed, _ = adopt_proposals(
+        (),
+        {},
+        [_object("B2", 10.0, 20.0)],
+        frames=FRAMES,
+        fields=_everywhere(field),
+        merge_um=700.0,
+    )
+    assert clicked is not None
+    assert (proposed[0].z_um, proposed[0].field) == (clicked.z_um, clicked.field)
+
+
+# --- Next and Previous (D52) -----------------------------------------------------------------
+
+
+def test_next_and_previous_start_at_the_first_and_stop_at_the_ends() -> None:
+    order = ["B2_1", "B2_2", "B3_1"]
+    # Nothing current, or a current mark that is gone: the first, whichever button.
+    assert neighbour(order, None, 1) == "B2_1"
+    assert neighbour(order, None, -1) == "B2_1"
+    assert neighbour(order, "B9_9", 1) == "B2_1"
+    assert neighbour(order, "B2_1", 1) == "B2_2"
+    assert neighbour(order, "B2_2", 1) == "B3_1"
+    assert neighbour(order, "B3_1", -1) == "B2_2"
+    # No wrapping: past an end there is no mark, and an empty list has none at all.
+    assert neighbour(order, "B3_1", 1) is None
+    assert neighbour(order, "B2_1", -1) is None
+    assert neighbour([], None, 1) is None
+    assert neighbour(["B2_1"], "B2_1", 1) is None
+
+
+# --- the card's crop (D53) -------------------------------------------------------------------
+
+#: 10 um a pixel on a 400 x 300 pixel picture whose top left corner is at (-2000, 1500) um.
+CANVAS = Canvas(
+    x_min_um=-2000.0, y_max_um=1500.0, um_per_px=10.0, width_px=400, height_px=300
+)
+
+
+def _picture() -> np.ndarray:
+    grey = np.full((300, 400), 50, dtype=np.uint8)
+    return grey
+
+
+@pytest.mark.parametrize("flip_x", [False, True])
+@pytest.mark.parametrize("flip_y", [False, True])
+def test_the_thumbnail_is_centred_on_the_mark_under_each_flip_and_black_past_the_picture(
+    flip_x: bool, flip_y: bool
+) -> None:
+    flips = MapFlips(x=flip_x, y=flip_y)
+    x_um, y_um = 300.0, -200.0
+    row, col = drawn_point(CANVAS, flips, x_um, y_um)
+    grey = _picture()
+    # A bright 9 x 9 spot where the drawn picture holds the mark.
+    grey[int(row) - 4 : int(row) + 5, int(col) - 4 : int(col) + 5] = 250
+
+    crop = thumbnail(grey, CANVAS, flips, x_um, y_um, side_um=1000.0, out_px=50)
+
+    assert crop.shape == (50, 50)
+    assert crop.dtype == np.uint8
+    # The spot is in the middle of the card, whatever the flips.
+    ys, xs = np.nonzero(crop >= 150)
+    assert abs(ys.mean() - 24.5) <= 1.5
+    assert abs(xs.mean() - 24.5) <= 1.5
+    # Inside the picture the card is the picture's grey: nothing black.
+    assert crop.min() >= 40
+
+    # A mark 10 pixels in from the drawn picture's top left corner (whichever stage point the
+    # flips put there): the card's first 40 of 100 source pixels, 20 of its 50, are past the
+    # picture's edge, above and to the left, and black; the rest is the picture's.
+    corner_x, corner_y = picture_point(CANVAS, flips, 10 * 10.0, 10 * 10.0)
+    edge = thumbnail(
+        _picture(), CANVAS, flips, corner_x, corner_y, side_um=1000.0, out_px=50
+    )
+    assert (edge[:20, :] == 0).all()
+    assert (edge[:, :20] == 0).all()
+    assert (edge[20:, 20:] == 50).all()
+
+
+def test_the_thumbnail_refuses_a_side_or_size_that_is_not_positive() -> None:
+    for side, size in ((0.0, 50), (-5.0, 50), (100.0, 0)):
+        with pytest.raises(ValueError, match="thumbnail"):
+            thumbnail(
+                _picture(), CANVAS, MapFlips(), 0.0, 0.0, side_um=side, out_px=size
+            )
