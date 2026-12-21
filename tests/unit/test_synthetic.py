@@ -771,6 +771,45 @@ def test_blur_grows_with_distance_from_focus() -> None:
     assert float(frame_at(40.0).mean()) == pytest.approx(float(sharp.mean()), abs=1.0)
 
 
+def test_render_blur_follows_um_per_blur_px() -> None:
+    # A depth of field per objective (m1 section 8 D9, #1070): the blur in pixels is
+    # |z| / um_per_blur_px, so the same blur comes at 3 um per pixel of blur from a
+    # third of the distance the default's 10 um needs.
+    sample = PlateSample(well_level=1000.0, plastic_level=1000.0, noise_std=0.0)
+
+    def frame(z_um: float, um_per_blur_px: float | None = None) -> np.ndarray:
+        options = {} if um_per_blur_px is None else {"um_per_blur_px": um_per_blur_px}
+        return sample.render(
+            0.0, 0.0, z_um, shape=(128, 128), pixel_size_um=1.0, **options
+        )
+
+    # 2 px of blur three ways.
+    two_px = frame(20.0)
+    assert np.array_equal(frame(6.0, um_per_blur_px=3.0), two_px)
+    assert np.array_equal(frame(-3.0, um_per_blur_px=1.5), two_px)
+    # And not the same blur as the default at the same distance.
+    assert not np.array_equal(frame(6.0, um_per_blur_px=3.0), frame(6.0))
+    # The cap is in pixels, whatever the scale of z.
+    capped = frame(10.0 * MAX_BLUR_PX)
+    assert np.array_equal(frame(MAX_BLUR_PX * 3.0, um_per_blur_px=3.0), capped)
+    assert np.array_equal(frame(5000.0, um_per_blur_px=3.0), capped)
+    # At the focus nothing is blurred, whatever the scale.
+    assert np.array_equal(frame(0.0, um_per_blur_px=3.0), frame(0.0))
+
+
+def test_render_default_blur_is_bit_for_bit_what_it_was() -> None:
+    # The default is today's |z| / 10: a frame under an objective that has no depth
+    # of field in the table must not change by one count, noise included.
+    for z_um in (0.0, 0.5, 7.0, -45.0, 20.0, 330.0, 1e4):
+        implicit = PlateSample(seed=3).render(
+            3200.0, 0.0, z_um, shape=(96, 80), pixel_size_um=1.0
+        )
+        explicit = PlateSample(seed=3).render(
+            3200.0, 0.0, z_um, shape=(96, 80), pixel_size_um=1.0, um_per_blur_px=10.0
+        )
+        assert np.array_equal(implicit, explicit), z_um
+
+
 def test_blur_does_not_wrap_the_frame_edges() -> None:
     """Without the padding, the FFT's periodic boundary leaks the far side in."""
     sample = PlateSample(**FLAT)
@@ -860,6 +899,21 @@ def test_blur_does_not_wrap_the_frame_edges() -> None:
             {"camera_rotation_deg": math.inf},
             "camera_rotation_deg must be finite and within [-1e+06, 1e+06], got inf",
             id="camera-rotation-infinite",
+        ),
+        pytest.param(
+            {"um_per_blur_px": 0.0},
+            "um_per_blur_px must be finite and positive (at most 1e+06), got 0.0",
+            id="um-per-blur-px-zero",
+        ),
+        pytest.param(
+            {"um_per_blur_px": -3.0},
+            "um_per_blur_px must be finite and positive (at most 1e+06), got -3.0",
+            id="um-per-blur-px-negative",
+        ),
+        pytest.param(
+            {"um_per_blur_px": math.nan},
+            "um_per_blur_px must be finite and positive (at most 1e+06), got nan",
+            id="um-per-blur-px-nan",
         ),
     ],
 )

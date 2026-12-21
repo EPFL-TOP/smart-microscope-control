@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
 
 __all__ = [
+    "DEFAULT_UM_PER_BLUR_PX",
     "MAX_BLUR_PX",
     "REFERENCE_EXPOSURE_MS",
     "TEXTURE_TILE_UM",
@@ -69,6 +70,10 @@ REFERENCE_EXPOSURE_MS = 10.0
 TEXTURE_TILE_UM = 4.0
 #: The blur of a frame never exceeds this many pixels (``|z_um| / 10`` is capped).
 MAX_BLUR_PX = 32.0
+#: µm of ``|z|`` per pixel of blur when the caller names no depth of field: what a
+#: frame has always been blurred by, so that an objective with no entry in
+#: ``[sample] depth_of_field_um`` renders as it did (m1 §8 D9).
+DEFAULT_UM_PER_BLUR_PX = 10.0
 
 # Bounds, so that a typo (1e30) is refused instead of overflowing an int64
 # tile index, a float64 frame or a gigabyte allocation (FM-32).
@@ -77,6 +82,7 @@ _MAX_PIXEL_SIZE_UM = 1e4
 _MAX_ROTATION_DEG = 1e6
 _MAX_LEVEL = 1e9
 _MAX_EXPOSURE_MS = 1e6
+_MAX_UM_PER_BLUR_PX = 1e6
 _MAX_PIXELS = 2**24
 # A blur runs on the frame padded by 4 sigma on each side: a frame at the
 # bound with the maximum blur (4096 x 4096, 4352 x 4352 padded) must fit, a
@@ -380,6 +386,7 @@ class PlateSample:
         camera_rotation_deg: float = 0.0,
         mirrored: bool = False,
         exposure_ms: float = REFERENCE_EXPOSURE_MS,
+        um_per_blur_px: float = DEFAULT_UM_PER_BLUR_PX,
     ) -> npt.NDArray[np.uint16]:
         """One frame of the plate as a camera at a stage position would see it.
 
@@ -400,6 +407,11 @@ class PlateSample:
             mirrored: Flip the image left-right (before the rotation).
             exposure_ms: Scales the signal, not the noise; the levels are the
                 counts at ``REFERENCE_EXPOSURE_MS``.
+            um_per_blur_px: How many µm of ``|z_um|`` blur the frame by one
+                pixel (``blur_px = |z_um| / um_per_blur_px``, capped at
+                ``MAX_BLUR_PX``): the objective's depth of field in this stand-in,
+                small for a high-power one (m1 §8 D9). The default is the 10 µm
+                the frame always had, bit for bit.
 
         Returns:
             A ``uint16`` array of ``shape``.
@@ -419,10 +431,11 @@ class PlateSample:
             _MAX_ROTATION_DEG,
         )
         exposure = _bounded("exposure_ms", exposure_ms, 0.0, _MAX_EXPOSURE_MS)
+        per_blur_um = _positive("um_per_blur_px", um_per_blur_px, _MAX_UM_PER_BLUR_PX)
 
         pose = _Pose(x, y, (height, width), scale_um, rotation, mirrored)
         # A stand-in for defocus: sharp at z = 0, symmetric, no sign.
-        blur_px = min(abs(z) / 10.0, MAX_BLUR_PX)
+        blur_px = min(abs(z) / per_blur_um, MAX_BLUR_PX)
         if blur_px > 0.0:
             # The FFT blur is periodic, so it runs on a frame padded by 4 sigma
             # on every side, with the same centre, and the padding is cropped:

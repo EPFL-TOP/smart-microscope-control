@@ -117,6 +117,39 @@ def test_a_name_twice_in_off_is_refused(tmp_path: Path) -> None:
     assert "'stop-refused' twice" in problem
 
 
+def test_the_plate_is_the_first_by_default_and_a_rough_table_may_name_another(
+    tmp_path: Path,
+) -> None:
+    assert RoughSection(like="nikon-ti2").plate == 1
+    body = '[sample]\n[rough]\nlike = "nikon-ti2"\nplate = 2\n'
+
+    profile = Profile.load(_write(tmp_path, body))
+
+    assert profile.rough is not None
+    assert profile.rough.plate == 2
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        pytest.param("0", "counts from 1", id="zero"),
+        pytest.param("-1", "counts from 1", id="negative"),
+        pytest.param("true", "not a boolean", id="true"),
+        pytest.param("false", "not a boolean", id="false"),
+        pytest.param("1.5", "integer", id="a-fraction"),
+        pytest.param('"one"', "integer", id="a-text"),
+    ],
+)
+def test_rough_plate_refuses_zero_negative_and_a_bool(
+    tmp_path: Path, value: str, words: str
+) -> None:
+    body = f'[sample]\n[rough]\nlike = "nikon-ti2"\nplate = {value}\n'
+
+    problem = _problem(_error(tmp_path, body), "rough.plate")
+
+    assert words in problem
+
+
 def test_a_catalogue_that_is_not_nikon_ti2_is_refused(tmp_path: Path) -> None:
     body = '[sample]\n[rough]\nlike = "zeiss-axio"\n'
 
