@@ -27,6 +27,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pn = pytest.importorskip("panel")
 
+from bokeh.core.properties import field
 from bokeh.events import Tap
 from bokeh.models import LabelSet, MetricLength
 from bokeh.palettes import Greys256
@@ -902,8 +903,8 @@ def test_the_layers_are_drawn_in_their_colours_the_ring_tinted_and_the_points_sm
     assert ring.fill_alpha == RING_FILL_ALPHA == 0.3
     points = view.overlay_renderers["points"][0].glyph
     assert (points.fill_color, points.size) == ("#00e5ff", OVERLAY_POINT_PX)
-    outlines, texts = view.overlay_renderers["outlines"]
-    assert outlines.glyph.line_color == "#76ff03"
+    _, texts = view.overlay_renderers["outlines"]
+    assert view.overlay_sources["outlines"].data["colour"] == ["#76ff03"]
     assert isinstance(texts, LabelSet)
     assert texts.text_color == "#76ff03"
     assert view.overlay_renderers["path"][0].glyph.line_color == "#ffd54f"
@@ -925,12 +926,62 @@ def test_an_outlines_texts_take_their_own_colour_when_the_overlay_names_one() ->
     )
     view = _shown(ImageView(), overlays=layers)
 
-    outlines, texts = view.overlay_renderers["outlines"]
-    assert outlines.glyph.line_color == "#76ff03"
+    _, texts = view.overlay_renderers["outlines"]
+    assert view.overlay_sources["outlines"].data["colour"] == ["#76ff03"]
     assert texts.text_color == "#ffd54f"
     # A later overlay with none goes back to the outline's colour, not the last one's.
     _shown(view, overlays=_layers())
     assert texts.text_color == "#76ff03"
+
+
+def test_outlines_are_drawn_one_colour_a_shape() -> None:
+    # The field editor's map (m5 §36.2 D10): the current field white, an overlap red, the
+    # others green, on one renderer whose line colour is the source's column.
+    shapes = (
+        ((1.0, 1.0), (5.0, 1.0), (5.0, 5.0), (1.0, 5.0)),
+        ((6.0, 1.0), (9.0, 1.0), (9.0, 5.0), (6.0, 5.0)),
+        # A shape with a point that is not a number is left out, and its colour with it.
+        ((math.nan, 1.0), (2.0, 1.0), (2.0, 2.0)),
+        ((1.0, 6.0), (5.0, 6.0), (5.0, 9.0), (1.0, 9.0)),
+    )
+    fields = Overlay(
+        "Fields",
+        "outlines",
+        "#76ff03",
+        shapes,
+        colours=("#ffffff", "#ff1744", "#000000", "#76ff03"),
+    )
+    view = _shown(ImageView(), overlays=[fields])
+
+    data = view.overlay_sources["outlines"].data
+    assert data["colour"] == ["#ffffff", "#ff1744", "#76ff03"]
+    assert len(data["xs"]) == len(data["colour"]) == 3
+    glyph = view.overlay_renderers["outlines"][0].glyph
+    assert glyph.line_color == field("colour")
+    # No colours: every shape in the overlay's colour.
+    _shown(view, overlays=_layers())
+    assert view.overlay_sources["outlines"].data["colour"] == ["#76ff03"]
+
+
+def test_colours_off_outlines_or_not_one_a_shape_are_refused() -> None:
+    view = ImageView()
+    two = (
+        ((1.0, 1.0), (5.0, 1.0), (5.0, 5.0)),
+        ((6.0, 1.0), (9.0, 1.0), (9.0, 5.0)),
+    )
+    with pytest.raises(ValueError, match="colours are the outlines' alone"):
+        _shown(
+            view, overlays=[Overlay("F", "outlines", "#fff", two, colours=("#000",))]
+        )
+    with pytest.raises(ValueError, match="colours are the outlines' alone"):
+        _shown(
+            view,
+            overlays=[
+                Overlay(
+                    "R", "path", "#fff", (((1.0, 1.0), (2.0, 2.0)),), colours=("#0",)
+                )
+            ],
+        )
 
 
 def test_overlay_names_are_those_of_the_last_show_and_none_after_a_clear() -> None:

@@ -33,6 +33,7 @@ from typing import Any, Final, Literal
 import numpy as np
 import numpy.typing as npt
 import panel as pn
+from bokeh.core.properties import field
 from bokeh.events import Tap
 from bokeh.models import (
     ColumnDataSource,
@@ -198,6 +199,8 @@ RING_FILL_ALPHA: Final = 0.3
 #: The kinds' sources start empty, each with the columns its glyph reads.
 _EMPTY_POINTS: dict[str, list[Any]] = {"x": [], "y": []}
 _EMPTY_LINES: dict[str, list[Any]] = {"xs": [], "ys": []}
+#: The outlines carry a colour a shape (``Overlay.colours``, m5 §36.2 D10).
+_EMPTY_OUTLINES: dict[str, list[Any]] = {"xs": [], "ys": [], "colour": []}
 _EMPTY_LABELS: dict[str, list[Any]] = {"x": [], "y": [], "text": []}
 _OVERLAY_KINDS: Final[tuple[OverlayKind, ...]] = ("ring", "points", "outlines", "path")
 
@@ -212,7 +215,9 @@ class Overlay:
     centre, ``""`` drawing none, and ``()`` no text at all; ``text_colour`` is theirs when it
     is not the outline's (the route's order drawn in the route's colour over the fields'
     green), ``None`` the outline's. ``name`` is what ``ImageView.set_overlays_visible`` is
-    given.
+    given. ``colours`` belong to ``outlines`` alone too: one a shape, so that the field
+    editor draws the current field, an overlapping one and one outside the allowed area each
+    in its own colour on one renderer (m5 §36.2 D10); ``()`` draws every shape in ``colour``.
     """
 
     name: str
@@ -221,6 +226,7 @@ class Overlay:
     rings: tuple[tuple[tuple[float, float], ...], ...]
     texts: tuple[str, ...] = ()
     text_colour: str | None = None
+    colours: tuple[str, ...] = ()
 
 
 class ImageView:
@@ -417,7 +423,7 @@ class ImageView:
         self.overlay_sources: dict[str, Any] = {
             "ring": ColumnDataSource(dict(_EMPTY_LINES)),
             "points": ColumnDataSource(dict(_EMPTY_POINTS)),
-            "outlines": ColumnDataSource(dict(_EMPTY_LINES)),
+            "outlines": ColumnDataSource(dict(_EMPTY_OUTLINES)),
             "outline_texts": ColumnDataSource(dict(_EMPTY_LABELS)),
             "path": ColumnDataSource(dict(_EMPTY_POINTS)),
         }
@@ -439,8 +445,15 @@ class ImageView:
             line_alpha=0,
             visible=False,
         )
+        # The outlines' line colour is a column, one a shape (``Overlay.colours``), filled with
+        # the overlay's own colour when it names none: the glyph is never recoloured.
         outlines = self.figure.multi_line(
-            xs="xs", ys="ys", source=sources["outlines"], line_width=2, visible=False
+            xs="xs",
+            ys="ys",
+            source=sources["outlines"],
+            line_width=2,
+            line_color=field("colour"),
+            visible=False,
         )
         texts = LabelSet(
             x="x",
@@ -698,6 +711,9 @@ class ImageView:
             if isinstance(model, LabelSet):
                 model.text_color = colour if text_colour is None else text_colour
                 continue
+            if kind == "outlines":
+                # Its colour is the source's column, one a shape (``_outlines_data``).
+                continue
             glyph = model.glyph
             glyph.line_color = colour
             if kind in ("ring", "points"):
@@ -830,6 +846,13 @@ def _checked(overlays: Sequence[Overlay]) -> dict[str, Overlay]:
                 f"{name}: texts are the outlines' alone, one a shape "
                 f"({len(overlay.texts)} for {len(rings)})"
             )
+        if overlay.colours and (
+            overlay.kind != "outlines" or len(overlay.colours) != len(rings)
+        ):
+            raise ValueError(
+                f"{name}: colours are the outlines' alone, one a shape "
+                f"({len(overlay.colours)} for {len(rings)})"
+            )
         by_kind[overlay.kind] = overlay
     return by_kind
 
@@ -869,8 +892,8 @@ def _path_data(overlay: Overlay | None, scale: float) -> dict[str, list[Any]]:
 def _outlines_data(
     overlay: Overlay | None, scale: float
 ) -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
-    """The closed outlines and, at each one's centre, its text (cut as a box's is, ``BOX_TEXT_CHARS``)."""
-    lines: dict[str, list[Any]] = {"xs": [], "ys": []}
+    """The closed outlines, each with its colour, and, at each one's centre, its text (cut as a box's is, ``BOX_TEXT_CHARS``)."""
+    lines: dict[str, list[Any]] = {"xs": [], "ys": [], "colour": []}
     labels: dict[str, list[Any]] = {"x": [], "y": [], "text": []}
     if overlay is None:
         return lines, labels
@@ -883,6 +906,9 @@ def _outlines_data(
             xs, ys = [*xs, xs[0]], [*ys, ys[0]]
         lines["xs"].append(xs)
         lines["ys"].append(ys)
+        lines["colour"].append(
+            overlay.colours[index] if overlay.colours else overlay.colour
+        )
         text = overlay.texts[index] if overlay.texts else ""
         if text:
             # The centre of the corners, whether or not the ring was given closed.
