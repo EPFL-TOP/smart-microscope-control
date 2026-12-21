@@ -1140,9 +1140,11 @@ def test_nothing_else_in_the_page_writes_confirm_turns() -> None:
     assert found == {
         "__init__.py": 0,
         "controller.py": 1,
+        "field_editor.py": 0,
         "frames.py": 0,
         "guide.py": 0,
         "image_view.py": 0,
+        "keys.py": 0,
         "marks.py": 0,
         "plate_drawing.py": 0,
         "plate_folder.py": 0,

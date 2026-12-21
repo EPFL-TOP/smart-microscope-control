@@ -121,7 +121,7 @@ def test_the_fields_walked_edited_and_saved_at_the_40x(
     names = [p.name for p in proposal.positions]
     k = names.index(stop.name)
     _key(view, "n")
-    assert _visited(view) == names[k + 1] if k + 1 < len(names) else stop.name
+    assert _visited(view) == (names[k + 1] if k + 1 < len(names) else stop.name)
     _key(view, "p")
     assert _visited(view) == stop.name
 

@@ -234,6 +234,8 @@ CASES: dict[str, ToolCase] = {
     "route": ToolCase(_fixed(), in_chain=True),
     "report": ToolCase(_fixed(), in_chain=True),
     "nis-export": ToolCase(_fixed(), in_chain=True),
+    # In a copy of the chain's folder, with no edit: it gives the route's proposal (m5 §36.2 D4).
+    "fields-edit": ToolCase(_fixed(), beside="nis-export"),
     "goto-well": ToolCase(_fixed("well=B3")),
     "goto-point": ToolCase(_fixed("x_um=1500", "y_um=-2500", "z_um=12.5")),
     "timing": ToolCase(_fixed("repeats=1", "with_autofocus=true")),

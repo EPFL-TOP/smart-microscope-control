@@ -3352,6 +3352,7 @@ TOOL_TITLES: Mapping[str, str] = {
     "plate-check": "Plate check",
     "well-planes": "Focus each well",
     "timelapse": "Time-lapse",
+    "fields-edit": "The fields edited at the 40x",
 }
 
 #: The short names the *Again* note lists (D20).

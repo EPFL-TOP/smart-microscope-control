@@ -7,7 +7,9 @@ keys never reach a dead view. A key is sent only when it is in ``keys``, no ``Ct
 widgets live in shadow roots, so the element is ``composedPath()[0]``, not
 ``event.target`` (measured in Chromium, m5 §36.1). Letters are sent in lower case, so
 ``Shift`` + ``z`` is ``z``. Only the arrows and ``PageUp``/``PageDown`` have their default
-action prevented: the page would scroll under the editor.
+action prevented: the page would scroll under the editor. A key held down sends once: its
+repeats (``event.repeat``, the system's typematic rate, which a lagging remote desktop
+triggers on a tap) would each delete, add or move again once the field before is shown.
 
 The message is data from the browser and is validated before any callback sees it
 (FM-125): a malformed one, or a key not in the list, is dropped.
@@ -16,17 +18,15 @@ The message is data from the browser and is validated before any callback sees i
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+import panel as pn
 import param
-from panel.custom import JSComponent
 
 __all__ = ["KeyListener", "KeyPress"]
 
-log = logging.getLogger(__name__)
 
 #: The keys whose default action the browser would take under the editor (a scroll).
 _PREVENTED = ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown")
@@ -52,6 +52,9 @@ export function render({ model, el }) {
     if (PREVENTED.has(key)) {
       event.preventDefault();
     }
+    if (event.repeat) {
+      return;
+    }
     model.send_msg({ key: key, shift: event.shiftKey });
   }
   document.addEventListener("keydown", onKey);
@@ -68,7 +71,7 @@ class KeyPress:
     shift: bool
 
 
-class KeyListener(JSComponent):  # type: ignore[misc]
+class KeyListener(pn.custom.JSComponent):  # type: ignore[misc]
     """A hidden component that sends the keys of ``keys`` pressed on the page (m5 §36.2 D9)."""
 
     keys = param.List(default=[], item_type=str, doc="The keys it sends.")

@@ -17,6 +17,7 @@ import pytest
 
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, XYStage
+from smc.hardware.errors import MotionStoppedError
 from smc.hardware.profile import Profile, RecipeSection
 from smc.plugins.geometry import footprint
 from smc.plugins.scan_plan.algorithm import plan_fields
@@ -55,8 +56,10 @@ from smc.ui.field_editor import (
     NO_FIELD_LEFT,
     NOT_AT_THE_FIELDS,
     NOT_IN_THE_WELL,
+    NOT_THERE,
     NOTHING_TO_UNDO,
 )
+from smc.ui.guide import SCAN_HALTED
 from smc.ui.session import StandSession
 
 WAIT_S = 10.0
@@ -678,3 +681,98 @@ def test_choose_again_with_edits_is_refused_unless_drop_edits_which_empties_them
     assert "field_edits" not in RunDocument.load(tmp_path / "run.json").model_dump(
         exclude_none=True
     )
+
+
+def test_a_halted_stand_refuses_every_edit_and_writes_nothing(
+    session: StandSession, core: FakeCore
+) -> None:
+    _visit(session, "B2_r001")
+    session.stop()
+    core.log.clear()
+
+    session.delete_field("B2_r001")
+    assert session.status().outcome == SCAN_HALTED
+    session.add_field_here()
+    assert session.status().outcome == SCAN_HALTED
+    session.recentre_field("B2_r001", 5.0, 0.0, frame_number=None)
+    assert session.status().outcome == SCAN_HALTED
+    assert _xy_moves(core) == []
+    assert _edits(session) is None
+
+    session.resume()
+    session.delete_field("B2_r001")
+    _done(session)
+    assert [e.name for e in _edits(session).done] == ["B2_r001"]
+
+
+def test_a_field_the_visit_did_not_reach_is_neither_deleted_nor_recentred(
+    session: StandSession, stand: Microscope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _visit(session, "B2_r000")
+    xy = stand.require(XYStage)
+
+    def stopped(x_um: float, y_um: float) -> XY:
+        raise MotionStoppedError("xy_stage XY")
+
+    monkeypatch.setattr(xy, "move_to_um", stopped)
+    session.visit_field("B2_r001")
+    _done(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert visit.name == "B2_r001"
+    assert visit.problem
+    monkeypatch.undo()
+
+    session.delete_field("B2_r001")
+    assert session.status().outcome == NOT_THERE.format(name="B2_r001")
+    session.recentre_field("B2_r001", 5.0, 0.0, frame_number=None)
+    assert session.status().outcome == NOT_THERE.format(name="B2_r001")
+    assert _edits(session) is None
+
+
+def test_a_recentre_after_the_stage_was_moved_by_hand_moves_nothing_and_writes_nothing(
+    session: StandSession, stand: Microscope, core: FakeCore
+) -> None:
+    _visit(session, "B2_r001")
+    stand.require(XYStage).move_by_um(50.0, 0.0)
+    core.log.clear()
+
+    session.recentre_field("B2_r001", 5.0, 0.0, frame_number=None)
+    _done(session)
+
+    visit = session.field_visit()
+    assert visit is not None
+    assert "the stage was moved since the field was shown" in visit.problem
+    assert _xy_moves(core) == []
+    assert _edits(session) is None
+
+
+def test_two_adds_take_two_names_and_their_undos_visit_the_field_each_followed(
+    session: StandSession,
+) -> None:
+    # On a field of the well: the added one follows the field visited.
+    _visit(session, "B2_r000")
+    session.add_field_here()
+    _done(session)
+    assert _visited(session) == "B2_a001"
+    # Off every field: it follows that well's last field.
+    session.visit_point("B2", B2[0] - 150.0, B2[1] + 40.0)
+    _done(session)
+    session.add_field_here()
+    _done(session)
+    assert _visited(session) == "B2_a002"
+
+    edits = _edits(session)
+    assert [(e.kind, e.name, e.after) for e in edits.done] == [
+        ("add", "B2_a001", "B2_r000"),
+        ("add", "B2_a002", "B2_r002"),
+    ]
+    assert edits.added_given == {"B2": 2}
+
+    session.undo_field_edit()
+    _done(session)
+    assert _visited(session) == "B2_r002"
+    session.undo_field_edit()
+    _done(session)
+    assert _visited(session) == "B2_r000"
+    assert _edits(session).done == ()

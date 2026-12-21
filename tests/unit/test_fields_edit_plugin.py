@@ -382,3 +382,30 @@ def test_the_overlaps_left_are_said_and_do_not_block(tmp_path: Path) -> None:
         line.startswith("1 pair of fields overlaps") and "B2_r000 and B2_a001" in line
         for line in route.assumed
     )
+
+
+def test_an_edit_of_a_field_not_in_the_list_fails_the_step_with_its_sentence(
+    tmp_path: Path,
+) -> None:
+    run_doc = _seed(tmp_path)
+    edits = FieldEdits(
+        proposal=ReadRecord(plugin="route", attempt="route-1"),
+        done=(
+            FieldEdit(
+                kind="delete",
+                name="B9_r042",
+                well="B9",
+                utc=THEN,
+                from_um=(0.0, 0.0),
+            ),
+        ),
+    )
+    write_field_edits(run_doc, edits)
+
+    with pytest.raises(PluginRunError, match="B9_r042 names a field that is not"):
+        _run(FieldsEditPlugin(), FieldsEditParams(), run_doc)
+
+    edited = RunDocument.load(run_doc).stages["fields-edit"]
+    assert edited.status is StageStatus.failed
+    assert edited.result is None
+    assert "B9_r042" in (edited.error or "")

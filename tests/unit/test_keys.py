@@ -62,6 +62,9 @@ def test_the_browser_side_filters_typing_modifiers_and_removes_its_listener() ->
     assert "isContentEditable" in esm
     assert 'model.on("remove"' in esm
     assert "removeEventListener" in esm
+    # A held key sends once: its repeats are dropped after the scroll is prevented.
+    assert esm.index("event.preventDefault()") < esm.index("if (event.repeat)")
+    assert esm.index("if (event.repeat)") < esm.index("model.send_msg")
     # Only the scrolling keys lose their default action.
     assert '"PageDown"' in esm
     assert '"Escape"' not in esm.split("PREVENTED = new Set(")[1].split(")")[0]

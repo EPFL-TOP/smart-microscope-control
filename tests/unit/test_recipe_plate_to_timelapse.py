@@ -177,14 +177,15 @@ def _step(key: str) -> Any:
     return next(step for step in PLATE_TO_TIMELAPSE.steps if step.key == key)
 
 
-def test_the_shared_steps_are_plate_to_nis_version_10s_own_objects() -> None:
+def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
     # D29, amended by timelapse §4.3 D38: the seven shared steps are ``PLATE_TO_NIS``'s own
     # objects, five of them the very steps and two (``focus-map``, ``map``) copies with a skip
     # whose ``actions`` and ``closed`` are the same objects. A change of one of them is a change
     # of this recipe, so the version of the recipe they come from is pinned: the developer who
     # raises it reads every shared step's title, ask and check against this recipe (none may name
     # the scan objective) and raises this recipe's version.
-    assert PLATE_TO_NIS.version == 10, (
+    # Version 11 (#1074) changed `fields`, `choice` and `export` only, none of them shared.
+    assert PLATE_TO_NIS.version == 11, (
         "plate-to-nis changed: check the steps plate-to-timelapse shares, and raise its version"
     )
     own = {step.key: step for step in PLATE_TO_NIS.steps}

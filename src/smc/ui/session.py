@@ -5730,6 +5730,13 @@ class StandSession:
             self.say(NO_FIELD_LEFT)
             return
         stop = positions[index]
+        # A visit that failed (a STOP, the jog limit) keeps the name it was going to: the
+        # operator never saw that field, so it is not theirs to delete yet.
+        reached = visit.reached_um
+        there = _shifted((stop.x_um, stop.y_um), walk.shift_um)
+        if reached is None or math.dist(reached, there) > REACHED_TOLERANCE_UM:
+            self.say(NOT_THERE.format(name=name))
+            return
         following = positions[index + 1 if index + 1 < len(positions) else index - 1]
         edit = FieldEdit(
             kind="delete",
@@ -5876,6 +5883,16 @@ class StandSession:
         if self._dry_run:
             self.say(DRY_RUN_NO_WALK)
             return None
+        # Before any edit is decided: a delete, an undo or a redo is written before its move,
+        # and a stand that cannot move would leave edits of fields nobody saw (D11). STOP's
+        # note is the halt's own flag, read with no device call (``stop()`` sets it, ``resume()``
+        # clears it): ``halted()`` reads every device.
+        if self._microscope is None:
+            self.say(NOT_CONNECTED)
+            return None
+        if self._stop_note is not None:
+            self.say(SCAN_HALTED)
+            return None
         doc, unreadable = self.document()
         if unreadable is not None:
             self.say(f"{WALK_LABEL}: run document: {_flat(unreadable)}")
@@ -6001,11 +6018,13 @@ class StandSession:
         stopped short leaves the list as it was. The STOP itself is ``Microscope.stop()``'s,
         which ends the move with ``MotionStoppedError``.
         """
+        # The stand first: a stand closed while the worker waited would otherwise leave a
+        # delete written for a field the stage never left for.
+        stand = self._stand()
         if go.write_first is not None:
             failed = self._write_field_edits(go.write_first)
             if failed:
                 return self._field_said(failed)
-        stand = self._stand()
         if go.add:
             return self._field_add(stand, walk, go)
         problem = ""
