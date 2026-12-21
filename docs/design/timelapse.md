@@ -1040,8 +1040,8 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
 FM-20 (ASCII words), FM-24 (frame paths run-relative, read through `smc.data`), FM-98 (a frame's read error kept as
 text in the notes), FM-107 (an older smc refuses the new fields), FM-115 (the marks written atomically), FM-145 (no
 file read in a tick: the thumbnails come from the picture in memory), FM-151 and FM-169 (a tick, a visit and a
-removal read the marks again on the server; a removed mark's card does nothing), FM-161 (the Bokeh tap and a
-widget's press racing: a card's button and checkbox are Panel widgets, not taps), FM-166 (a scan with no frame
+removal read the marks again on the server; a removed mark's card does nothing), FM-161 (the sheet's buttons and
+checkboxes proved through a served session, `/ui-check`, not only by direct calls), FM-166 (a scan with no frame
 read proposes nothing and says so), FM-236 and FM-300 (a `well-objects` record of an older `scan` is not read; the
 step runs again), FM-310 (STOP between wells), FM-353 (a refusal stamps nothing).
 
