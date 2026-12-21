@@ -102,7 +102,7 @@ from smc.hardware.errors import (
     note_stop,
     stop_notes,
 )
-from smc.hardware.profile import Profile
+from smc.hardware.profile import Profile, RoughSection
 from smc.hardware.roles import (
     DeviceInfo,
     Role,
@@ -645,8 +645,17 @@ class Microscope:
         demo stand"); an open that fails leaves it, after the core is closed when
         the facade is what failed.
 
+        A profile with a ``[rough]`` table is the demo-sample stand that
+        misbehaves like the Ti2-E (m1 §8, "The rough demo-sample stand"): no
+        device adapter is loaded, the core is a ``FakeCore`` copy of the demo's
+        with the catalogue's misbehaviours on (``smc.testing.rough_stand``,
+        imported inside the branch), a new one at each open, and ``from_core``
+        takes it from there. A failure of ``from_core`` closes it as any core.
+
         Raises:
-            ProfileError: The profile cannot be found or does not validate.
+            ProfileError: The profile cannot be found or does not validate, or a
+                ``[rough] off`` names a misbehaviour the catalogue does not
+                have.
             CoreError: The configuration cannot be loaded; or the process's one
                 MTB session is held and this open would share it wrongly:
                 the profile has a ``[fake_mtb]`` table and another stand (or a
@@ -660,16 +669,19 @@ class Microscope:
         _hand_over_mtb_settings(loaded)
         stand_in = _enter_stand_in(loaded)
         try:
-            try:
-                core = open_core(
-                    loaded.config_path(),
-                    adapter_search_paths=loaded.adapter_search_dirs(),
-                )
-            except CoreError as exc:
-                diagnosis = _mtb_unreachable_diagnosis()
-                if diagnosis is None:
-                    raise
-                raise CoreError(f"{exc}; {diagnosis}") from exc
+            if loaded.rough is not None:
+                core = cls._rough_core(loaded.microscope.name, loaded.rough)
+            else:
+                try:
+                    core = open_core(
+                        loaded.config_path(),
+                        adapter_search_paths=loaded.adapter_search_dirs(),
+                    )
+                except CoreError as exc:
+                    diagnosis = _mtb_unreachable_diagnosis()
+                    if diagnosis is None:
+                        raise
+                    raise CoreError(f"{exc}; {diagnosis}") from exc
             try:
                 microscope = cls.from_core(core, loaded, dry_run=dry_run)
             except BaseException:
@@ -692,6 +704,35 @@ class Microscope:
             " (dry-run)" if dry_run else "",
         )
         return microscope
+
+    @staticmethod
+    def _rough_core(stand: str, section: RoughSection) -> CMMCorePlus:
+        """The core of a ``[rough]`` stand: ``FakeCore``'s demo copy with the misbehaviours on.
+
+        Built in place of ``open_core``, so that the stand opens where
+        Micro-Manager is not installed. ``smc.testing`` is imported here and
+        nowhere else in this module's open path, as the sample's is, so that no
+        other stand loads it. The cast is the one ``smc.testing.fixtures`` makes:
+        the layer calls the subset of MMCore that ``FakeCore`` implements.
+
+        Raises:
+            ProfileError: ``[rough] off`` names no misbehaviour of the catalogue;
+                nothing was built.
+        """
+        from smc.testing.rough_stand import CATALOGUES, rough_core
+
+        core = rough_core(section)
+        on = [
+            entry.name
+            for entry in CATALOGUES[section.like]
+            if entry.name not in section.off
+        ]
+        log.info(
+            "%s: rough stand: FakeCore's demo devices, no adapter loaded; on: %s",
+            stand,
+            ", ".join(on) or "none",
+        )
+        return cast("CMMCorePlus", core)
 
     @classmethod
     def offline(cls, profile: Profile) -> Microscope:
@@ -725,6 +766,12 @@ class Microscope:
         loaded, the turret is given the recorded objectives' labels before the
         facade resolves its roles, and the camera is installed once it exists.
         Imported inside the branch, like the sample's.
+
+        A profile with a ``[rough]`` table is a ``[sample]`` stand here, and
+        nothing more: the core is the caller's. :meth:`open` is what builds the
+        ``FakeCore`` with the Ti2-E's misbehaviours on and hands it to this call
+        (m1 §8, "The rough demo-sample stand"), so a test that passes a core of
+        its own gets that core, as for every stand.
 
         Raises:
             ProfileError: The profile has a ``[sample]`` or a ``[replay]`` and the

@@ -8,14 +8,21 @@ loaded.
 
 from __future__ import annotations
 
+import logging
 import re
+import subprocess
+import sys
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
-from smc.hardware.errors import ProfileError
-from smc.hardware.profile import RoughSection
+import smc.hardware.microscope as microscope_module
+from smc.hardware.capabilities import Camera, XYStage
+from smc.hardware.errors import CoreError, ProfileError
+from smc.hardware.microscope import Microscope
+from smc.hardware.profile import Profile, RoughSection
 from smc.testing.fakes import FakeCore
 from smc.testing.rough_stand import (
     CATALOGUES,
@@ -25,6 +32,7 @@ from smc.testing.rough_stand import (
     rough_lines,
 )
 
+ROUGH = Path(__file__).resolve().parents[2] / "profiles" / "demo-sample-rough.toml"
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
 NAMES = (
@@ -243,3 +251,136 @@ def test_rough_lines_name_each_misbehaviour_its_source_and_what_is_off() -> None
 def test_rough_lines_refuse_an_unknown_name_as_the_core_does() -> None:
     with pytest.raises(ProfileError, match="z-lands-of"):
         rough_lines(_section("z-lands-of"))
+
+
+# --- the open: no adapter, a core of its own at each open -----------------------------
+
+
+def _no_adapter(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Make ``open_core`` fail the test that reaches it; the cores it was asked for."""
+    asked: list[object] = []
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        asked.append(args)
+        raise CoreError("a device adapter was asked for: the rough stand loads none")
+
+    monkeypatch.setattr(microscope_module, "open_core", refuse)
+    return asked
+
+
+def test_the_rough_profile_opens_with_no_device_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _no_adapter(monkeypatch)
+
+    first = Microscope.open(ROUGH)
+    try:
+        assert isinstance(first.core, FakeCore)
+        # The camera renders the sample: the origin is plastic and E7 is a well.
+        camera = first.require(Camera)
+        at_origin = float(camera.snap().mean())
+        first.require(XYStage).move_to_um(4500.0, -4500.0)
+        assert float(camera.snap().mean()) > max(2500.0, at_origin)
+    finally:
+        first.close()
+    assert first.unload_error is None
+    # A Disconnect and a Connect start from the knobs' start: a core of its own.
+    second = Microscope.open(ROUGH)
+    try:
+        assert second.core is not first.core
+    finally:
+        second.close()
+    assert asked == []
+
+
+def test_the_rough_stand_opens_with_every_misbehaviour_on_and_logs_which(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _no_adapter(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="smc.hardware.microscope"):
+        microscope = Microscope.open(ROUGH)
+    try:
+        core = cast("FakeCore", microscope.core)
+        assert core.stop_refused == {"XY", "Z"}
+        assert core.quirk_z_move_disables_autofocus is True
+    finally:
+        microscope.close()
+
+    line = next(r.getMessage() for r in caplog.records if "rough stand" in r.message)
+    assert line == (
+        "demo-sample-rough: rough stand: FakeCore's demo devices, no adapter "
+        "loaded; on: " + ", ".join(NAMES)
+    )
+
+
+def test_the_rough_stand_logs_only_the_entries_that_are_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _no_adapter(monkeypatch)
+    profile = Profile.load(ROUGH).model_copy(update={"rough": _section("stop-refused")})
+
+    with caplog.at_level(logging.INFO, logger="smc.hardware.microscope"):
+        microscope = Microscope.open(profile)
+    try:
+        assert cast("FakeCore", microscope.core).stop_refused == set()
+    finally:
+        microscope.close()
+
+    line = next(r.getMessage() for r in caplog.records if "rough stand" in r.message)
+    assert line.endswith("on: " + ", ".join(n for n in NAMES if n != "stop-refused"))
+
+
+def test_a_rough_name_that_is_no_entry_is_refused_at_open_before_anything_is_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _no_adapter(monkeypatch)
+    profile = Profile.load(ROUGH).model_copy(update={"rough": _section("z-lands-of")})
+
+    with pytest.raises(ProfileError, match="z-lands-of"):
+        Microscope.open(profile)
+    assert asked == []
+
+
+def test_a_failed_facade_closes_the_rough_stands_core(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-49: one connection per stand, and a half-built facade must not keep it.
+    _no_adapter(monkeypatch)
+    closed: list[object] = []
+    real_close = microscope_module.close_core
+
+    def spy(core: Any) -> None:
+        closed.append(core)
+        real_close(core)
+
+    def boom(*args: object, **kwargs: object) -> Microscope:
+        raise RuntimeError("the facade could not be built")
+
+    monkeypatch.setattr(microscope_module, "close_core", spy)
+    monkeypatch.setattr(Microscope, "from_core", boom)
+
+    with pytest.raises(RuntimeError, match="could not be built"):
+        Microscope.open(ROUGH)
+
+    assert len(closed) == 1
+    assert isinstance(closed[0], FakeCore)
+    assert "unloadAllDevices()" in closed[0].log
+
+
+def test_a_stand_that_is_not_rough_never_imports_the_catalogue() -> None:
+    # The branch is the profile's, imported inside it as the sample's is: in a fresh
+    # interpreter, since another test may have imported the module already.
+    code = (
+        "import sys\n"
+        "from smc.hardware.microscope import Microscope\n"
+        "from smc.hardware.profile import Profile\n"
+        "from smc.testing import FakeCore\n"
+        "microscope = Microscope.from_core(FakeCore.demo_like(), Profile.demo())\n"
+        "microscope.close()\n"
+        "assert 'smc.testing.rough_stand' not in sys.modules, 'imported'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr

@@ -16,6 +16,7 @@ import pytest
 from smc.hardware.errors import ProfileError
 from smc.hardware.profile import Profile, RoughSection
 
+PROFILES = Path(__file__).resolve().parents[2] / "profiles"
 HEAD = '[microscope]\nname = "t"\n'
 CFG = '[micromanager]\nconfig = "stand.cfg"\n'
 ROUGH = '[rough]\nlike = "nikon-ti2"\n'
@@ -146,3 +147,42 @@ def test_a_sample_that_failed_leaves_its_own_error_alone(tmp_path: Path) -> None
     msg = _error(tmp_path, body)
 
     assert not any(line.startswith("  - rough") for line in msg.splitlines())
+
+
+def test_the_rough_profile_is_demo_sample_but_for_its_name_its_rough_table_and_the_ti2s_stop_refusal() -> (
+    None
+):
+    # The guard against drift: a key added to demo-sample.toml alone turns this red,
+    # which is meant (m1 §8, D1). `microscope`, `rough` and `safety` are the three
+    # tables D1 and D5 give the rough stand of its own.
+    sample = Profile.load(PROFILES / "demo-sample.toml")
+    rough = Profile.load(PROFILES / "demo-sample-rough.toml")
+    own = {"microscope", "rough", "safety"}
+
+    assert rough.model_dump(exclude=own) == sample.model_dump(exclude=own)
+    assert rough.microscope.name == "demo-sample-rough"
+    assert rough.rough == RoughSection(like="nikon-ti2")
+    assert sample.rough is None
+    safety, safety_of_sample = rough.safety.model_dump(), sample.safety.model_dump()
+    assert {k for k in safety if safety[k] != safety_of_sample[k]} == {
+        "stop_refused_by",
+        "max_segment_um",
+        "max_z_segment_um",
+    }
+    # What nikon-ti2.toml declares for a misbehaviour it switches on (D5); its
+    # autofocus_offset is left out: the demo has no such role.
+    assert [role.value for role in rough.safety.stop_refused_by] == [
+        "xy_stage",
+        "focus",
+    ]
+    assert rough.safety.max_segment_um == 5000.0
+    assert rough.safety.max_z_segment_um == 100.0
+
+
+def test_the_rough_profiles_declarations_are_the_ti2s() -> None:
+    ti2 = Profile.load(PROFILES / "nikon-ti2.toml")
+    rough = Profile.load(PROFILES / "demo-sample-rough.toml")
+
+    assert rough.safety.max_segment_um == ti2.safety.max_segment_um
+    assert rough.safety.max_z_segment_um == ti2.safety.max_z_segment_um
+    assert set(rough.safety.stop_refused_by) <= set(ti2.safety.stop_refused_by)
