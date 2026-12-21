@@ -909,6 +909,13 @@ def doctor(
                         mirrored=loaded.holder.stage_mirrored is True,
                     ):
                         _say(line)
+                if loaded.rough is not None:
+                    # Inside the branch, as the sample's: only the rough stand loads
+                    # it. After the sample's lines: the plate is what it misbehaves on.
+                    from smc.testing.rough_stand import rough_lines
+
+                    for line in rough_lines(loaded.rough):
+                        _say(line)
                 if loaded.fake_mtb is not None:
                     # Inside the branch, as the sample's: only this stand loads it.
                     from smc.testing.fake_mtb import fake_mtb_lines
