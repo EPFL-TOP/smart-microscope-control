@@ -507,6 +507,30 @@ def test_the_origins_calibration_comes_from_the_run_document_when_no_document_is
     assert result.calibration_target == documents.forty.as_posix()
 
 
+def test_the_run_records_the_matrix_it_measured_each_objective_with(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # m3 §34.9 D21: the overlay draws the frames with the matrices the measure used, not
+    # with whatever the calibrations named in the record hold when it is read again.
+    stand = open_stand()
+    ten = CameraCalibration.model_validate(
+        RunDocument.load(documents.run).stages["camera-calibration"].result
+    )
+    forty = CameraCalibration.model_validate(
+        RunDocument.load(documents.forty).stages["camera-calibration"].result
+    )
+    assert (ten.objective, forty.objective) == (TEN, FORTY)
+    # The two are different cameras' views (0.65 and 0.1625 µm a pixel): a record that
+    # swapped them, or kept one for both, fails below.
+    assert ten.matrix_um_per_px != forty.matrix_um_per_px
+
+    result = _result(_run(stand, run_doc, documents))
+
+    assert result.origin_matrix_um_per_px == ten.matrix_um_per_px
+    assert result.target_matrix_um_per_px == forty.matrix_um_per_px
+    assert result.origin_matrix_um_per_px != result.target_matrix_um_per_px
+
+
 def test_no_calibration_of_the_target_is_refused_before_anything_turns(
     open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
 ) -> None:
