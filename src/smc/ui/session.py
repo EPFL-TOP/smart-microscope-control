@@ -5544,6 +5544,35 @@ class StandSession:
         with self._lock:
             return self._field_visit
 
+    def field_list(self, doc: RunDocument) -> tuple[RouteResult | None, str | None]:
+        """The list of the fields as the tool draws it and ``fields-edit`` writes it, from ``doc``; one of the two is ``None`` (m5 §36.2 D3, D14).
+
+        The proposal is the latest ``route`` record other than ``fields-edit``'s, judged as
+        ``fields-edit`` reads it; the edits are applied by ``edited_route``, so the list shown
+        is the list saved. Edits of another choice, or edits ``edited_route`` refuses, are the
+        problem in words: what blocks *Save*, as the plugin would refuse it.
+        """
+        reason = self.unusable(doc, "route", reader=FieldsEditPlugin.name)
+        record = doc.provider("route", excluding=FieldsEditPlugin.name)
+        if reason is not None or record is None:
+            return None, reason or "the route record is missing"
+        problem = ""
+        try:
+            proposal = RouteResult.model_validate(record.result)
+        except ValidationError as exc:
+            problem = f"route: result does not validate: {_first_problem(exc)}"
+        if problem:
+            return None, problem
+        edits = doc.field_edits
+        if edits is None or not edits.done:
+            return proposal, None
+        if not edits_belong_to(edits, doc):
+            return None, EDITS_OF_ANOTHER_CHOICE
+        listed = self._field_list(proposal, edits.done, doc)
+        if isinstance(listed, str):
+            return None, listed
+        return listed, None
+
     def visit_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None:
         """Go to the field ``name`` of the list at the 40x and take its frame (m5 §36.2 D5).
 

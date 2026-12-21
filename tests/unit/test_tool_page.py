@@ -2182,7 +2182,14 @@ def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     row = view.layout.objects[-1]
     assert isinstance(row, pn.Row)
     # The choice screen's column is the screens' sibling, shown in place of theirs (m5 §34 D9).
-    assert row.objects == [view.left, view.choice_column, view.right]
+    # The field editor's column likewise, in the choice's place (m5 §36.2 D1).
+    assert row.objects == [
+        view.left,
+        view.choice_column,
+        view.edit_column,
+        view.right,
+    ]
+    assert not view.edit_column.visible
     assert not view.choice_column.visible
     assert view.left.visible
     assert view.left.sizing_mode == view.right.sizing_mode == "stretch_width"
@@ -2930,9 +2937,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
     # the well select and the layers' toggles, then the recipe's select (timelapse D35), and
     # *Focus {first} again* (m5 §30.13.8 D89), then the shift view's three (m5 §37): the switch,
-    # the edge's select and the toggle.
+    # the edge's select and the toggle, then the field editor's eleven (m5 §36): *Look at the
+    # fields at the 40x*, its eight buttons, its *Save* and *Back to the band*.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 33
+    assert len(ours) == 44
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -8075,3 +8083,264 @@ def test_the_screens_with_no_request_and_nothing_running_draw_no_panel(
     assert not view.state_panel.panel.visible
     assert not view.choice_panel.panel.visible
     assert view.state_panel.panel.styles["border-left"] == "6px solid transparent"
+
+
+# --- the field editor at the 40x (m5 §36) ---------------------------------------------
+
+
+def _visit_of(name: str | None, well: str = "A1", frame: int | None = 1) -> Any:
+    from smc.ui.field_editor import FieldVisit
+
+    return FieldVisit(
+        name=name,
+        well=well,
+        target_um=(0.0, 0.0),
+        reached_um=(0.0, 0.0),
+        frame_number=frame,
+        asked_s=time.monotonic(),
+        move_s=0.01,
+        frame_s=0.02,
+        channel="DAPI",
+    )
+
+
+def _calls(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Every call of the editor's to the page, recorded instead of made."""
+    calls: list[tuple[Any, ...]] = []
+    for name in (
+        "visit_field",
+        "visit_point",
+        "delete_field",
+        "add_field_here",
+        "undo_field_edit",
+        "redo_field_edit",
+        "retake_field",
+        "live",
+    ):
+        monkeypatch.setattr(
+            page,
+            name,
+            lambda *args, _name=name, **kwargs: calls.append((_name, *args)),
+        )
+    monkeypatch.setattr(
+        page,
+        "recentre_field",
+        lambda name, dx, dy, *, frame_number: calls.append(
+            ("recentre_field", name, round(dx, 3), round(dy, 3), frame_number)
+        ),
+    )
+    return calls
+
+
+def _editing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, visit: Any = None
+) -> tuple[ToolView, list[tuple[Any, ...]]]:
+    view, _seed = _the_choice(page, monkeypatch)
+    calls = _calls(page, monkeypatch)
+    shown_visit = _visit_of("A1_r000") if visit is None else visit
+    monkeypatch.setattr(page, "field_visit", lambda: shown_visit)
+    view.walk_button.clicks += 1
+    return view, calls
+
+
+def _field_edits(page: PlatePage, *edits: Any) -> None:
+    from smc.run import FieldEdits, write_field_edits
+    from smc.run.document import ReadRecord
+
+    write_field_edits(
+        page.run_doc,
+        FieldEdits(
+            proposal=ReadRecord(plugin="route", attempt="r1"),
+            done=tuple(edits),
+            added_given={"A1": 1},
+        ),
+    )
+
+
+def _delete(name: str, well: str = "A1") -> Any:
+    from smc.run import FieldEdit
+
+    return FieldEdit(
+        kind="delete",
+        name=name,
+        well=well,
+        utc=STARTED + timedelta(hours=1),
+        from_um=(0.0, 0.0),
+    )
+
+
+def test_walk_shows_the_editor_columns_and_back_the_band(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, calls = _editing(page, monkeypatch)
+
+    assert calls == [("visit_field", "A1_r000")]
+    assert view.edit_column.visible
+    assert not view.choice_column.visible
+    assert view.right.visible
+    assert view.field_line.object == "A1_r000: field 1 of 3, A1"
+    assert "DAPI" in view.light_line.object
+
+    view.back_button.clicks += 1
+    assert not view.edit_column.visible
+    assert view.choice_column.visible
+    assert calls == [("visit_field", "A1_r000")]
+
+
+def test_each_key_of_the_table_reaches_its_handler_and_none_off_the_editor(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import EDIT_KEYS, nudge_delta
+
+    view, _seed = _the_choice(page, monkeypatch)
+    calls = _calls(page, monkeypatch)
+    monkeypatch.setattr(page, "field_visit", lambda: _visit_of("A1_r001"))
+    # Off the editor, no key acts.
+    for key in EDIT_KEYS:
+        view.keys._handle_msg({"key": key, "shift": False})
+    assert calls == []
+
+    view.walk_button.clicks += 1
+    calls.clear()
+    matrix = cast("Matrix2", UPRIGHT)
+    right = nudge_delta("right", 10.0, matrix=matrix)
+    up_five = nudge_delta("up", 50.0, matrix=matrix)
+    expected = {
+        "n": ("visit_field", "A2_r002"),
+        "PageDown": ("visit_field", "A2_r002"),
+        "p": ("visit_field", "A1_r000"),
+        "PageUp": ("visit_field", "A1_r000"),
+        "d": ("delete_field", "A1_r001"),
+        "Delete": ("delete_field", "A1_r001"),
+        "a": ("add_field_here",),
+        "ArrowRight": (
+            "recentre_field",
+            "A1_r001",
+            *map(lambda v: round(v, 3), right),
+            None,
+        ),
+        "z": ("undo_field_edit",),
+        "y": ("redo_field_edit",),
+        "t": ("retake_field",),
+        "l": ("live", True),
+    }
+    for key, call in expected.items():
+        calls.clear()
+        view.keys._handle_msg({"key": key, "shift": False})
+        assert calls == [call], key
+    calls.clear()
+    view.keys._handle_msg({"key": "ArrowUp", "shift": True})
+    assert calls == [
+        ("recentre_field", "A1_r001", round(up_five[0], 3), round(up_five[1], 3), None)
+    ]
+    view.keys._handle_msg({"key": "Escape", "shift": False})
+    assert not view.edit_column.visible
+
+
+def test_a_key_while_a_field_goes_is_dropped_and_said_busy(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import BUSY, FIELD_ACTIVITY
+
+    view, calls = _editing(page, monkeypatch)
+    calls.clear()
+    going = dataclasses.replace(page.status(), running=FIELD_ACTIVITY)
+    monkeypatch.setattr(page, "status", lambda: going)
+
+    view.keys._handle_msg({"key": "n", "shift": False})
+    view.edit_buttons["delete"].clicks += 1
+
+    assert calls == []
+    assert view.message.object == BUSY.format(name="A1_r000")
+
+
+def test_the_problems_line_counts_and_names_and_does_not_block_save(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.run import FieldEdit
+
+    view, _calls_made = _editing(page, monkeypatch)
+    first = view._edit_route().positions[0]  # type: ignore[union-attr]
+    _field_edits(
+        page,
+        FieldEdit(
+            kind="add",
+            name="A1_a001",
+            well="A1",
+            utc=STARTED + timedelta(hours=1),
+            to_um=(first.x_um + 10.0, first.y_um),
+            after=first.name,
+        ),
+    )
+    update(view)
+
+    line = view.edit_problems_line.object
+    # The seed's own two fields of A1 overlap already; the one added over the first is a
+    # second pair with it, and a third with the other.
+    assert line.startswith("3 overlaps and 0 fields outside"), line
+    assert "A1_r000 and A1_a001" in line
+    assert not view.edit_save_button.disabled
+
+
+def test_save_is_refused_when_the_edits_changed_since_the_tab_drew(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made = _editing(page, monkeypatch)
+    ran: list[Any] = []
+    monkeypatch.setattr(page, "run_recipe", lambda *a, **k: ran.append(a))
+    # Another tab deleted a field since this one drew.
+    _field_edits(page, _delete("A1_r001"))
+
+    view.edit_save_button.clicks += 1
+
+    assert ran == []
+    assert view.message.object == tool_page.CHOICE_CHANGED
+
+
+def test_choose_again_with_edits_needs_a_second_press_within_ten_seconds(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import CHOOSE_AGAIN_DROPS
+
+    view, _seed = _the_choice(page, monkeypatch)
+    _field_edits(page, _delete("A1_r001"))
+    update(view)
+    sent: list[tuple[float, bool]] = []
+    monkeypatch.setattr(
+        page,
+        "choose_again",
+        lambda band, *, drop_edits=False: sent.append((band, drop_edits)),
+    )
+    clock = [100.0]
+    view._monotonic = lambda: clock[0]
+    view.band_input.value = 1500.0
+
+    view.choose_again_button.clicks += 1
+    assert sent == []
+    assert view.message.object == CHOOSE_AGAIN_DROPS.format(n=1)
+    # Too late: armed again, nothing sent.
+    clock[0] += 10.5
+    view.choose_again_button.clicks += 1
+    assert sent == []
+    clock[0] += 9.0
+    view.choose_again_button.clicks += 1
+    assert sent == [(1500.0, True)]
+
+
+def test_a_new_view_draws_the_edited_list(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    _field_edits(page, _delete("A1_r001"))
+
+    fresh = ToolView(page)
+    fresh.tick()
+
+    listed = fresh._edit_route()
+    assert listed is not None
+    assert [p.name for p in listed.positions] == ["A1_r000", "A2_r002"]
+    assert fresh._route_problem is None
+    # The document's proposal is unchanged: the edits are their own record.
+    record = RunDocument.load(page.run_doc).stages["route"]
+    assert len(record.result["positions"]) == 3  # type: ignore[index]
+    del view
