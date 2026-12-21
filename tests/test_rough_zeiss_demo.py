@@ -40,7 +40,7 @@ from smc.hardware.profile import Profile
 from smc.recipes import PLATE_TO_TIMELAPSE
 from smc.testing import fake_mtb as fake_mtb_module
 from smc.testing.fake_mtb import FakeMTB
-from smc.testing.rough_stand import isolate
+from smc.testing.rough_stand import isolate, rough_lines
 from smc.testing.sample_stand import StandSampleCamera
 from smc.ui.controller import PlatePage
 
@@ -361,11 +361,23 @@ def test_the_hang_on_the_page_is_the_connect_outcomes_diagnosis_and_the_next_con
         assert page.connected
         assert login_waits == [SAFE_BOUND_S, HANG_BOUND_S, SAFE_BOUND_S]
     finally:
-        page.close()
+        _let_go_of(page)
+
+
+def _let_go_of(page: PlatePage) -> None:
+    """End the page and release the stand its last Connect opened: ``close()`` never does, and the process's one MTB session would stay held (FM-46)."""
+    page.close()
+    page.release()
+    _join_login_threads()
+
+
+class RecoveryBlockFlattenedError(AssertionError):
+    """The page's Connect outcome has no line of the recovery block on a line of its own (#1102)."""
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=RecoveryBlockFlattenedError,
     reason="#1102: the page's Connect outcome flattens the line breaks of MTB's recovery block",
 )
 def test_the_connect_outcome_keeps_the_recovery_blocks_line_breaks(
@@ -374,6 +386,8 @@ def test_the_connect_outcome_keeps_the_recovery_blocks_line_breaks(
     profile = Profile.load(ROUGH)
     page = _page(tmp_path, profile)
     try:
+        # The steps before the claim are plain assertions: one that fails is a red test, not
+        # the expected failure that #1102 holds.
         assert _connect(page).startswith("connect: demo-zeiss-rough connected")
         page.disconnect()
         assert page.join(JOIN_S)
@@ -381,15 +395,16 @@ def test_the_connect_outcome_keeps_the_recovery_blocks_line_breaks(
 
         outcome = _connect(page)
 
+        assert "MTB STUCK" in outcome
         # What the CLI prints: each line of the block on a line of its own, so that the lines
         # can be pasted as they are into PowerShell (the block says so).
-        assert any(
+        if not any(
             line.startswith("Stop-Process -Name ZISProtocolServerx64")
             for line in outcome.splitlines()
-        ), outcome
+        ):
+            raise RecoveryBlockFlattenedError(outcome)
     finally:
-        page.close()
-        _join_login_threads()
+        _let_go_of(page)
 
 
 def _doctor(*args: str) -> tuple[int, str]:
@@ -519,6 +534,12 @@ def test_doctor_prints_the_rough_zeiss_stand_under_cp1252(
         in (text)
     )
     assert "(5.1, 26.8) µm" in text
+    # Every line, the last (what is not faked yet) included, arrives as it is built: a
+    # character cp1252 cannot encode would come out as `?` and the line would not be found.
+    profile = Profile.load(ROUGH)
+    assert profile.rough is not None
+    for line in rough_lines(profile.rough, profile):
+        assert line in text
 
 
 def test_smc_recipes_check_passes_on_the_rough_zeiss_stand(

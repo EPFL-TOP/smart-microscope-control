@@ -36,6 +36,7 @@ from smc.testing.rough_stand import (
     rough_core,
     rough_lines,
     rough_mtb_session,
+    rough_profile,
 )
 from smc.testing.sample_stand import centred_a1_um
 
@@ -410,6 +411,26 @@ def test_a_plate_above_one_is_refused_for_a_catalogue_without_plates() -> None:
     with pytest.raises(ProfileError, match="has no plates"):
         rough_lines(second.rough, second)
     assert _login_hangs_over(profile, 2) == [False, True]
+
+
+def test_rough_profile_takes_the_zeiss_catalogue_and_leaves_the_profile_as_it_is() -> (
+    None
+):
+    # `rough_profile` reads the plate of a catalogue; the Zeiss's has none (`_check_plate`), and
+    # no entry of it merges a key into `[sample]` (the file's two are in the file): the
+    # function must not raise a KeyError on it, and must hand the profile back unchanged.
+    profile = _profile()
+
+    merged = rough_profile(profile)
+
+    assert merged.sample == profile.sample
+    assert merged.holder == profile.holder
+    assert profile.rough is not None
+    second = profile.model_copy(
+        update={"rough": profile.rough.model_copy(update={"plate": 2})}
+    )
+    with pytest.raises(ProfileError, match="has no plates"):
+        rough_profile(second)
 
 
 def test_the_ti2s_plate_message_is_still_the_ti2s() -> None:
