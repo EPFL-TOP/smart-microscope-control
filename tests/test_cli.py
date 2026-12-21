@@ -665,6 +665,28 @@ def test_doctor_on_the_rough_stand_names_each_misbehaviour_and_its_source(
 
 @pytest.mark.demo
 @pytest.mark.usefixtures("demo")
+def test_doctor_says_off_for_a_misbehaviour_the_profile_names_in_rough_off(
+    tmp_path: Path,
+) -> None:
+    # The case `[rough] off` exists for: walking one misbehaviour at a time. Doctor is where
+    # the person checks which are on, so it must carry the profile's `off` through.
+    text = DEMO_SAMPLE_ROUGH_TOML.read_text(encoding="utf-8")
+    assert "\noff = []" in text
+    copy = tmp_path / "rough-without-stop-refused.toml"
+    copy.write_text(
+        text.replace("\noff = []", '\noff = ["stop-refused"]'), encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["doctor", "-p", str(copy)])
+
+    assert result.exit_code == 0, result.output
+    assert "  off  stop-refused: named in [rough] off" in result.output
+    assert "  on   stop-refused" not in result.output
+    assert "  on   z-lands-off: " in result.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 def test_doctor_prints_the_rough_stand_under_cp1252(tmp_path: Path) -> None:
     # `µ` has a byte in cp1252, and the lines of the catalogue carry it (FM-20, FM-42).
     out = tmp_path / "doctor.txt"

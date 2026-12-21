@@ -563,9 +563,10 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     assert under == {"map": f"  {map_line}"}
     assert sum(1 for line in printed if "own time" in line) == 1
     if walk is ROUGH_WALK:
-        # The walk met what the rough stand is for, or its passing would prove nothing of
-        # it: Z was set often enough to owe the late read (every 8th set) and the stale one
-        # (every 31st), D4 of m1 §8 (measured at 32 Z moves on 2026-12-18).
+        # The walk set Z often enough to owe the late read (every 8th set) and the stale one
+        # (every 31st), D4 of m1 §8 (measured at 32 Z moves on 2026-12-18). That the stand
+        # was rough is the unit tests' (tests/unit/test_rough_stand.py): this only shows
+        # that a sweep of that length went through it.
         [stand] = opened
         z_sets = sum(
             1 for line in _fake_core(stand).log if line.startswith("setPosition('Z'")

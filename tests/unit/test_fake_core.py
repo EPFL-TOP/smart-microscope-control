@@ -1285,6 +1285,25 @@ def test_positions_stale_every_counts_a_set_that_changes_nothing() -> None:
     assert [core.getPosition("Z"), core.getPosition("Z")] == [0.0, 4.0]
 
 
+def test_positions_stale_every_counts_from_the_call_and_a_new_call_replaces_the_old() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.make_positions_stale("Z", reads=1, every=2)
+    core.setPosition("Z", 5.0)
+    core.setPosition("Z", 9.0)  # the second set owes one stale read
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [5.0, 9.0]
+    # A new call counts from itself, and one without ``every`` owes every set again.
+    core.make_positions_stale("Z", reads=1, every=2)
+    core.setPosition("Z", 11.0)  # the first set since the call owes none
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [11.0, 11.0]
+    core.make_positions_stale("Z", reads=1)
+    core.setPosition("Z", 13.0)
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [11.0, 13.0]
+    core.setPosition("Z", 15.0)
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [13.0, 15.0]
+
+
 @pytest.mark.parametrize("every", [0, -1, True, False])
 @pytest.mark.parametrize("knob", ["make_landings_off", "make_positions_stale"])
 def test_every_below_one_or_a_bool_is_refused(knob: str, every: object) -> None:

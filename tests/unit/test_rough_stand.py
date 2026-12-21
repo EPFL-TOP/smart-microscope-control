@@ -69,10 +69,12 @@ def _z_move_unlocks(core: FakeCore) -> object:
 
 
 def _z_lands_off(core: FakeCore) -> object:
+    # Three reads a move: the third is the target again, so that a stand that owed a third
+    # off read (the catalogue says two) is seen.
     reads = []
     for target in range(1, 9):
         core.setPosition("Z", float(target))
-        reads.append((core.getPosition("Z"), core.getPosition("Z")))
+        reads.append(tuple(core.getPosition("Z") for _ in range(3)))
     return reads
 
 
@@ -83,9 +85,12 @@ def _z_read_stale(core: FakeCore) -> object:
 
 
 def _turn_reads_500(core: FakeCore) -> object:
+    # A turn to each of the two objectives, the 10x as well as the 40x (the catalogue says both).
     core.setPosition("Z", 5.0)
     core.setStateLabel("Objective", FORTY)
-    return (core.getPosition("Z"), core.getPosition("Z"))
+    at_the_40x = (core.getPosition("Z"), core.getPosition("Z"))
+    core.setStateLabel("Objective", TEN)
+    return (at_the_40x, (core.getPosition("Z"), core.getPosition("Z")))
 
 
 def _turn_sets_offset(core: FakeCore) -> object:
@@ -114,11 +119,15 @@ PROBES: dict[str, tuple[Callable[[FakeCore], object], Any, Any]] = {
     "z-move-unlocks": (_z_move_unlocks, False, True),
     "z-lands-off": (
         _z_lands_off,
-        [(float(k), float(k)) for k in range(1, 8)] + [(16.0, 16.0)],
-        [(float(k), float(k)) for k in range(1, 9)],
+        [(float(k),) * 3 for k in range(1, 8)] + [(16.0, 16.0, 8.0)],
+        [(float(k),) * 3 for k in range(1, 9)],
     ),
     "z-read-stale": (_z_read_stale, (30.0, 31.0), (31.0, 31.0)),
-    "turn-reads-500": (_turn_reads_500, (500.0, 5.0), (5.0, 5.0)),
+    "turn-reads-500": (
+        _turn_reads_500,
+        ((500.0, 5.0), (500.0, 5.0)),
+        ((5.0, 5.0), (5.0, 5.0)),
+    ),
     "turn-sets-offset": (_turn_sets_offset, (17794.0, 9370.0), (0.0, 0.0)),
     "offset-whole-units": (_offset_whole_units, 7927.0, 7927.5),
     "stop-refused": (_stop_refused, (True, True), (False, False)),
@@ -148,6 +157,32 @@ def test_every_misbehaviour_has_a_unique_name_and_names_the_issue_that_measured_
             assert "\n" not in line
         assert entry.does
         assert entry.measured
+
+
+#: name -> (the issues its `measured` line names, whether its shape is partly assumed). The
+#: catalogue is the one place each entry's source is said, and `smc doctor` prints it: a
+#: wrong issue or a lost "assumed" would read as measured at the stand (m1 §8).
+SOURCES: dict[str, tuple[set[int], bool]] = {
+    "z-move-unlocks": ({330}, False),
+    "z-lands-off": ({838, 1044}, True),
+    "z-read-stale": ({622}, True),
+    "turn-reads-500": ({330, 401}, True),
+    "turn-sets-offset": ({405, 407}, False),
+    "offset-whole-units": ({207}, False),
+    "stop-refused": ({208}, False),
+    "property-read-stale": ({330}, True),
+}
+
+
+def test_each_misbehaviour_names_the_issues_that_measured_it_and_says_what_it_assumes() -> (
+    None
+):
+    assert set(SOURCES) == set(NAMES)
+    for entry in NIKON_TI2:
+        issues, assumes = SOURCES[entry.name]
+        named = {int(number) for number in re.findall(r"#(\d+)", entry.measured)}
+        assert named == issues, entry.name
+        assert bool(entry.assumed) is assumes, entry.name
 
 
 @pytest.mark.parametrize("name", NAMES)
