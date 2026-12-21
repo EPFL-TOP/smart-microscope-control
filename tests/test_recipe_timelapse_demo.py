@@ -530,7 +530,11 @@ def test_a_scan_from_before_the_wells_step_is_not_taken_by_it(
 ) -> None:
     # FM-236, FM-300: a ``scan`` the step did not make (another run's, at the same objective, of
     # other wells) is not the wells' map, and the step does not close on it: its own scan is a new
-    # attempt over the wells clicked, so a mark is never placed on frames of other wells.
+    # attempt over the wells clicked, so a mark is never placed on frames of other wells. What
+    # this walk proves is the engine's rule on `map-eye`'s steps (a record older than the step's
+    # first stamp is not the step's); `Run.rerun_unless_closed` and the objective half of the
+    # step's check are pinned by `tests/unit/test_recipe_plate_to_timelapse.py` (the flag, the
+    # check's table), which this page walk cannot tell from the engine's rule (review of #1067).
     first, first_opened = make_zeiss_page()
     _zeiss_to_the_marks(first, first_opened)
     before = RunDocument.load(first.run_doc).stages["scan"]

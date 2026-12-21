@@ -754,6 +754,65 @@ def test_the_wells_step_at_the_operators_focus_has_its_scan_line(
     assert captured.err == ""
 
 
+def test_a_wells_step_skipped_whole_has_no_scan_line_and_says_nothing_on_stderr(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Where the autofocus holds focus (the Ti2-E, `demo-sample`: the recipe's ordinary run)
+    # ``map-eye`` is stamped started and ended at one instant, ``not needed: ...``, and the
+    # scan on record is ``map``'s, made later. Reading it as ``map-eye``'s said, on every such
+    # run, that the scan ended outside the step's minutes: false (found by the review of #1067).
+    from smc.recipes.plate_to_timelapse import SKIP_EYE
+
+    run_doc = tmp_path / "run.json"
+    for seconds, kind, step, how, text in (
+        (0, "started", "map-eye", None, ""),
+        (0, "ended", "map-eye", "done", f"not needed: {SKIP_EYE}"),
+        (0, "started", "map", None, ""),
+        (120, "ended", "map", "done", ""),
+    ):
+        append_recipe_event(
+            run_doc,
+            recipe="plate-to-timelapse",
+            version=2,
+            event=RecipeEvent(
+                utc=T0 + timedelta(seconds=seconds),
+                kind=kind,  # type: ignore[arg-type]
+                step=step,
+                how=how,  # type: ignore[arg-type]
+                text=text,
+            ),
+        )
+    write_stage(run_doc, _scan_record(_ten_frames(), finished_s=110))
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "map-eye       0.0       0.0       0.0  done" in captured.out.splitlines()
+    assert MAP_SENTENCE not in captured.out
+    # A step that ended `done` with another text is not a skip: its scan line is still said.
+    ran = tmp_path / "ran.json"
+    for seconds, kind, how in (
+        (0, "started", None),
+        (120, "ended", "done"),
+    ):
+        append_recipe_event(
+            ran,
+            recipe="plate-to-timelapse",
+            version=2,
+            event=RecipeEvent(
+                utc=T0 + timedelta(seconds=seconds),
+                kind=kind,  # type: ignore[arg-type]
+                step="map-eye",
+                how=how,  # type: ignore[arg-type]
+                text="Scan: done in 2 min",
+            ),
+        )
+    write_stage(ran, _scan_record(_ten_frames(), finished_s=110))
+    assert rt.main([str(ran)]) == 0
+    assert MAP_SENTENCE in capsys.readouterr().out
+
+
 def test_a_scan_with_no_timing_has_no_line_and_its_row_is_as_before(
     rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

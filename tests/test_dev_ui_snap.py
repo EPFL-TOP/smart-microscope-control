@@ -6254,6 +6254,31 @@ def test_the_drive_state_arms_drive_clicks_the_mark_it_placed_and_reads_the_driv
     assert snap._after_tool_mark_driven(page, stand)[1][0] == "right view"
 
 
+def test_the_drive_wait_goes_on_while_drive_still_reads_armed_beside_the_line_that_says_it_ended(
+    snap, monkeypatch
+) -> None:
+    # The server disarms Drive at the click and says the outcome at a later tick, but the
+    # browser's `bk-active` can lag: a state that took the line alone would record `armed`
+    # beside a drive that is done and photograph a toggle still lit (found by the review of
+    # #1067: the mutant that dropped the second condition passed every test).
+    clock = _Clock()
+    done = "Go to a mark done in 0.0 s"
+    page = _drive_page(
+        snap,
+        monkeypatch,
+        [[done], [done]],
+        # After the press; at the first poll (the line is there, Drive still reads on); at the
+        # second (off); after the wait.
+        [True, True, False, False],
+        clock,
+    )
+    readings = snap._act_tool_mark_driven(
+        page, _fake_stand(mark_taps={"B2": (0.0, 0.0)})
+    )
+    assert page.polls == 2
+    assert dict(readings)["Drive after the click"] == "disarmed"
+
+
 def test_the_drive_state_without_a_kept_click_says_that_tool_marks_kept_none(
     snap, monkeypatch
 ) -> None:
