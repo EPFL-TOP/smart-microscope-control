@@ -87,6 +87,24 @@ def test_a_view_pads_its_ranges_as_bokeh_does_unless_told_to_leave_them_tight() 
     assert tight.figure.y_range.range_padding == 0.0
 
 
+def test_a_view_can_hide_bokehs_toolbar_and_keep_its_wheel_zoom() -> None:
+    # m5 §38 D3.4 (#1072, F6): the editor's picture is a thumbnail of a well, and the toolbar's
+    # nine icons beside it say nothing to the operator. Hidden, the tools stay: the wheel still
+    # zooms, because the tool the wheel is bound to is the toolbar's, drawn or not.
+    default = ImageView()
+    assert default.figure.toolbar_location == "right"
+
+    quiet = ImageView(toolbar_location=None)
+    assert quiet.figure.toolbar_location is None
+    assert type(quiet.figure.toolbar.active_scroll).__name__ == "WheelZoomTool"
+    assert {type(tool).__name__ for tool in quiet.figure.tools} >= {
+        "PanTool",
+        "WheelZoomTool",
+        "BoxZoomTool",
+        "ResetTool",
+    }
+
+
 def test_the_box_is_the_one_of_the_frames_module() -> None:
     # One class, imported from either module: #677 adds `smc.ui.image_view` alone to its
     # allowed imports and still builds the page's boxes from `smc.ui.frames`.

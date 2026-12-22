@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import gc
+import html
 import io
 import json
 import logging
@@ -108,9 +109,11 @@ from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
 from smc.ui import tool_page as tool_page_mod
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
+from smc.ui.field_editor import SAVE_LABEL
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
+from smc.ui.look import ACTION_MAX_PX, QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
 from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
@@ -132,6 +135,7 @@ from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
     CONNECT_FIRST,
+    EDIT_CARD,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -145,6 +149,7 @@ from smc.ui.tool import (
     LACKS_WHY_STARTED,
     MODE_WORDS,
     NO_TICK_YET,
+    RECIPE_LABEL,
     STILL_LINE,
     RequestCard,
     ToolState,
@@ -677,14 +682,116 @@ def test_a_stand_that_is_held_and_whose_autofocus_cannot_engage_has_the_card_aft
     assert card_lines(view) == [
         LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
         f"1. {_capitalised(LACK_AUTOFOCUS_HOLDS)}",
+        f'2. Choose "{PLATE_TO_TIMELAPSE.title}" in the Recipe list',
         f"Why: {LACKS_WHY_CHOOSE}",
     ]
-    # The refusal of a press that wrote no stamp is said once on the warning line (FM-326).
+    # The refusal of a press that wrote no stamp says what the card says (the card, with a way
+    # out, is where the operator reads it): no red line above it (m5 §38 D3.5, FM-326).
+    assert view.message.object == ""
+    # The recipe is still the operator's to choose: nothing of it was stamped.
+    assert view.recipe_select.visible
+
+
+def _with_a_recipe_the_stand_can_run(monkeypatch: pytest.MonkeyPatch) -> Recipe:
+    """A third recipe that needs nothing, offered by the select and judged by the session."""
+    easy = dataclasses.replace(
+        PLATE_TO_TIMELAPSE,
+        name="toy-needs-nothing",
+        title="A toy that needs nothing",
+        needs=(),
+    )
+    monkeypatch.setattr("smc.recipes.RECIPES", (*RECIPES, easy))
+    monkeypatch.setattr(tool_page, "RECIPES", (*RECIPES, easy))
+    return easy
+
+
+def test_the_lacks_card_names_the_recipe_to_choose_instead(
+    bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.5 (#1072, F5): the stand lacks what both recipes need but a third needs nothing:
+    # the card's closing step names it, where the other cards press a button, and choosing it
+    # brings the button back.
+    easy = _with_a_recipe_the_stand_can_run(monkeypatch)
+    view = shown(bare_page)
+
+    assert card_lines(view) == [
+        LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
+        *(f"{n}. {_capitalised(lack)}" for n, lack in enumerate(_bare_lacks(), 1)),
+        f'{len(_bare_lacks()) + 1}. Choose "{easy.title}" in the Recipe list',
+        f"Why: {LACKS_WHY_CHOOSE}",
+    ]
+    # The list the step names is the select the operator sees, by the same label (FM-155).
+    assert view.recipe_select.name == RECIPE_LABEL
+    assert not view.button.visible
+    assert easy.title in view.recipe_select.options
+
+    assert bare_page.choose_recipe(easy.name) == ""
+    update(view)
+
+    assert view.button.visible
+    assert card_lines(view) == [CONNECT_FIRST, f'1. Press "{LABEL_CONNECT}"']
+
+
+def test_the_lacks_card_does_not_send_the_operator_to_a_list_that_is_gone(
+    bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # After the first stamp the recipe is this plate's and the select is hidden: the closing
+    # step would name a control that is not there.
+    _with_a_recipe_the_stand_can_run(monkeypatch)
+    stamp(bare_page, "started", "stand")
+    stamp(bare_page, "ended", "stand", how="done")
+    view = shown(bare_page)
+
+    assert not view.recipe_select.visible
+    assert not any("Choose" in line for line in card_lines(view)[1:-1])
+    assert card_lines(view)[-1] == f"Why: {LACKS_WHY_STARTED}"
+
+
+def test_the_lacks_card_draws_no_red_outcome_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.5 (#1072, F5): the press that found the stand lacking says the same words as
+    # the card; drawn twice, the red line above the card hid what the card had to say.
+    monkeypatch.setattr(mm.MMAutofocus, "can_engage", lambda self: False)
+    view = shown(page)
+
+    view.on_button()
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    status = page.status()
+    assert status.recipe is not None
+    # The refusal happened, in the card's own words, and only the red line is not drawn.
+    assert status.recipe.text == lacks_line(PLATE_TO_NIS.title, (LACK_AUTOFOCUS_HOLDS,))
+    assert view.message.object == ""
+    assert card_lines(view)[0] == LACKS_HEADLINE.format(title=PLATE_TO_NIS.title)
+
+
+def test_a_refusal_that_is_not_what_the_card_says_is_still_a_red_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The card is drawn from what the stand lacks *now*; a refusal whose words are another's is
+    # not what the card says, so it is said: only a repeat of the card is left out. The page
+    # reads another lack once the stand is open, whichever tick says the press's line (the
+    # worker may end before the click's own tick or after it).
+    monkeypatch.setattr(mm.MMAutofocus, "can_engage", lambda self: False)
+    monkeypatch.setattr(
+        page.session,
+        "recipe_lacks",
+        lambda recipe: ("a lack the press did not see",) if page.connected else (),
+    )
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.label == LABEL_CONNECT
+
+    view.on_button()
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    assert card_lines(view)[1] == "1. A lack the press did not see"
     assert view.message.object == lacks_line(
         PLATE_TO_NIS.title, (LACK_AUTOFOCUS_HOLDS,)
     )
-    # The recipe is still the operator's to choose: nothing of it was stamped.
-    assert view.recipe_select.visible
 
 
 def test_a_failed_step_keeps_try_again_on_a_stand_that_lacks_nothing(
@@ -2957,7 +3064,8 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
     # four Z steps, Lock, Set condenser, Clear, the plate list, Whole plate, the large map's
     # tap, and the well's: the two views, the well list, Back to the well and the click on the
-    # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher,
+    # picture, then the plate's folder (m5 §33): *Use this folder*, the typed text's watcher and
+    # the suggestion button (m5 §38 D3.3),
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
     # the well select and the layers' toggles, then the recipe's select (timelapse D35), and
     # *Focus {first} again* (m5 §30.13.8 D89), then the shift view's three (m5 §37): the switch,
@@ -2966,7 +3074,7 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # buttons, its *Save* and *Back to the band*. The sheet's cards are built at a draw and
     # walked by their own test.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 46
+    assert len(ours) == 47
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -6369,8 +6477,7 @@ def test_the_band_line_says_measured_at_800_and_changed_otherwise(
     assert view.band_input.value == band_um
     # The words of the design, as the operator reads them.
     assert BAND_IN_USE_MEASURED.format(band=800.0) == (
-        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24 "
-        "(docs/algorithms/low-mag-survey.md)"
+        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
     )
     assert BAND_IN_USE_CHANGED.format(band=600.0, stand=800.0) == (
         "In use: 600 um, changed from the stand's 800 um"
@@ -8708,6 +8815,75 @@ def test_walk_shows_the_editor_columns_and_back_the_band(
     assert calls == [("visit_field", "A1_r000")]
 
 
+def test_the_editor_column_asks_first_then_save_and_the_way_back_then_the_picture(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.4 (#1072, F6): the editor asks as every other screen asks. Its card, the one
+    # button and the way back come first, where the stand's 620 px window shows them (they were
+    # at y 813 and 871); the three lines the operator reads last come last, small and quiet.
+    view, _calls_made = _editing(page, monkeypatch)
+
+    objects = list(view.edit_column.objects)
+    assert objects[:4] == [
+        view.edit_panel.panel,
+        view.edit_save_button,
+        view.back_button,
+        view.edit_map.panel(),
+    ]
+    assert objects[-3:] == [view.time_line, view.light_line, view.edit_focus_line]
+    # One card, drawn by the same rule as the others: its steps numbered, its press after them.
+    panel = view.edit_panel
+    assert panel.panel.visible
+    assert [
+        str(pane.object) for pane in (panel.headline, panel.steps, panel.press)
+    ] == [
+        EDIT_CARD.headline,
+        f"1. {EDIT_CARD.steps[0]}\n2. {EDIT_CARD.steps[1]}",
+        f"3. {EDIT_CARD.press}",
+    ]
+    assert not panel.why.visible
+    # The three lines are a side note in the page's small quiet face; the whole dict is there.
+    for line in (view.time_line, view.light_line, view.edit_focus_line):
+        assert line.styles["font-size"] == SMALL_EM
+        assert line.styles["color"] == QUIET
+    # Save is the editor's one action, in the blue and no wider than any other (D1.4, D3.8).
+    assert primary_buttons(view) == [(SAVE_LABEL, ACTION_MAX_PX)]
+    assert view.back_button.button_type != "primary"
+
+
+def test_the_editors_map_has_no_toolbar_and_its_wheel_still_zooms(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made = _editing(page, monkeypatch)
+
+    figure = view.edit_map.figure
+    assert figure.toolbar_location is None
+    assert type(figure.toolbar.active_scroll).__name__ == "WheelZoomTool"
+    # The choice's picture and the focus screen's keep the toolbar they had.
+    assert view.image_view.figure.toolbar_location == "right"
+
+
+def test_no_line_the_tool_says_names_a_path_of_the_repository() -> None:
+    # m5 §38 D3.6 (#1072, F11): the band's line sent the operator to
+    # `docs/algorithms/low-mag-survey.md`, a file the stand's PC does not have. A line the
+    # operator reads says where a value was measured, never where it is written for developers.
+    said = {
+        name: words
+        for name, words in vars(tool_page).items()
+        if name.isupper() and isinstance(words, str)
+    }
+    assert "BAND_IN_USE_MEASURED" in said
+    paths = {
+        name: words
+        for name, words in said.items()
+        if any(mark in words for mark in ("docs/", ".md", "src/smc"))
+    }
+    assert paths == {}
+    assert tool_page.BAND_IN_USE_MEASURED.format(band=800.0) == (
+        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
+    )
+
+
 def test_the_editors_previous_and_next_name_their_keys_and_the_marks_screens_do_not(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8918,3 +9094,482 @@ def test_a_new_view_draws_the_edited_list(
     record = RunDocument.load(page.run_doc).stages["route"]
     assert len(record.result["positions"]) == 3  # type: ignore[index]
     del view
+
+
+def test_the_chip_and_the_rail_fade_to_their_new_colour(page: PlatePage) -> None:
+    # m5 §38 D1.3: a colour that changes fades (150 ms) instead of jumping, on the chip, on the
+    # panel and on every segment of the rail; the whole dict and the whole style are written at
+    # each draw (FM-161), so a tab that never saw the first draw still fades.
+    view = shown(page)
+
+    assert view.mode_chip.styles["transition"] == tool_page.TRANSITION
+    assert view.state_panel.panel.styles["transition"] == tool_page.TRANSITION
+    assert view.rail.visible
+    assert f"transition: {tool_page.TRANSITION};" in str(view.rail.object)
+
+
+def test_the_row_of_the_screens_asks_for_no_minimum_width_of_its_own(
+    page: PlatePage,
+) -> None:
+    # #1072, F1: Panel adds the fixed widths of a row's children into the row's minimum, the two
+    # hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, so the tool was
+    # 1360 px wide in a 1280 px window on every screen (`/ui-check` said x 0 to 1360 of 1280).
+    # The minimum is what the browser keeps when the window is narrower than the page: only the
+    # screen shown takes room, so the row that holds the screens sets it to 0. The browser's sum is
+    # not a number a Bokeh model carries, so the guard is the setting itself; the page's width is
+    # `/ui-check`'s `page width:` fact on every `tool-*` state.
+    view = shown(page)
+
+    rows = [
+        item
+        for item in view.layout.objects
+        if isinstance(item, pn.Row)
+        and list(item.objects)
+        == [view.left, view.choice_column, view.edit_column, view.right]
+    ]
+    assert len(rows) == 1
+    assert rows[0].min_width == 0
+    # No model of the page asks for more than the window has on its own either.
+    from bokeh.document import Document
+
+    root = view.layout.get_root(Document())
+    wide = [
+        (type(model).__name__, model.min_width)
+        for model in root.references()
+        if (getattr(model, "min_width", None) or 0) > 1280
+    ]
+    assert wide == []
+
+
+# --- the rail (m5 §38 D2, #1072) -----------------------------------------------------------
+
+
+def _line(step: int, title: str, *, steps: int | None = None, text: str = "") -> Any:
+    """A recipe line as the session publishes it: ``Step k of n, <title>: <detail>`` unless ``text`` is given."""
+    count = len(KEYS) if steps is None else steps
+    return RecipeLine(
+        recipe=PLATE_TO_NIS.title,
+        step=step,
+        steps=count,
+        title=title,
+        text=text or f"Step {step} of {count}, {title}: scan\N{HORIZONTAL ELLIPSIS}",
+        asking=False,
+    )
+
+
+def _with_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, **changes: Any
+) -> dict[str, Any]:
+    """``page.status()`` says what ``changes`` say, and the dict it returns changes what it says next."""
+    real_status = page.status
+    said: dict[str, Any] = dict(changes)
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), **said)
+    )
+    return said
+
+
+def rail(view: ToolView) -> tuple[str, list[str]]:
+    """What the rail says and the colour of each of its segments, as the HTML a browser gets."""
+    markup = str(view.rail.object)
+    found = re.search(
+        rf'class="{tool_page.RAIL_WORDS_NAME}" title="[^"]*" style="[^"]*">(.*?)</div>',
+        markup,
+    )
+    assert found, markup
+    colours = re.findall(r"background-color: (#[0-9a-f]{6});", markup)
+    return html.unescape(found.group(1)), colours
+
+
+def test_the_rail_is_in_the_header_after_the_chip_and_is_no_text_pane(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    header = view.layout.objects[0]
+    assert isinstance(header, pn.Row)
+    assert header.objects[:3] == [view.mode_chip, view.rail, view.strip]
+    assert view.rail.css_classes == [tool_page.RAIL_NAME]
+    assert view.rail.width == RAIL_PX
+    # No `pre` joins the panes: `/ui-check` finds the strip as the first one.
+    assert isinstance(view.rail, pn.pane.HTML)
+    assert not isinstance(view.rail, TextPane)
+
+
+def primary_buttons(view: ToolView) -> list[tuple[str, int | None]]:
+    """The ``(label, max width)`` of each primary button the operator sees: those with no hidden ancestor, as a browser draws them."""
+
+    def found(item: Any, hidden: bool) -> list[tuple[str, int | None]]:
+        hidden = hidden or not item.visible
+        if isinstance(item, pn.widgets.Button):
+            if hidden or item.button_type != "primary":
+                return []
+            return [(item.label, item.max_width)]
+        return [
+            seen
+            for child in getattr(item, "objects", ())
+            for seen in found(child, hidden)
+        ]
+
+    return found(view.layout, False)
+
+
+def _plate_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    return shown(page)
+
+
+def _plate_on_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    return shown(page)
+
+
+def _focus_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    return shown(page)
+
+
+def _going_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    say = _scan_status(page, monkeypatch)
+    say(done=2)
+    return shown(page)
+
+
+def _ended_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    reach(page, "register")
+    stamp(page, "started", "register")
+    stamp(page, "ended", "register", how="failed", text="it did not reach")
+    return shown(page)
+
+
+def _done_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    finish(page)
+    return shown(page)
+
+
+def _choice_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    return _the_choice(page, monkeypatch)[0]
+
+
+def _editor_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    return _editing(page, monkeypatch)[0]
+
+
+@pytest.mark.parametrize(
+    ("screen", "label"),
+    [
+        (_plate_screen, LABEL_CONNECT),
+        (_plate_on_screen, LABEL_PLATE_ON),
+        (_focus_screen, LABEL_FOCUSED),
+        (_ended_screen, LABEL_TRY_AGAIN),
+        (_choice_screen, LABEL_SAVE_LIST),
+        (_editor_screen, SAVE_LABEL),
+        (_done_screen, LABEL_NEW_PLATE),
+    ],
+)
+def test_one_primary_button_is_visible_on_each_screen_and_it_is_not_a_banner(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    screen: Callable[[PlatePage, pytest.MonkeyPatch], ToolView],
+    label: str,
+) -> None:
+    # m5 §38 D1.4 and D3.8 (#1072, F13): the next action is the one button in the blue, drawn up
+    # to ACTION_MAX_PX wide: a bar the window's full width reads as a banner, not as a button.
+    view = screen(page, monkeypatch)
+
+    assert primary_buttons(view) == [(label, ACTION_MAX_PX)]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_screen_has_one_primary_button_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(page, monkeypatch)
+
+    assert primary_buttons(view) == [(LABEL_MARKED, ACTION_MAX_PX)]
+
+
+def test_the_going_screen_and_a_stand_that_lacks_something_have_no_primary_button(
+    page: PlatePage, bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    going = _going_screen(page, monkeypatch)
+    assert going.state is not None
+    assert going.state.screen == "going"
+    assert primary_buttons(going) == []
+
+    # The lacks card has no button at all: nothing to press, so nothing in the blue (D6 of §35).
+    lacking = shown(bare_page)
+    assert lacking._lacks
+    assert primary_buttons(lacking) == []
+
+
+def test_the_plate_row_keeps_its_widths_after_the_first_stamp(page: PlatePage) -> None:
+    # m5 §38 D3.2 (#1072, F3): the recipe select gives way to a line of its own width, so *Plate*
+    # and *Clear the wells* stay where the operator found them (a stretched line pushed them to
+    # the window's right edge, and *Clear the wells* was cut there).
+    view = shown(page)
+    row = view.plate_screen.objects[3]
+    assert isinstance(row, pn.Row)
+    order = [view.recipe_select, view.recipe_line, view.plate_select, view.clear_button]
+    assert list(row.objects) == order
+    assert view.recipe_select.visible
+    assert not view.recipe_line.visible
+    widths = [item.width for item in order]
+    assert widths == [tool_page.RECIPE_SELECT_PX, tool_page.RECIPE_SELECT_PX, 200, 140]
+
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    update(view)
+
+    assert not view.recipe_select.visible
+    assert view.recipe_line.visible
+    assert list(row.objects) == order
+    assert [item.width for item in order] == widths
+    # A fixed width, never a stretch: the stretch is what pushed the two buttons away.
+    assert view.recipe_line.sizing_mode == "fixed"
+
+
+def test_the_strip_of_the_tool_has_no_position_and_is_the_pages_small_quiet_sans_serif(
+    page: PlatePage,
+) -> None:
+    # m5 §38 D3.7 (#1072, F12): the maps show the stage by their cross; the bench keeps XY and Z.
+    connect(page)
+    view = shown(page)
+
+    line = str(view.strip.object)
+    assert line.startswith(page.status().stand)
+    assert "XY" not in line
+    assert not re.search(r"\bZ [-0-9?]", line)
+    assert "autofocus" in line
+    assert view.strip.styles["font-size"] == SMALL_EM
+    assert view.strip.styles["color"] == QUIET
+    # The page's own face: the `pre` inherits the family, and wraps in its own width.
+    assert view.strip.stylesheets == [tool_page._PROSE_SHEET]
+    assert view.strip.sizing_mode == "stretch_width"
+    bench = PlatePageView(page)
+    assert "XY (" in bench.status_text.object
+
+
+def test_the_rail_before_the_first_stamp_names_the_recipe_and_its_steps(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    words, colours = rail(view)
+    assert words == f"{PLATE_TO_NIS.title}: {len(KEYS)} steps"
+    assert colours == [RAIL_LEFT] * len(KEYS)
+    assert view.rail.visible
+
+    # The select's other recipe: the rail names it and counts its own steps (the line is not
+    # the status's: nothing was stamped, so nothing began).
+    view.recipe_select.value = PLATE_TO_TIMELAPSE.name
+    view.tick()
+
+    words, colours = rail(view)
+    n = len(PLATE_TO_TIMELAPSE.steps)
+    assert words == f"{PLATE_TO_TIMELAPSE.title}: {n} steps"
+    assert colours == [RAIL_LEFT] * n
+
+
+def test_a_line_left_by_an_earlier_document_says_nothing_before_the_first_stamp(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_line(page, monkeypatch, recipe=_line(9, "An earlier plate's step"))
+    view = shown(page)
+
+    words, colours = rail(view)
+    assert words == f"{PLATE_TO_NIS.title}: {len(KEYS)} steps"
+    assert colours == [RAIL_LEFT] * len(KEYS)
+
+
+def test_the_rail_follows_the_recipe_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    reach(page, "map")
+    stamp(page, "started", "map")
+    said = _with_line(
+        page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(9, "The map")
+    )
+    view = shown(page)
+
+    words, colours = rail(view)
+    assert words == "Step 9 of 17: The map"
+    # Eight steps done, the ninth in the chip's colour (the recipe works), eight to come.
+    working = MODE_COLOURS["working"]
+    assert colours == [MODE_COLOURS["done"]] * 8 + [working] + [RAIL_LEFT] * 8
+
+    said["recipe"] = _line(11, "The scan objective's focus")
+    view.tick()
+
+    words2, colours2 = rail(view)
+    assert words2 == "Step 11 of 17: The scan objective's focus"
+    assert colours2 == [MODE_COLOURS["done"]] * 10 + [working] + [RAIL_LEFT] * 6
+    assert words2 != words
+
+
+def test_the_current_segment_takes_the_chips_colour_where_smc_waits_and_where_it_stopped(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    _with_line(page, monkeypatch, recipe=_line(4, "The focus map"))
+    view = shown(page)
+
+    _words, colours = rail(view)
+    assert colours[3] == MODE_COLOURS["waiting"]
+
+    page.stop()
+    view.tick()
+
+    _words, colours = rail(view)
+    assert colours[3] == MODE_COLOURS["stopped"]
+
+
+def test_the_rail_on_the_done_screen_marks_every_step_done(page: PlatePage) -> None:
+    connect(page)
+    finish(page)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    # This process never ran the recipe: no line, and the document says where it stands.
+    words, colours = rail(view)
+    assert words == "Done: 17 of 17 steps"
+    assert colours == [MODE_COLOURS["done"]] * len(KEYS)
+
+
+def test_the_rail_after_a_dry_run_says_it_ended_after_its_step(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    for key in KEYS[: KEYS.index("map") + 1]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    _with_line(page, monkeypatch, dry_run=True, recipe=_line(9, "The map"))
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    words, colours = rail(view)
+    assert words == "Ended after step 9 of 17"
+    assert colours == [MODE_COLOURS["done"]] * 9 + [RAIL_LEFT] * 8
+
+
+def test_the_rail_of_a_process_that_never_ran_the_recipe_reads_where_the_document_stands(
+    page: PlatePage,
+) -> None:
+    # A restart in the middle of the recipe: the stamps are there, the status holds no line.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+
+    assert page.status().recipe is None
+    words, colours = rail(view)
+    at = KEYS.index("focus-map") + 1
+    assert words == f"Step {at} of {len(KEYS)}: focus map"
+    assert colours.count(MODE_COLOURS["waiting"]) == 1
+    assert colours.index(MODE_COLOURS["waiting"]) == at - 1
+
+
+def test_the_rail_of_a_dry_run_after_a_restart_still_ends_after_its_step(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    for key in KEYS[: KEYS.index("map") + 1]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    _with_line(page, monkeypatch, dry_run=True)
+    view = shown(page)
+
+    words, _colours = rail(view)
+    assert words == "Ended after step 9 of 17"
+
+
+def test_a_line_out_of_range_draws_no_rail_and_does_not_fail_the_tick(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    said = _with_line(page, monkeypatch, recipe=_line(4, "The focus map", steps=0))
+    view = shown(page)
+
+    assert not view.rail.visible
+
+    said["recipe"] = _line(4, "The focus map")
+    view.tick()
+
+    assert view.rail.visible
+    assert rail(view)[0] == "Step 4 of 17: The focus map"
+
+
+def test_a_timeline_of_a_recipe_this_smc_does_not_know_draws_no_rail(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    document = json.loads(page.run_doc.read_text(encoding="utf-8"))
+    document["recipe"]["recipe"] = "a-recipe-from-another-lab"
+    page.run_doc.write_text(json.dumps(document), encoding="utf-8")
+
+    view = shown(page)
+
+    assert not view.rail.visible
+
+
+def test_the_rail_says_a_recipe_authors_words_as_words(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    _with_line(page, monkeypatch, recipe=_line(4, '<b onclick="x()">a & "b"</b>'))
+    view = shown(page)
+
+    markup = str(view.rail.object)
+    assert "<b" not in markup
+    assert rail(view)[0] == 'Step 4 of 17: <b onclick="x()">a & "b"</b>'
+
+
+def test_the_rail_writes_its_whole_styles_dict_at_every_draw(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-161: a browser keeps an inline key that a changed dict dropped.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    first = dict(view.rail.styles)
+    view.rail.styles = {"color": "red"}
+
+    view.tick()
+
+    assert view.rail.styles == first
+    assert set(first) == set(tool_page._rail_styles())
+
+
+def test_the_going_headline_has_no_step_count(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rail says it; the step's title and the detail stay where they were.
+    connect(page)
+    reach(page, "map")
+    stamp(page, "started", "map")
+    _with_line(
+        page,
+        monkeypatch,
+        running=RUN_THE_RECIPE,
+        recipe=_line(
+            9,
+            "The focus map at Nikon 10X S Fluor",
+            text="Step 9 of 17, The focus map at Nikon 10X S Fluor: scan\N{HORIZONTAL ELLIPSIS}",
+        ),
+    )
+    view = shown(page)
+
+    assert headline(view) == (
+        "The focus map at Nikon 10X S Fluor: scan\N{HORIZONTAL ELLIPSIS}"
+    )
+    assert "Step 9 of 17" not in headline(view)
+    assert rail(view)[0] == "Step 9 of 17: The focus map at Nikon 10X S Fluor"

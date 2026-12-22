@@ -2186,6 +2186,38 @@ def test_the_stand_is_one_line_and_unknown_is_a_question_mark() -> None:
     )
 
 
+def test_status_line_without_position_keeps_the_stop_note() -> None:
+    # m5 §38 D3.7 (#1072, F12): the operator's tool draws the stage as a cross, so its strip
+    # leaves out ``XY`` and ``Z`` and nothing else: STOP's note (FM-117) and the words the walks
+    # wait on stay, and the default is the bench's line as it always was.
+    status = _status(
+        light_on=True,
+        dry_run=True,
+        moving=("xy_stage",),
+        halted=True,
+        stop_refused=("xy_stage", "focus"),
+        autofocus="autofocus locked",
+    )
+
+    line = plate_page.status_line(status, position=False)
+
+    assert "XY" not in line
+    assert " Z " not in f" {line} "
+    assert line == (
+        "demo | Nikon 10X S Fluor | autofocus locked | light on | DRY RUN | "
+        "moving: xy_stage | HALTED | "
+        + plate_page.stop_refused_note(("xy_stage", "focus"))
+    )
+    assert plate_page.status_line(status).startswith(
+        "demo | XY (1000.0, -500.0) µm | Z 12.50 µm | "
+    )
+    # A stand that is closed has no position to leave out: the same line either way.
+    closed = _status(connected=False, dry_run=True)
+    assert plate_page.status_line(closed, position=False) == plate_page.status_line(
+        closed
+    )
+
+
 def test_the_strip_names_the_condenser_right_after_the_objective() -> None:
     # m5 §31 D1: the part is there when the stand reads a condenser, after the objective and
     # before the autofocus; an empty label is a label (FM-125).

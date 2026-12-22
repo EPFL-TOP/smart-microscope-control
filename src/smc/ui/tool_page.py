@@ -63,7 +63,7 @@ import io
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal, cast
@@ -86,7 +86,7 @@ from smc.plugins.slots import (
     RouteResult,
     WallSide,
 )
-from smc.recipes import RECIPES, lacks_line, timeline_summary
+from smc.recipes import RECIPES, Recipe, lacks_line, timeline_summary
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
 from smc.recipes.plate_to_timelapse import (
     PLATE_TO_TIMELAPSE,
@@ -164,6 +164,20 @@ from smc.ui.image_view import (
     Overlay,
 )
 from smc.ui.keys import KeyListener, KeyPress
+from smc.ui.look import (
+    ACTION_MAX_PX,
+    HEADLINE_EM,
+    LEAD_EM,
+    MODE_LOOK,
+    NEUTRAL,
+    QUIET,
+    RAIL_LEFT,
+    RAIL_PX,
+    SMALL_EM,
+    STEP_EM,
+    TRANSITION,
+    WARNING,
+)
 from smc.ui.marks import MARK_RADIUS_PX, THUMB_PX, mark_near, neighbour, thumbnail
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
@@ -201,6 +215,7 @@ from smc.ui.shift_overlay import (
 from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
+    EDIT_CARD,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -211,12 +226,16 @@ from smc.ui.tool import (
     LIVE_ACTIVITY,
     MODE_WORDS,
     OPEN_THE_BENCH,
+    RECIPE_LABEL,
+    RailPart,
     RequestCard,
     ToolMode,
     ToolScreen,
     ToolState,
     lacks_card,
     progress_words,
+    rail_parts,
+    rail_words,
     request_card,
     short_folder,
     still_line,
@@ -382,9 +401,11 @@ DONE_FALLBACK = "The recipe is done."
 #: The choice of recipe on the plate screen (timelapse D35): a select of the recipes' titles while
 #: the run document holds no timeline, the line that says which one it follows after. The class
 #: name is how ``/ui-check`` finds the select.
-RECIPE_LABEL: Final = "Recipe"
 RECIPE_LINE: Final = "Recipe: {title}"
 RECIPE_SELECT_NAME = "smc-tool-recipe"
+#: The width of the recipe select, and of the line that takes its place once the first stamp
+#: fixes the recipe (m5 §38 D3.2).
+RECIPE_SELECT_PX = 300
 #: The done screen's link to the time-lapse's root companion (timelapse D33).
 COMPANION_LABEL: Final = "Time-lapse companion (for Fiji)"
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
@@ -400,6 +421,10 @@ WRITTEN_TO: Final = "Written to {folder}"
 FOLDER_INPUT_NAME = "smc-tool-folder"
 FOLDER_BUTTON_NAME = "smc-tool-use-folder"
 FOLDER_LINE_NAME = "smc-tool-folder-line"
+#: The light button under a refused folder's line that takes the folder the refusal suggests
+#: (m5 §38 D3.3, #1072's F4): ``Use <the suggestion's last component>``.
+SUGGESTION_NAME = "smc-tool-folder-suggestion"
+SUGGESTION_LABEL: Final = "Use {name}"
 LIST_PATH_NAME = "smc-tool-list-path"
 COPY_BUTTON_NAME = "smc-tool-copy"
 #: *Copy*'s code, run in the browser with the disabled input as ``path``: the clipboard's API
@@ -527,8 +552,7 @@ CHOOSE_AGAIN_LABEL = "Choose again"
 #: The band in use, read from the latest ``route`` record (D3): the stand's own value says where it
 #: was measured, any other says it was changed.
 BAND_IN_USE_MEASURED = (
-    "In use: {band:g} um, measured on the Ti2-E's 10x frames of 2026-11-24 "
-    "(docs/algorithms/low-mag-survey.md)"
+    "In use: {band:g} um, measured on the Ti2-E's 10x frames of 2026-11-24"
 )
 BAND_IN_USE_CHANGED = "In use: {band:g} um, changed from the stand's {stand:g} um"
 #: Why *Choose again* waits when nothing runs: the typed band is the one in use.
@@ -583,18 +607,11 @@ NO_OBJECTIVE_NAME = "the scan objective"
 
 #: A line wraps at the window's width, with an unbroken path folded too (the bench's rule).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
-_WRAP_SHEET = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }"
 #: The same, in the page's own font and with no margin of a ``<pre>`` (a line is prose here).
 _PROSE_SHEET = (
     "pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; "
     "font-size: inherit; margin: 0; }"
 )
-_WARNING = "#b71c1c"
-#: The page's own text colour, said out: a line that is red at one moment and plain at the next
-#: must *set* its colour each time. A browser applies a changed ``styles`` dict key by key and
-#: keeps an inline colour whose key was dropped, so the success line that followed a refusal was
-#: drawn red (``/ui-check``, ``tool-folder-used`` after ``tool-folder-refused``; FM-161).
-_NEUTRAL = "inherit"
 
 #: A failure of a handler that is not an operator's mistake, cut so that it stays a line.
 _FAILURE_TEXT_CHARS = 300
@@ -660,9 +677,9 @@ def _prose(text: str = "", **kwargs: Any) -> TextPane:
     ``<pre>`` of Panel's ``Str`` is monospace by the browser's default.
     """
     styles = {**_WRAP_STYLES, **kwargs.pop("styles", {})}
+    kwargs.setdefault("sizing_mode", "stretch_width")
     return TextPane(
         text,
-        sizing_mode="stretch_width",
         styles=styles,
         stylesheets=[_PROSE_SHEET],
         **kwargs,
@@ -675,27 +692,49 @@ def _say(pane: TextPane, text: str) -> None:
     pane.visible = bool(text)
 
 
-#: What each mode looks like (m5 §30.15 D98): the chip's background, the chip's text, and the
-#: tint of the panel that says the state. The colour never carries the state alone, the chip's
-#: words do; each text on its background is 4.5:1 or better.
-_MODE_LOOK: Final[dict[ToolMode, tuple[str, str, str]]] = {
-    "working": ("#1565c0", "#ffffff", "#e8f0fb"),
-    "waiting": ("#ffb300", "#2b1d00", "#fff6dc"),
-    "stopped": ("#c62828", "#ffffff", "#fdeaea"),
-    "done": ("#2e7d32", "#ffffff", "#e9f5ea"),
-}
 #: The chip's CSS name and its width (the longest words, ``smc is waiting for you``, at 1em bold),
 #: and the name of the two panels that say the request or the work.
 MODE_CHIP_NAME = "smc-tool-mode"
 MODE_CHIP_PX = 210
 STATE_PANEL_NAME = "smc-tool-state-panel"
+#: The rail's CSS name (m5 §38 D2), and the class of the element inside it that holds its words,
+#: which ``/ui-check`` reads as ``rail:`` (a host's own text is empty: the words are in its shadow root).
+RAIL_NAME = "smc-tool-rail"
+RAIL_WORDS_NAME = "smc-tool-rail-words"
 #: The margin of each line of the card and of the working panel, ``(vertical, horizontal)`` px.
 CARD_LINE_MARGIN = (2, 10)
 
 
+def _rail_styles() -> dict[str, str]:
+    """The rail's whole ``styles`` dict: the same keys at every draw (FM-161)."""
+    return {"overflow": "hidden", "color": NEUTRAL}
+
+
+def _rail_html(words: str, parts: Sequence[RailPart], current: str) -> str:
+    """The rail's markup: its words on one line, whole in the element's ``title`` where the ellipsis cuts them, and under them one segment for each step (m5 §38 D2).
+
+    A done step is drawn in the done colour, the current one in ``current`` (the chip's colour),
+    and a step not reached in ``RAIL_LEFT``. The words are escaped, never markup (FM-139): a
+    recipe's step title is a recipe author's text. Every style is written out at every draw, so
+    that a segment that goes from ``now`` to ``done`` changes its colour with ``TRANSITION``.
+    """
+    colours = {"done": MODE_LOOK["done"][0], "now": current, "left": RAIL_LEFT}
+    segments = "".join(
+        '<span style="flex: 1 1 0; height: 6px; border-radius: 2px; '
+        f'background-color: {colours[part]}; transition: {TRANSITION};"></span>'
+        for part in parts
+    )
+    return (
+        f'<div class="{RAIL_WORDS_NAME}" title="{html.escape(words)}" '
+        f'style="font-size: {LEAD_EM}; white-space: nowrap; overflow: hidden; '
+        f'text-overflow: ellipsis;">{html.escape(words)}</div>'
+        f'<div style="display: flex; gap: 2px; margin-top: 3px;">{segments}</div>'
+    )
+
+
 def _chip_styles(mode: ToolMode) -> dict[str, str]:
     """The chip's whole ``styles`` dict for ``mode``: every key, at every draw (FM-161)."""
-    colour, text, _tint = _MODE_LOOK[mode]
+    colour, text, _tint = MODE_LOOK[mode]
     return {
         **_WRAP_STYLES,
         "background": colour,
@@ -704,6 +743,7 @@ def _chip_styles(mode: ToolMode) -> dict[str, str]:
         "text-align": "center",
         "padding": "6px 10px",
         "border-radius": "14px",
+        "transition": TRANSITION,
     }
 
 
@@ -719,13 +759,15 @@ def _panel_styles(mode: ToolMode | None) -> dict[str, str]:
             "background": "transparent",
             "padding": "0px",
             "border-radius": "0px",
+            "transition": TRANSITION,
         }
-    colour, _text, tint = _MODE_LOOK[mode]
+    colour, _text, tint = MODE_LOOK[mode]
     return {
         "border-left": f"6px solid {colour}",
         "background": tint,
         "padding": "4px 10px",
         "border-radius": "4px",
+        "transition": TRANSITION,
     }
 
 
@@ -777,16 +819,16 @@ class _StatePanel:
         self.panel.styles = _panel_styles("waiting")
         self.headline.styles = {
             **_WRAP_STYLES,
-            "font-size": "1.3em",
+            "font-size": HEADLINE_EM,
             "font-weight": "bold",
         }
-        self.steps.styles = {**_WRAP_STYLES, "font-size": "1.1em"}
+        self.steps.styles = {**_WRAP_STYLES, "font-size": STEP_EM}
         self.press.styles = {
             **_WRAP_STYLES,
-            "font-size": "1.1em",
+            "font-size": STEP_EM,
             "font-weight": "bold",
         }
-        self.why.styles = {**_WRAP_STYLES, "font-size": "0.9em", "color": "#444444"}
+        self.why.styles = {**_WRAP_STYLES, "font-size": SMALL_EM, "color": QUIET}
         _say(self.headline, card.headline)
         _say(
             self.steps,
@@ -804,11 +846,11 @@ class _StatePanel:
         self.panel.styles = _panel_styles("working")
         self.headline.styles = {
             **_WRAP_STYLES,
-            "font-size": "1.15em",
+            "font-size": LEAD_EM,
             "font-weight": "normal",
         }
         self.still.styles = {**_WRAP_STYLES, "font-weight": "bold"}
-        self.words.styles = {**_WRAP_STYLES, "color": "#444444"}
+        self.words.styles = {**_WRAP_STYLES, "color": QUIET}
         _say(self.headline, headline)
         for card_line in (self.steps, self.press, self.why):
             _say(card_line, "")
@@ -844,6 +886,16 @@ class _StatePanel:
 def _unreadable_line(reason: str) -> str:
     """Why the run document could not be read, on one line: the words of the note under the button and of a press that is refused for it."""
     return " ".join(f"run document: {reason}".split())
+
+
+def _without_the_step_count(recipe: RecipeLine) -> str:
+    """The recipe's line as the going panel says it: its ``Step k of n, `` taken off, the step's title and the detail kept.
+
+    The rail says where the recipe is (m5 §38 D2); the line saying it again was the going
+    screen's alone. A line that does not start with the prefix (a recipe of a third party) is
+    said whole.
+    """
+    return recipe.text.removeprefix(f"Step {recipe.step} of {recipe.steps}, ")
 
 
 def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
@@ -1245,12 +1297,14 @@ class ToolView:
         #: choice meanwhile (the list is written from the latest record, FM-169).
         self._choice_route_key: tuple[Any, ...] | None = None
 
-        self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
-        self.strip.sizing_mode = "stretch_width"
+        #: The stand's state in one line (m5 §38 D3.7): in the page's sans-serif and its small,
+        #: quiet face, stretched and wrapping in its own width. No ``XY`` and no ``Z`` in it: the
+        #: tool's maps show the stage by their cross, and the numbers are the bench's.
+        self.strip = _prose(styles={"font-size": SMALL_EM, "color": QUIET})
         self.stop_button = pn.widgets.Button(label="STOP", color="danger")
         self.resume_button = pn.widgets.Button(label="Resume", visible=False)
         self.bench_link = pn.pane.HTML(_link(BENCH_LINK), margin=(10, 10))
-        self.message = _prose(styles={"color": _WARNING})
+        self.message = _prose(styles={"color": WARNING})
         self.message.visible = False
         #: The state in words, first in the header row, on every screen (m5 §30.15 D98): the
         #: header is the one place that no screen replaces.
@@ -1263,15 +1317,27 @@ class ToolView:
             stylesheets=[_PROSE_SHEET],
             css_classes=[MODE_CHIP_NAME],
         )
+        #: Where the recipe is, on every screen (m5 §38 D2): its words and one segment for each
+        #: step, after the chip in the header row. An HTML pane, not a text pane: no ``pre``
+        #: joins the panes, which ``/ui-check`` counts from the strip, the first of them.
+        self.rail = pn.pane.HTML(
+            "",
+            width=RAIL_PX,
+            align="center",
+            margin=(2, 10),
+            styles=_rail_styles(),
+            css_classes=[RAIL_NAME],
+        )
         #: What the left column says first: the request card where smc asks, the working panel
         #: while the recipe runs (m5 §30.15 D99, D103). ``lead`` is left for the ended screen's
         #: one line, which no card replaces.
         self.state_panel = _StatePanel()
-        self.lead = _prose(styles={"font-size": "1.15em"})
+        self.lead = _prose(styles={"font-size": LEAD_EM})
         self.button = pn.widgets.Button(
             label=LABEL_CONNECT,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         self.note = _prose()
@@ -1350,10 +1416,14 @@ class ToolView:
             label=RECIPE_LABEL,
             options={recipe.title: recipe.name for recipe in RECIPES},
             value=page.recipe().name,
-            width=300,
+            width=RECIPE_SELECT_PX,
             css_classes=[RECIPE_SELECT_NAME],
         )
-        self.recipe_line = _prose(align="end")
+        # The select's own width, so that *Plate* and *Clear the wells* keep their places when the
+        # line takes the select's (m5 §38 D3.2, F3): a stretched line pushed them to the right edge.
+        self.recipe_line = _prose(
+            align="end", width=RECIPE_SELECT_PX, sizing_mode="fixed"
+        )
         self.recipe_line.visible = False
         # The page's plate is a placeholder until something names it: the list says so, and
         # choosing the plate it already shows is a change from the placeholder entry.
@@ -1388,6 +1458,21 @@ class ToolView:
         )
         self.folder_line = _prose(css_classes=[FOLDER_LINE_NAME])
         self.folder_line.visible = False
+        #: The folder a refusal suggested, and the button that takes it: one press types it into
+        #: the input and runs *Use this folder*'s own handler, so that the check runs again and
+        #: nothing is made without it. Drawn only while the last outcome of the row is a refusal
+        #: that carried a suggestion (``_say_folder``).
+        self._folder_suggestion: Path | None = None
+        # No vertical margin: the button takes 31 px under the red line and not 41, so that the
+        # map under it still ends inside the stand's 800 px window after a refusal (measured by
+        # ``/ui-check``'s ``tool-folder-refused``: 809 px with Panel's 5 px, 799 without).
+        self.suggestion_button = pn.widgets.Button(
+            label=SUGGESTION_LABEL.format(name=""),
+            align="start",
+            margin=(0, 10),
+            visible=False,
+            css_classes=[SUGGESTION_NAME],
+        )
         #: On the focus, going and ended screens the plate's folder in one line, short on the
         #: first two (m5 §33 D3); the done screen has its own (``written_line``).
         self.files_line = _prose()
@@ -1516,6 +1601,7 @@ class ToolView:
             label=LABEL_NEW_PLATE,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         #: What the done screen says of the choice it saved (D10), above the notes.
@@ -1529,6 +1615,7 @@ class ToolView:
             label=LABEL_SAVE_LIST,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         self.choice_note = _prose()
@@ -1650,6 +1737,9 @@ class ToolView:
         self.button.on_click(self._guarded(lambda event: self.on_button()))
         self.new_plate_button.on_click(self._guarded(lambda event: self.on_new_plate()))
         self.folder_button.on_click(self._guarded(lambda event: self.on_use_folder()))
+        self.suggestion_button.on_click(
+            self._guarded(lambda event: self.on_suggestion())
+        )
         # The button follows the text as it is typed, not at the next tick: the browser sends
         # ``value_input`` at each keystroke, and a press that comes before the tick would find a
         # button still drawn disabled (the press is read on the server anyway, FM-169).
@@ -1713,6 +1803,7 @@ class ToolView:
         self.plate_screen = pn.Column(
             pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
             self.folder_line,
+            self.suggestion_button,
             pn.Row(
                 self.recipe_select,
                 self.recipe_line,
@@ -1815,6 +1906,7 @@ class ToolView:
         self.layout = pn.Column(
             pn.Row(
                 self.mode_chip,
+                self.rail,
                 self.strip,
                 self.resume_button,
                 self.stop_button,
@@ -1824,12 +1916,17 @@ class ToolView:
             self.message,
             # Hidden: the keys' listener on the page's document (m5 §36.2 D9).
             self.keys,
+            # ``min_width=0``: Panel sums the children's fixed widths into a row's minimum, the
+            # two hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, and
+            # that 1360 px made every screen wider than the stand's 1280 px window (#1072, F1,
+            # m5 §38 D1.5, measured by the probe of §38.4). Only the visible columns take room.
             pn.Row(
                 self.left,
                 self.choice_column,
                 self.edit_column,
                 self.right,
                 sizing_mode="stretch_width",
+                min_width=0,
             ),
             sizing_mode="stretch_width",
         )
@@ -2082,12 +2179,14 @@ class ToolView:
             return
         before = self.page.run_doc
         refused = ""
+        suggestion: Path | None = None
         try:
             self.page.choose_plate_folder(self.folder_input.value_input)
         except PlateFolderError as exc:
             refused = str(exc)
+            suggestion = exc.suggestion
         if refused:
-            self._say_folder(refused, refused=True)
+            self._say_folder(refused, refused=True, suggestion=suggestion)
             return
         self.refresh()
         found = self.page.last_folder_check
@@ -2103,13 +2202,41 @@ class ToolView:
         self._post_the_question()
         self.tick()
 
-    def _say_folder(self, text: str, *, refused: bool = False) -> None:
-        """The row's own line: red for a refusal, in the page's colour for the words of a success."""
+    def _say_folder(
+        self, text: str, *, refused: bool = False, suggestion: Path | None = None
+    ) -> None:
+        """The row's own line: red for a refusal, in the page's colour for the words of a success.
+
+        The suggestion button is drawn with a refusal that carried a folder to suggest and with
+        no other outcome: a success, the same folder, a refusal with nothing to suggest and a
+        new document each take it away with the line it belonged to (m5 §38 D3.3).
+        """
         self.folder_line.styles = {
             **_WRAP_STYLES,
-            "color": _WARNING if refused else _NEUTRAL,
+            "color": WARNING if refused else NEUTRAL,
         }
         _say(self.folder_line, text)
+        self._folder_suggestion = suggestion if refused else None
+        shown = self._folder_suggestion
+        if shown is not None:
+            self.suggestion_button.label = SUGGESTION_LABEL.format(name=shown.name)
+        self.suggestion_button.visible = shown is not None
+
+    def on_suggestion(self) -> None:
+        """*Use <the suggested folder>*: type the folder the refusal suggested and press *Use this folder* (m5 §38 D3.3, #1072's F4).
+
+        The suggestion is the one the last refusal carried and the page checks it again, as any
+        folder: a press that finds none (another outcome came first) does nothing. Both the
+        input's ``value`` and its ``value_input`` are set, as ``_draw_folder`` does (FM-341):
+        the press reads the second.
+        """
+        suggestion = self._folder_suggestion
+        if suggestion is None:
+            return
+        typed = str(suggestion)
+        self.folder_input.value = typed
+        self.folder_input.value_input = typed
+        self.on_use_folder()
 
     def _on_folder_typed(self, event: Any) -> None:
         """Enable *Use this folder* as soon as the text differs from the folder in use (``_draw_folder`` does it at each tick too).
@@ -2813,14 +2940,22 @@ class ToolView:
         self._edit_map_of: tuple[Any, MapFlips, str] | None = None
         self._choose_again_armed_s: float | None = None
         self._monotonic: Callable[[], float] = time.monotonic
-        self.edit_map = ImageView(height_px=EDIT_MAP_PX, range_padding=0.0)
+        # No toolbar over the well's picture: its nine icons say nothing to the operator, and the
+        # wheel zoom is still the figure's active scroll (m5 §38 D3.4, F6).
+        self.edit_map = ImageView(
+            height_px=EDIT_MAP_PX, range_padding=0.0, toolbar_location=None
+        )
         self.edit_map.figure.name = EDIT_MAP_NAME
         self.edit_map.clear(TIME_TARGET)
+        #: The editor's own card (FM-174: a panel is in one place), drawn at every refresh.
+        self.edit_panel = _StatePanel()
         self.field_line = _prose()
         self.edit_problems_line = _prose()
-        self.time_line = _prose()
-        self.light_line = _prose()
-        self.edit_focus_line = _prose()
+        # The three lines the operator reads last, small and quiet as the card's why is.
+        side_note = {"font-size": SMALL_EM, "color": QUIET}
+        self.time_line = _prose(styles=dict(side_note))
+        self.light_line = _prose(styles=dict(side_note))
+        self.edit_focus_line = _prose(styles=dict(side_note))
         _say(self.edit_focus_line, FOCUS_LINE)
 
         def button(label: str, action: str) -> Any:
@@ -2852,13 +2987,20 @@ class ToolView:
             label=SAVE_LABEL,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         self.back_button = pn.widgets.Button(
             label=BACK_LABEL, sizing_mode="stretch_width", css_classes=[EDIT_NAME]
         )
         b = self.edit_buttons
+        # The order of a screen that asks (m5 §38 D3.4): the card, the one action and the way
+        # back, so that both lie in the stand's 620 px window (they were at y 813 and 871 of
+        # 800); then the picture, the field and the buttons; the three side lines last.
         self.edit_column = pn.Column(
+            self.edit_panel.panel,
+            self.edit_save_button,
+            self.back_button,
             self.edit_map.panel(),
             self.field_line,
             pn.Row(b["previous"], b["next"], sizing_mode="stretch_width"),
@@ -2870,8 +3012,6 @@ class ToolView:
             self.time_line,
             self.light_line,
             self.edit_focus_line,
-            self.edit_save_button,
-            self.back_button,
             width=CHOICE_LEFT_PX,
             visible=False,
         )
@@ -3254,6 +3394,7 @@ class ToolView:
         route = None if good is None else good.result
         visit = self.page.field_visit()
         running = status.running == FIELD_ACTIVITY
+        self.edit_panel.show_card(EDIT_CARD)
         for widget in (*self.edit_buttons.values(), self.back_button):
             widget.disabled = False
         self.edit_save_button.disabled = running or self._route_problem is not None
@@ -4359,7 +4500,7 @@ class ToolView:
             self.refresh()
         state = self._state_of(status, self._timeline, self._route_problem)
         self.state = state
-        self.strip.object = status_line(status)
+        self.strip.object = status_line(status, position=False)
         self.resume_button.visible = status.halted
         ran = self._follow_live(status, state)
         self._draw(status, state)
@@ -4455,6 +4596,12 @@ class ToolView:
         self._press = None
         written = 0 if self._timeline is None else len(self._timeline.events)
         if written == stamps and status.recipe is not None:
+            if self._lacks and status.recipe.text == lacks_line(
+                self._lacks_title, self._lacks
+            ):
+                # The lacks card says it, in these words and with a way out: the same sentence
+                # again, in red above it, would be said twice (m5 §38 D3.5, F5).
+                return
             self._warn(status.recipe.text)
 
     def _draw(self, status: PageStatus, state: ToolState) -> None:
@@ -4613,6 +4760,7 @@ class ToolView:
         mode = tool_mode(state, halted=status.halted)
         self.mode_chip.object = MODE_WORDS[mode]
         self.mode_chip.styles = _chip_styles(mode)
+        self._draw_rail(status, state, mode)
         screen = state.screen
         asked, text = self._asked()
         if self._lacks:
@@ -4620,7 +4768,12 @@ class ToolView:
             # there is no button (m5 §35 D6); the run document's stamp says what the operator
             # can still do about it.
             stamped = self._timeline is not None and bool(self._timeline.events)
-            card = lacks_card(self._lacks_title, self._lacks, stamped=stamped)
+            card = lacks_card(
+                self._lacks_title,
+                self._lacks,
+                stamped=stamped,
+                instead=None if stamped else self._recipe_to_choose_instead(),
+            )
         else:
             card = request_card(asked, text, state, connected=status.connected)
         left, other = self.state_panel, self.choice_panel
@@ -4636,7 +4789,7 @@ class ToolView:
                 else round(100 * progress.done / progress.total)
             )
             left.show_work(
-                status.recipe.text
+                _without_the_step_count(status.recipe)
                 if status.recipe is not None
                 else "Going on\N{HORIZONTAL ELLIPSIS}",
                 still_line(status.running, self._offline),
@@ -4646,6 +4799,76 @@ class ToolView:
         else:
             left.hide()
         other.hide()
+
+    def _recipe_to_choose_instead(self) -> str | None:
+        """The title of the first other recipe this stand can run, ``None`` when there is none (m5 §38 D3.5, F5).
+
+        The lacks card tells the operator what to choose, not only that this recipe cannot run.
+        Read at the tick, as the lacks themselves are (FM-145: the profile and the autofocus's
+        capability, no file and no device).
+        """
+        for recipe in RECIPES:
+            if recipe.title != self._lacks_title and not self.page.session.recipe_lacks(
+                recipe
+            ):
+                return recipe.title
+        return None
+
+    def _draw_rail(self, status: PageStatus, state: ToolState, mode: ToolMode) -> None:
+        """The rail: where the recipe is, from the same status as the chip, drawn per tab (m5 §38 D2, FM-151).
+
+        Before the run document's first stamp the words name the recipe the page follows (the
+        select shows it) and its step count, and nothing says it has begun; after it, the step
+        is the recipe line's. A process that never ran the recipe (a restart in the middle of
+        it) has no line: the step is then read from where the document stands. The whole
+        ``styles`` dict is written at every draw (FM-161). A line out of range, or a recipe
+        this smc does not know, draws no rail: the words would be a guess, and the rail is not
+        worth a tick that fails.
+        """
+        timeline = self._timeline
+        recipe = self.page.recipe_for(timeline)
+        if recipe is None:
+            self.rail.visible = False
+            return
+        stamped = timeline is not None and bool(timeline.events)
+        line = status.recipe
+        done = state.screen == "done"
+        try:
+            if not stamped:
+                # The status's line may be an earlier document's: nothing of this one began.
+                step, steps, step_title = None, len(recipe.steps), ""
+            elif line is not None:
+                step, steps, step_title = line.step, line.steps, line.title
+            else:
+                step, steps, step_title = self._rail_step(recipe, state, status)
+            words = rail_words(recipe.title, steps, step, step_title, done=done)
+            parts = rail_parts(steps, step, done=done)
+        except ValueError:
+            self.rail.visible = False
+            return
+        self.rail.styles = _rail_styles()
+        self.rail.object = _rail_html(words, parts, MODE_LOOK[mode][0])
+        self.rail.visible = True
+
+    @staticmethod
+    def _rail_step(
+        recipe: Recipe, state: ToolState, status: PageStatus
+    ) -> tuple[int, int, str]:
+        """``(step, steps, step title)`` from where the document stands, for a process whose status holds no recipe line.
+
+        The state's next step is the one the recipe is at, its key said as words (the ended
+        screen's title does the same). A finished recipe is at its last step, a dry run's at the
+        step it ends after.
+        """
+        steps = len(recipe.steps)
+        keys = [step.key for step in recipe.steps]
+        if state.step is not None:
+            at = keys.index(state.step) + 1 if state.step in keys else 1
+            return at, steps, state.step.replace("-", " ")
+        ends = recipe.dry_run_ends_after
+        if status.dry_run and ends is not None and ends in keys:
+            return keys.index(ends) + 1, steps, ends.replace("-", " ")
+        return steps, steps, ""
 
     def _draw_recipe(self) -> None:
         """The recipe on the plate screen: the select while the run document holds no timeline, the line that says which recipe it follows after (timelapse D35).

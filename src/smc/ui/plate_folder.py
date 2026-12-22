@@ -147,7 +147,17 @@ _T = TypeVar("_T")
 
 
 class PlateFolderError(Exception):
-    """One sentence in the operator's words; ``str(exc)`` is the line shown."""
+    """One sentence in the operator's words; ``str(exc)`` is the line shown.
+
+    ``suggestion`` is a folder the operator can use instead, when the refusal has one (a folder
+    that holds files or another plate's run document): the line already says it in words, and
+    the tool offers it as one press that types it and checks it again (m5 §38 D3.3, #1072's
+    F4). The text is the same with or without it.
+    """
+
+    def __init__(self, text: str, *, suggestion: Path | None = None) -> None:
+        super().__init__(text)
+        self.suggestion = suggestion
 
 
 class FrameBasis(NamedTuple):
@@ -418,7 +428,9 @@ def _refuse_a_folder_that_holds_something(folder: Path, suggestion: Path) -> Non
     template = (
         FOLDER_HOLDS_A_RUN if _look(document.exists, document) else FOLDER_HOLDS_FILES
     )
-    raise PlateFolderError(template.format(folder=folder, suggestion=suggestion))
+    raise PlateFolderError(
+        template.format(folder=folder, suggestion=suggestion), suggestion=suggestion
+    )
 
 
 def _refuse_an_unwritable_folder(probe_in: Path, folder: Path) -> None:

@@ -957,6 +957,19 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert snap.TOOL_MODE_CHIP_CLASS == tool_page.MODE_CHIP_NAME
     assert snap.TOOL_STATE_PANEL_CLASS == tool_page.STATE_PANEL_NAME
     assert snap.TOOL_STILL_LINE == tool.STILL_LINE
+    # The rail's two classes, the suggestion button's class and its verb, and how a card's why
+    # starts (m5 §38, #1072): the facts `rail:` and `suggestion button:` find them by these.
+    assert snap.TOOL_RAIL_CLASS == tool_page.RAIL_NAME
+    assert snap.TOOL_RAIL_WORDS_CLASS == tool_page.RAIL_WORDS_NAME
+    assert snap.TOOL_SUGGESTION_CLASS == tool_page.SUGGESTION_NAME
+    assert tool_page.SUGGESTION_LABEL.format(name="x").startswith(
+        snap.TOOL_SUGGESTION_VERB
+    )
+    assert tool.EDIT_CARD.why == ""
+    assert tool.LACKS_WHY_CHOOSE
+    assert tool.lacks_card("t", ["x"], stamped=False).why.startswith(
+        snap.TOOL_WHY_START
+    )
     assert frozenset(tool.MODE_WORDS.values()) == snap.TOOL_CHIP_WORDS
     # The going screen of the fields' step is found by the title the recipe gives that step: the
     # script reads the recipe's own words, so the source must still hold them.
@@ -4531,16 +4544,163 @@ def test_the_folder_states_read_the_row_and_the_button_after_their_photograph(
     found = MagicMock()
     found.count.return_value = 1
     found.first.input_value.return_value = "/work/tool-dry/stand-data"
-    page.locator = lambda selector: found if selector == FOLDER_BOX else MagicMock()  # type: ignore[method-assign]
-    for state in ("tool-folder-refused", "tool-folder-used"):
-        readings = snap.TOOL_AFTER_ACTIONS[state](page, _fake_stand())
-        assert readings[-2:] == [
-            ("folder row", "/work/tool-dry/stand-data"),
-            ("Use this folder button", "enabled"),
-        ]
+    nothing = MagicMock()
+    nothing.count.return_value = 0
+    page.locator = lambda selector: found if selector == FOLDER_BOX else nothing  # type: ignore[method-assign]
+    readings = snap.TOOL_AFTER_ACTIONS["tool-folder-used"](page, _fake_stand())
+    assert readings[-3:] == [
+        ("folder row", "/work/tool-dry/stand-data"),
+        ("Use this folder button", "enabled"),
+        # The page draws no suggestion after a folder used (it would be a stale one).
+        ("suggestion button", "not on the page"),
+    ]
     page.disabled.add(snap.TOOL_USE_FOLDER)
     assert snap._tool_button_state(page, snap.TOOL_USE_FOLDER) == "disabled"
     assert snap._tool_button_state(page, snap.TOOL_NEW_PLATE) == "not on the page"
+
+
+def _page_with_suggestion(
+    snap, page: _ToolPage, label: str | None, press: Any = None
+) -> MagicMock:
+    """``page`` draws the suggestion button with ``label`` (none when ``None``); its press runs ``press``."""
+    original = page.locator
+    button = MagicMock()
+    button.count.return_value = 0 if label is None else 1
+    button.first.is_visible.return_value = label is not None
+    button.first.inner_text.return_value = label or ""
+
+    def click(**kwargs: Any) -> None:
+        page.order.append("click:suggestion")
+        if press is not None:
+            press()
+
+    button.first.click.side_effect = click
+    box = MagicMock()
+    box.count.return_value = 1
+    box.first.input_value.return_value = "/work/tool-dry/stand-data"
+
+    def locator(selector: str) -> MagicMock:
+        if selector == f".{snap.TOOL_SUGGESTION_CLASS} button":
+            return button
+        if selector == FOLDER_BOX:
+            return box
+        return original(selector)
+
+    page.locator = locator  # type: ignore[method-assign]
+    return button
+
+
+def test_the_suggestion_button_is_read_by_its_words_and_by_its_absence(snap) -> None:
+    # m5 §38 D3.3 (#1072, F4): the state's fact is the button's label, whitespace of the browser's
+    # inner text folded, or the words `not on the page` (a hidden button is not on it).
+    page = _ToolPage()
+    _page_with_suggestion(snap, page, "Use  plate-2026-12-22-1")
+    assert snap._suggestion_label(page) == "Use plate-2026-12-22-1"
+    assert snap._suggestion_state(page) == "Use plate-2026-12-22-1"
+    _page_with_suggestion(snap, page, None)
+    assert snap._suggestion_label(page) is None
+    assert snap._suggestion_state(page) == "not on the page"
+
+
+def test_a_suggestion_button_that_is_in_the_page_but_hidden_is_not_on_the_page(
+    snap,
+) -> None:
+    # Panel keeps a widget with `visible=False` in the document, hidden: the button goes with the
+    # next outcome of the folder row that way, so the reading is of what is drawn, not of what is in
+    # the DOM (a stale `Use plate-...` after a success would be a lie about FM-161's press).
+    page = _ToolPage()
+    button = _page_with_suggestion(snap, page, "Use plate-2026-12-22-1")
+    button.first.is_visible.return_value = False
+
+    assert button.count() == 1
+    assert snap._suggestion_label(page) is None
+    assert snap._suggestion_state(page) == "not on the page"
+
+
+def test_the_suggestion_state_says_a_question_mark_when_the_browser_refuses_the_read(
+    snap,
+) -> None:
+    page = _ToolPage()
+    button = _page_with_suggestion(snap, page, "Use x")
+    button.count.side_effect = RuntimeError("the page is gone")
+    assert snap._suggestion_state(page) == "?"
+
+
+def test_a_used_line_names_its_own_folder_and_not_the_one_the_state_before_left(
+    snap, tmp_path
+) -> None:
+    # `tool-folder-used` follows `tool-folder-refused`, which leaves the suggested folder in use:
+    # that state must wait for the line of its own folder, never read the stale one (D3.3).
+    mine = tmp_path / snap.TOOL_FOLDER_NEW
+    stale = tmp_path / "plate-2026-12-22-1"
+    assert snap._is_used_line(f"This plate's files go to {mine}. 1.0 GB free.", mine)
+    assert not snap._is_used_line(
+        f"This plate's files go to {stale}. 1.0 GB free.", mine
+    )
+    assert not snap._is_used_line(f"{mine} already holds files: x", mine)
+
+
+def test_the_folder_refused_state_is_the_one_that_presses_the_suggestion(snap) -> None:
+    assert (
+        snap.TOOL_AFTER_ACTIONS["tool-folder-refused"]
+        is snap._after_tool_folder_refused
+    )
+    assert snap.TOOL_AFTER_ACTIONS["tool-folder-used"] is snap._after_tool_folder
+
+
+def test_the_folder_refused_state_presses_the_suggestion_button_and_waits_for_the_folder_it_names(
+    snap, tmp_path
+) -> None:
+    # FM-161: the press is proved through the browser. It uses the suggested folder: the line of
+    # a folder used names it, the plate's document is made there (a worker, a moment later), and
+    # the button is gone.
+    kept = tmp_path / "stand-data"
+    kept.mkdir()
+    name = "plate-2026-12-22-1"
+    line = f"This plate's files go to {kept / name}. 412.0 GB free."
+    page = _ToolPage(
+        shown={snap.TOOL_CONNECT, snap.TOOL_USE_FOLDER},
+        panes=[["strip", "the refusal"], ["strip", line]],
+    )
+
+    def the_tool_uses_it() -> None:
+        (kept / name).mkdir()
+        (kept / name / "run.json").write_text("{}", encoding="utf-8")
+        # The folder is in use: the page takes the button away.
+        button.count.return_value = 0
+        button.first.is_visible.return_value = False
+
+    button = _page_with_suggestion(snap, page, f"Use {name}", press=the_tool_uses_it)
+    stand = _fake_stand(
+        env={"SMC_STAND_DATA": str(kept)}, run_doc=tmp_path / "run.json"
+    )
+
+    readings = snap._after_tool_folder_refused(page, stand)
+
+    assert "click:suggestion" in page.order
+    assert page.order[-1] == "move:1270,790"
+    assert readings[-3:] == [
+        ("suggestion button", f"Use {name}"),
+        ("suggestion pressed", f"{name} is in use, and its run.json is made"),
+        ("suggestion button after", "not on the page"),
+    ]
+
+
+def test_the_folder_refused_state_is_not_reached_when_the_refusal_offers_no_button(
+    snap, tmp_path
+) -> None:
+    # A refusal with no suggestion is a finding, not a state to photograph: the walk cannot press
+    # what the page does not draw.
+    page = _ToolPage(shown={snap.TOOL_CONNECT, snap.TOOL_USE_FOLDER})
+    _page_with_suggestion(snap, page, None)
+    stand = _fake_stand(
+        env={"SMC_STAND_DATA": str(tmp_path)}, run_doc=tmp_path / "run.json"
+    )
+
+    with pytest.raises(snap.ChainFailedError, match="offered no suggestion button"):
+        snap._after_tool_folder_refused(page, stand)
+
+    assert "click:suggestion" not in page.order
 
 
 LACKS_HEADLINE = "From the plate to the NIS list cannot run on this stand"
@@ -4576,6 +4736,23 @@ def test_the_tool_lacks_state_presses_connect_when_the_page_offers_it_and_reads_
     ]
     # A wait for the card's own words, polled at the dry run's pace.
     assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+
+
+def test_the_tool_lacks_state_reads_the_closing_step_that_names_the_recipe_to_choose(
+    snap,
+) -> None:
+    # m5 §38 D3.5 (#1072, F5): the card of a stand that can run another recipe has a closing
+    # step between its lacks and its why; the reading holds it, and nothing the page draws
+    # after the why (the note under the button).
+    closing = '2. Choose "From the plate to a tracked time-lapse" in the Recipe list'
+    page = _ToolPage(
+        panes=[["strip", LACKS_HEADLINE, LACKS_STEP, closing, LACKS_WHY, "a note"]]
+    )
+
+    [(label, text)] = snap._act_tool_lacks(page, _fake_stand())
+
+    assert label == "lacks card"
+    assert text == f"{LACKS_HEADLINE} | {LACKS_STEP} | {closing} | {LACKS_WHY}"
 
 
 def test_the_tool_lacks_state_presses_nothing_on_a_page_that_opened_on_the_card(
@@ -6861,9 +7038,15 @@ def test_the_shift_states_say_the_names_and_the_lines_the_page_does(snap) -> Non
 def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
     # The script imports nothing of smc at import: its copies of the editor's labels, class names
     # and lines are pinned here (m5 §36 D1, D9, D10, D15, #1074).
-    from smc.ui import field_editor, tool_page
+    from smc.ui import field_editor, tool, tool_page
 
     assert snap.TOOL_WALK == field_editor.WALK_LABEL
+    assert tool.EDIT_CARD.headline == snap.TOOL_EDIT_CARD_HEADLINE
+    # Headline, the keys' one pane and the press: the card draws no why.
+    assert (
+        2 + bool(tool.EDIT_CARD.press) + bool(tool.EDIT_CARD.why)
+        == snap.TOOL_EDIT_CARD_PANES
+    )
     assert snap.TOOL_EDIT_BACK == field_editor.BACK_LABEL
     assert snap.TOOL_SAVE_LIST == field_editor.SAVE_LABEL
     assert snap.TOOL_EDIT_CLASS == tool_page.EDIT_NAME
@@ -6931,6 +7114,7 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     parts = snap._tool_parts(_ToolPage(), "tool-edit")
     assert [name for name, _ in parts] == [
         "STOP",
+        "card",
         "well picture",
         *snap.TOOL_EDIT_BUTTONS,
         snap.TOOL_SAVE_LIST,
@@ -6946,6 +7130,22 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     assert snap.TOOL_ACTIONS["tool-edit-moved"] is snap._act_tool_edit_moved
     assert snap.TOOL_ACTIONS["tool-edit-620"] is snap._act_tool_edit_620
     assert snap.TOOL_AFTER_ACTIONS["tool-edit-620"] is snap._after_tool_shift_620
+
+
+def test_the_editors_card_is_read_from_its_headline_to_its_press(snap) -> None:
+    # m5 §38 D3.4 (#1072, F6): the fact `card:` holds the three panes of the card, the keys' two
+    # steps joined by ` / `; a page that draws none says so, and a pane that follows the card
+    # (the field's line) is not part of it.
+    from smc.ui.tool import EDIT_CARD
+
+    steps = "\n".join(f"{n}. {step}" for n, step in enumerate(EDIT_CARD.steps, 1))
+    press = f"3. {EDIT_CARD.press}"
+    panes = ["strip", EDIT_CARD.headline, steps, press, "A1_r000: field 1 of 3, A1"]
+
+    assert snap._edit_card(panes) == (
+        f"{EDIT_CARD.headline} | 1. {EDIT_CARD.steps[0]} / 2. {EDIT_CARD.steps[1]} | {press}"
+    )
+    assert snap._edit_card(["strip", "A1_r000: field 1 of 3, A1"]) == "none"
 
 
 def test_key_to_image_says_the_first_press_cold_and_the_median_of_the_others_warm(
@@ -8003,6 +8203,11 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         return found
 
     page.get_by_role.side_effect = one_of_each
+    # The refusal's after-hook presses the suggestion button, which this page does not draw: its
+    # own test (``test_the_folder_refused_state_presses_the_suggestion_button...``) says so.
+    monkeypatch.setitem(
+        snap.TOOL_AFTER_ACTIONS, "tool-folder-refused", snap._after_tool_folder
+    )
     # The recipe select shows the last label chosen in it (`?` before any): `tool-recipe` chooses
     # the first recipe again and reads it back.
     chosen = ["?"]
@@ -8024,6 +8229,9 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         out=tmp_path,
     )
     assert all(r.reached for r in records)
+    # Every tool state says how wide its page is and what the rail says (m5 §38.4): the fake
+    # page answers neither (``evaluate`` is no pair, and it draws no rail).
+    look = ["page width: ?", "rail: not on the page"]
     button = "button: Connect the stand (enabled)"
     # The two focus states say how many *Whole plate* buttons the screen draws (#911).
     folder = [
@@ -8031,30 +8239,108 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         # The fake page has no input (``count()`` is 0): the reading says so, never a guess.
         "folder row: not on the page",
         "Use this folder button: enabled",
+        "suggestion button: not on the page",
     ]
     assert [(r.name, r.facts) for r in records] == [
-        ("tool-closed", [button]),
-        ("tool-closed-short", [button]),
+        ("tool-closed", [*look, button]),
+        ("tool-closed-short", [*look, button]),
         # The recipe select's options and what it showed, then the button (the fake page's
         # select holds one pane and shows nothing it can read).
         (
             "tool-recipe",
-            ["recipe options: a pane", "recipe shown: ?", button],
+            [*look, "recipe options: a pane", "recipe shown: ?", button],
         ),
         # The card's state says the buttons drawn and whether the recipe select is still there
         # (the fake page's holds no element of that class: the reading says so).
-        ("tool-lacks", [button, "recipe select: not on the page"]),
-        ("tool-wells", [button]),
+        ("tool-lacks", [*look, button, "recipe select: not on the page"]),
+        ("tool-wells", [*look, button]),
         # The two folder states say the row's text and whether *Use this folder* can be pressed
         # (m5 §33 D13).
-        ("tool-folder-refused", folder),
-        ("tool-folder-used", folder),
-        ("tool-focus", [button, "Whole plate buttons: 1"]),
-        ("tool-focus-short", [button, "Whole plate buttons: 1"]),
+        ("tool-folder-refused", [*look, *folder]),
+        ("tool-folder-used", [*look, *folder]),
+        ("tool-focus", [*look, button, "Whole plate buttons: 1"]),
+        ("tool-focus-short", [*look, button, "Whole plate buttons: 1"]),
         # The condenser's state reads the same two after its press, then the viewport is back.
-        ("tool-focus-condenser", [button, "Whole plate buttons: 1"]),
+        ("tool-focus-condenser", [*look, button, "Whole plate buttons: 1"]),
         # The done screen's line of where the plate was written, whole: the fake page draws none.
-        ("tool-dry-end", [button, "written line: not on the page"]),
+        ("tool-dry-end", [*look, button, "written line: not on the page"]),
+    ]
+
+
+def test_every_tool_state_reads_its_page_width_and_its_rail_where_it_was_photographed(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # m5 §38.4 (#1072, F1): a page wider than its window is a fact of the summary, not a thing a
+    # state's x has to show; the rail's words say where the recipe is. Both are read **before**
+    # an after-hook goes on from the state (``tool-ask-plane``'s hook answers its question).
+    order: list[str] = []
+    monkeypatch.setattr(snap, "TOOL_ACTIONS", {"tool-wells": lambda p, s: []})
+    monkeypatch.setattr(
+        snap,
+        "TOOL_AFTER_ACTIONS",
+        {"tool-wells": lambda p, s: order.append("after") or [("after", "x")]},
+    )
+    monkeypatch.setattr(snap, "TOOL_NEEDS", {})
+    monkeypatch.setattr(
+        snap,
+        "_look_readings",
+        lambda p: order.append("look") or [("page width", "1280 of 1280")],
+    )
+    page = _fake_page()
+    context = MagicMock()
+    context.new_page.return_value = page
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[snap.StatePlan("tool-wells", True)],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert order == ["look", "after"]
+    assert records[0].facts == ["page width: 1280 of 1280", "after: x"]
+
+
+def test_the_page_width_says_the_scroll_width_of_the_window_and_a_page_that_does_not_answer(
+    snap,
+) -> None:
+    page = MagicMock()
+    page.evaluate.return_value = [1360, 1280]
+    assert snap._page_width(page) == "1360 of 1280"
+    page.evaluate.return_value = None
+    assert snap._page_width(page) == "?"
+
+
+def test_the_rail_reads_as_its_words_and_says_when_the_page_draws_none(snap) -> None:
+    page = MagicMock()
+    page.locator.return_value.count.return_value = 0
+    assert snap._rail_words(page) == "not on the page"
+    # A rail with no words element is a rail of another shape: said, never guessed.
+    host = MagicMock()
+    host.count.return_value = 1
+    host.first.locator.return_value.count.return_value = 0
+    page.locator.return_value = host
+    assert snap._rail_words(page) == "no words"
+    host.first.locator.return_value.count.return_value = 1
+    host.first.locator.return_value.first.inner_text.return_value = (
+        "  Step 9 of 17:\n The focus map  "
+    )
+    assert snap._rail_words(page) == "Step 9 of 17: The focus map"
+    page.locator.assert_called_with(f".{snap.TOOL_RAIL_CLASS}")
+    host.first.locator.assert_called_with(f".{snap.TOOL_RAIL_WORDS_CLASS}")
+
+
+def test_a_reading_of_the_look_that_fails_is_a_question_mark_and_never_a_state_not_reached(
+    snap, monkeypatch
+) -> None:
+    def refuses(page: Any) -> str:
+        raise RuntimeError("the page went away\nwith a second line")
+
+    monkeypatch.setattr(snap, "_page_width", refuses)
+    monkeypatch.setattr(snap, "_rail_words", lambda page: "Done: 17 of 17 steps")
+    assert snap._look_readings(MagicMock()) == [
+        ("page width", "? (the page went away)"),
+        ("rail", "Done: 17 of 17 steps"),
     ]
 
 

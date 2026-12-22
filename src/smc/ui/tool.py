@@ -35,6 +35,7 @@ __all__ = [
     "CHOICE_NOT_USABLE",
     "CHOOSE_AND_CLICK",
     "CONNECT_FIRST",
+    "EDIT_CARD",
     "ENDING_LIVE",
     "LABEL_BEGIN",
     "LABEL_CONNECT",
@@ -45,6 +46,7 @@ __all__ = [
     "LABEL_PLATE_ON",
     "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
+    "LACKS_INSTEAD",
     "LACKS_WHY_CHOOSE",
     "LACKS_WHY_STARTED",
     "LIVE_ACTIVITY",
@@ -52,8 +54,10 @@ __all__ = [
     "NO_TICK_YET",
     "OPEN_THE_BENCH",
     "PLATE_STEPS",
+    "RECIPE_LABEL",
     "STAND_STEP",
     "STILL_LINE",
+    "RailPart",
     "RequestCard",
     "ToolMode",
     "ToolScreen",
@@ -61,6 +65,8 @@ __all__ = [
     "folder_is_open",
     "lacks_card",
     "progress_words",
+    "rail_parts",
+    "rail_words",
     "request_card",
     "short_folder",
     "still_line",
@@ -132,6 +138,12 @@ LACKS_WHY_CHOOSE: Final = (
 LACKS_WHY_STARTED: Final = (
     "This plate's run follows this recipe: ask an expert to complete the stand."
 )
+#: The label of the recipe select on the plate screen, and the words of the lacks card's closing
+#: step that send the operator to it (m5 §38 D3.5, FM-155: one source for what a control is called).
+RECIPE_LABEL: Final = "Recipe"
+#: The lacks card's closing step when this stand can run another recipe and nothing is stamped
+#: yet: where the other cards have a button, this one says what to choose (F5).
+LACKS_INSTEAD: Final = f'Choose "{{instead}}" in the {RECIPE_LABEL} list'
 BENCH_LINK: Final = "Bench (experts)"
 OPEN_THE_BENCH: Final = "Open the bench"
 
@@ -301,6 +313,21 @@ class RequestCard:
     why: str
 
 
+#: The card of the 40x editor (m5 §38 D3.4, #1072's F6): the screen asks as every other screen
+#: asks, with the keys as its steps and its one button as the closing step. The closing step is
+#: the tool's own label of the choice's button, which is the editor's *Save* (a test holds the two
+#: equal); the editor has no why, since its steps say what to do.
+EDIT_CARD: Final = RequestCard(
+    "Look at each field at the 40x",
+    (
+        "N and P go from field to field; a click on the frame moves the field there",
+        "D deletes the field, A adds one where the stage is, Z undoes",
+    ),
+    f'Press "{LABEL_SAVE_LIST}"',
+    "",
+)
+
+
 def request_card(
     asked: AskText | None, text: str, state: ToolState, *, connected: bool
 ) -> RequestCard:
@@ -328,7 +355,13 @@ def request_card(
     return RequestCard(text or CHOOSE_AND_CLICK, (), press, "")
 
 
-def lacks_card(title: str, lacks: Sequence[str], *, stamped: bool) -> RequestCard:
+def lacks_card(
+    title: str,
+    lacks: Sequence[str],
+    *,
+    stamped: bool,
+    instead: str | None = None,
+) -> RequestCard:
     """The card of a stand that lacks something the recipe needs: the headline, each lack as a step, no button (m5 §35 D6).
 
     Drawn instead of ``request_card`` on the screens ``plate``, ``focus``, ``marks`` and
@@ -337,12 +370,18 @@ def lacks_card(title: str, lacks: Sequence[str], *, stamped: bool) -> RequestCar
     the run document holds no stamp the recipe is still the operator's to choose, and nothing
     of it has run; after a stamp the plate's run follows this recipe and only an expert can
     complete the stand.
+
+    ``instead`` is the title of another recipe this stand can run (m5 §38 D3.5, F5): it is the
+    closing step, ``Choose "<instead>" in the Recipe list``, so that the operator is not left
+    with a card that says no and not what to do. It is ignored once a stamp fixed the recipe,
+    where the select it names is gone.
     """
     why = LACKS_WHY_STARTED if stamped else LACKS_WHY_CHOOSE
+    way_out = LACKS_INSTEAD.format(instead=instead) if instead and not stamped else ""
     return RequestCard(
         LACKS_HEADLINE.format(title=title),
         tuple(lack[:1].upper() + lack[1:] for lack in lacks),
-        "",
+        way_out,
         f"Why: {why}",
     )
 
@@ -375,6 +414,71 @@ def progress_words(progress: Progress | None, elapsed_s: float | None) -> str:
     )
     said = f"{counted}: {progress.message}" if progress.message else counted
     return f"{said} ({since})" if since else said
+
+
+#: One step of the rail (m5 §38 D2): a step done, the step the recipe is at, or a step not reached.
+RailPart = Literal["done", "now", "left"]
+
+
+def rail_words(
+    title: str, steps: int, step: int | None, step_title: str, *, done: bool
+) -> str:
+    """Where the recipe is, in words, for the header's rail on every screen (m5 §38 D2, #1072's F2).
+
+    ``step`` is ``RecipeLine.step`` (1-based), or ``None`` before the recipe's first stamp: the
+    words then name the recipe the select shows and how many steps it has, and nothing says it
+    has begun. While the recipe goes, waits or has stopped, the step and its title. On the done
+    screen (``done``): a recipe that ended at its last step says ``Done``, one that ended before
+    it, a dry run's end, says after which step, so that a dry run never reads as a finished
+    recipe. No time left is said: it needs a measured source the tool does not keep yet (#1143
+    adds it).
+
+    Raises:
+        ValueError: ``steps`` is below 1, ``step`` is outside ``1..steps``, or ``done`` is
+            asked before any step: a recipe has steps, and a line out of range is a bug, not
+            something to draw.
+    """
+    _check_rail(steps, step, done=done)
+    if step is None:
+        return f"{title}: {steps} steps"
+    if done:
+        if step == steps:
+            return f"Done: {steps} of {steps} steps"
+        return f"Ended after step {step} of {steps}"
+    head = f"Step {step} of {steps}"
+    return f"{head}: {step_title}" if step_title else head
+
+
+def rail_parts(steps: int, step: int | None, *, done: bool) -> tuple[RailPart, ...]:
+    """One part for each step of the recipe, for the rail's bar (m5 §38 D2).
+
+    Before the first stamp (``step`` ``None``) every part is ``left``. Else the parts before
+    ``step`` are ``done``, ``step`` is ``now``, and the parts after it are ``left``. On the done
+    screen the step it ended at is ``done`` too: a dry run's bar then stops where the run did,
+    its later steps ``left``.
+
+    Raises:
+        ValueError: As ``rail_words``.
+    """
+    _check_rail(steps, step, done=done)
+    parts: list[RailPart] = ["left"] * steps
+    if step is None:
+        return tuple(parts)
+    parts[: step - 1] = ["done"] * (step - 1)
+    parts[step - 1] = "done" if done else "now"
+    return tuple(parts)
+
+
+def _check_rail(steps: int, step: int | None, *, done: bool) -> None:
+    """The rail's arguments, refused when out of range (``ValueError``)."""
+    if steps < 1:
+        raise ValueError(f"a recipe has at least one step, not {steps}")
+    if step is None:
+        if done:
+            raise ValueError("a recipe is not done before its first step")
+        return
+    if not 1 <= step <= steps:
+        raise ValueError(f"step {step} is outside 1..{steps}")
 
 
 def _clock(seconds: float) -> str:

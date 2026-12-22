@@ -121,6 +121,39 @@ def test_a_folder_that_holds_files_is_refused_with_the_dated_folder_inside_it_as
     assert sorted(p.name for p in data.iterdir()) == ["notes.txt"]  # nothing made
 
 
+def test_a_folder_that_holds_files_carries_its_suggestion(tmp_path: Path) -> None:
+    # m5 §38 D3.3 (#1072, F4): the tool offers the suggested folder as one press. The line is
+    # the same words with or without it, and a refusal that has nothing to suggest carries none.
+    data = tmp_path / "Data"
+    data.mkdir()
+    (data / "notes.txt").write_text("a lab's own file", encoding="utf-8")
+
+    with pytest.raises(PlateFolderError) as error:
+        _check(tmp_path, data)
+
+    assert error.value.suggestion == _suggestion(tmp_path)
+    assert str(error.value) == FOLDER_HOLDS_FILES.format(
+        folder=data, suggestion=_suggestion(tmp_path)
+    )
+    with pytest.raises(PlateFolderError) as nothing:
+        _check(tmp_path, "")
+    assert nothing.value.suggestion is None
+    assert PlateFolderError("a line").suggestion is None
+
+
+def test_a_folder_that_holds_a_run_document_carries_its_suggestion_too(
+    tmp_path: Path,
+) -> None:
+    other = tmp_path / "plate-2026-12-10-1"
+    other.mkdir()
+    (other / "run.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(PlateFolderError) as error:
+        _check(tmp_path, other)
+
+    assert error.value.suggestion == _suggestion(tmp_path)
+
+
 def test_a_folder_that_holds_a_run_document_is_another_plates(tmp_path: Path) -> None:
     other = tmp_path / "plate-2026-12-10-1"
     other.mkdir()

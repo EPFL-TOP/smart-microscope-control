@@ -54,6 +54,7 @@ from smc.ui.tool_page import (
     FOLDER_LABEL,
     LABEL_COPY,
     LABEL_USE_FOLDER,
+    SUGGESTION_NAME,
     WRITTEN_TO,
     ToolView,
 )
@@ -455,6 +456,127 @@ def test_the_view_relays_the_pages_refusal_to_its_line(
     # And a refusal after a success is red again, whatever the line held before.
     press(view, str(full))
     assert view.folder_line.styles["color"] == "#b71c1c"
+
+
+def _a_full_folder(tmp_path: Path) -> Path:
+    full = tmp_path / "data"
+    full.mkdir()
+    (full / "notes.txt").write_text("a lab's own file", encoding="utf-8")
+    return full
+
+
+def test_the_suggestion_button_uses_the_suggested_folder(
+    page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.3 (#1072, F4): the red line proposes a folder and the operator used to type it.
+    # One press types it and runs *Use this folder*'s own check again, so nothing is made without it.
+    typed: list[str] = []
+    real = page.choose_plate_folder
+
+    def spy(text: str) -> Path:
+        typed.append(text)
+        return real(text)
+
+    monkeypatch.setattr(page, "choose_plate_folder", spy)
+    full = _a_full_folder(tmp_path)
+    suggestion = full / "plate-2026-12-11-1"
+    view = shown(page)
+    assert not view.suggestion_button.visible
+    assert view.suggestion_button.css_classes == [SUGGESTION_NAME]
+
+    press(view, str(full))
+
+    assert view.suggestion_button.visible
+    assert view.suggestion_button.label == "Use plate-2026-12-11-1"
+    # A light button: the one blue button of the screen is the card's, not this one (D1.4).
+    assert view.suggestion_button.button_type == "default"
+    assert not suggestion.exists()
+
+    view.suggestion_button.clicks += 1
+
+    # The press went through the same check as a typed one, with the suggestion's full path.
+    assert typed == [str(full), str(suggestion)]
+    assert page.plate_folder == suggestion
+    assert page.run_doc.parent == suggestion
+    assert suggestion.is_dir()
+    # Both of the input's texts say it (FM-341: Panel 1.9 does not carry the server's `value`).
+    assert view.folder_input.value == str(suggestion)
+    assert view.folder_input.value_input == str(suggestion)
+    assert view.folder_line.styles["color"] == "inherit"
+    assert str(suggestion) in view.folder_line.object
+    assert not view.suggestion_button.visible
+
+
+def test_the_suggestion_button_makes_the_plates_document_in_the_folder_on_a_held_stand(
+    recipe_page: PlatePage, tmp_path: Path
+) -> None:
+    # The plan's contract: on a held stand the press leaves the plate's question stamped in the
+    # suggested folder, as a typed folder does (the closed stand of the test above makes none).
+    page = recipe_page
+    full = _a_full_folder(tmp_path)
+    connect(page)
+    view = shown(page)
+    press(view, str(full))
+    assert view.suggestion_button.visible
+    suggestion = full / str(view.suggestion_button.label).removeprefix("Use ")
+
+    view.suggestion_button.clicks += 1
+    assert page.join(WAIT_S)
+    update(view)
+
+    assert page.run_doc == suggestion / "run.json"
+    assert page.run_doc.is_file()
+    stamps = RunDocument.load(page.run_doc).recipe
+    assert stamps is not None
+    assert [event.kind for event in stamps.events][-1] == "asked"
+
+
+def test_the_suggestion_button_hides_after_a_folder_is_used(
+    page: PlatePage, tmp_path: Path
+) -> None:
+    full = _a_full_folder(tmp_path)
+    view = shown(page)
+    press(view, str(full))
+    assert view.suggestion_button.visible
+
+    press(view, str(tmp_path / "fresh"))
+
+    assert not view.suggestion_button.visible
+    assert view._folder_suggestion is None
+
+
+def test_the_suggestion_button_hides_after_a_refusal_that_suggests_nothing(
+    page: PlatePage, tmp_path: Path
+) -> None:
+    full = _a_full_folder(tmp_path)
+    view = shown(page)
+    press(view, str(full))
+    assert view.suggestion_button.visible
+
+    press(view, "a/relative/folder")
+
+    assert view.folder_line.styles["color"] == "#b71c1c"
+    assert not view.suggestion_button.visible
+
+
+def test_the_suggestion_button_is_taken_away_with_a_new_plate_and_a_stale_press_does_nothing(
+    page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    full = _a_full_folder(tmp_path)
+    view = shown(page)
+    press(view, str(full))
+    assert view.suggestion_button.visible
+    chosen: list[str] = []
+    monkeypatch.setattr(
+        page, "choose_plate_folder", lambda text: chosen.append(text) or Path(text)
+    )
+
+    view._forget_the_document()
+
+    assert not view.suggestion_button.visible
+    # A tab that still shows the button (another tab's refusal came and went) presses on nothing.
+    view.suggestion_button.clicks += 1
+    assert chosen == []
 
 
 def test_a_text_that_looks_like_markup_is_said_as_the_characters_it_holds(

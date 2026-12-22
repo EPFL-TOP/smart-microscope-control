@@ -411,10 +411,11 @@ def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() 
     ``image_view.py`` (m5 §24.3, #631) and
     ``plate_map.py`` (m5 §24.5, #680) are the two other modules that import Panel, and what each
     takes is its own Bokeh figure: neither builds a text pane (a box's text and the map's labels
-    are canvas text, FM-139). ``tool_page.py`` (m5 §30, #782) builds three HTML panes, its
+    are canvas text, FM-139). ``tool_page.py`` (m5 §30, #782) builds four HTML panes, its
     links (the bench's, the ended screen's and the NIS list's), each from a constant or from
-    ``files_html``, and one PNG pane a card (a crop of a well's picture, #1068), and every one
-    of its lines is a ``TextPane``. Any other use of
+    ``files_html``, and the rail's (m5 §38 D2, #1072: a ``<span>`` for each step and the words,
+    each text through ``html.escape``), and one PNG pane a card (a crop of a well's picture,
+    #1068), and every one of its lines is a ``TextPane``. Any other use of
     ``pn.pane`` (a variable, ``getattr``, ``pn.pane.markup``) is a different list, no module of
     the package imports a Panel name another way (``from panel.pane import Str``, ``import panel
     as p``), ``Str`` is not a name anywhere else, and none builds a ``StaticText`` widget (Panel
@@ -436,10 +437,17 @@ def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() 
         "image_view.py": ["pn.pane.Bokeh"],
         "plate_map.py": ["pn.pane.Bokeh"],
         # The operator's tool (m5 §30, #782): its lines are ``TextPane``s, and its HTML panes
-        # are its three links, built from a constant and from ``files_html`` (FM-271). The one
-        # PNG pane is a card's thumbnail (timelapse §4.4 D53, #1068): bytes of a picture cut from
-        # the well's own, no text.
-        "tool_page.py": ["pn.pane.HTML", "pn.pane.HTML", "pn.pane.HTML", "pn.pane.PNG"],
+        # are its three links, built from a constant and from ``files_html`` (FM-271), and the
+        # rail (m5 §38 D2, #1072), whose words go through ``html.escape`` (a test holds it). The
+        # one PNG pane is a card's thumbnail (timelapse §4.4 D53, #1068): bytes of a picture cut
+        # from the well's own, no text.
+        "tool_page.py": [
+            "pn.pane.HTML",
+            "pn.pane.HTML",
+            "pn.pane.HTML",
+            "pn.pane.HTML",
+            "pn.pane.PNG",
+        ],
     }
     for module in modules:
         source = module.read_text(encoding="utf-8")

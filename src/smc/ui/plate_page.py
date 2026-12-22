@@ -468,10 +468,13 @@ def _um(value: float, digits: int) -> str:
     return text[1:] if text.startswith("-") and float(text) == 0.0 else text
 
 
-def status_line(status: PageStatus) -> str:
+def status_line(status: PageStatus, *, position: bool = True) -> str:
     """The stand on one line: ``<stand> | XY (x, y) µm | Z z µm | objective | condenser <label> | autofocus | light | ...``.
 
-    The stand's name comes first, where ADR-0006 puts it. ``?`` is an unknown,
+    The stand's name comes first, where ADR-0006 puts it. ``position=False`` leaves out the
+    ``XY`` and ``Z`` parts and nothing else: the operator's tool draws the stage as a cross on
+    its maps, and the numbers are the bench's (m5 §38 D3.7, #1072's F12); STOP's note stays, and
+    so do the words the walks wait on (``autofocus locked``, ``DRY RUN``, ``HALTED``). ``?`` is an unknown,
     never a zero; ``DRY RUN``, ``HALTED`` and ``moving`` are added only when they
     apply, and so is what STOP does not stop (FM-117). The condenser's part follows
     the objective's when the stand reads a condenser and is absent otherwise (m5
@@ -485,14 +488,15 @@ def status_line(status: PageStatus) -> str:
         if status.dry_run:
             closed.append("DRY RUN")
         return " | ".join(closed)
-    parts = [
-        status.stand,
-        "XY ?"
-        if status.xy_um is None
-        else f"XY ({_um(status.xy_um[0], 1)}, {_um(status.xy_um[1], 1)}) µm",
-        "Z ?" if status.z_um is None else f"Z {_um(status.z_um, 2)} µm",
-        status.objective or "objective ?",
-    ]
+    parts = [status.stand]
+    if position:
+        parts.append(
+            "XY ?"
+            if status.xy_um is None
+            else f"XY ({_um(status.xy_um[0], 1)}, {_um(status.xy_um[1], 1)}) µm"
+        )
+        parts.append("Z ?" if status.z_um is None else f"Z {_um(status.z_um, 2)} µm")
+    parts.append(status.objective or "objective ?")
     condenser = condenser_strip_part(status.condenser)
     if condenser is not None:
         parts.append(condenser)

@@ -100,7 +100,12 @@ every control lies against the window. Then the field editor at the 40x (m5 §36
 ``N`` in the browser, from Playwright's press to the frame's title naming the next field (the first
 press cold, the median of five more warm); ``tool-edit-moved`` presses ``N``, clicks 60 camera pixels
 right of the frame's centre, ``D``, ``A`` and walks back to the well's first field; ``tool-edit-620``
-reads the editor at 1280 x 620. Each reads the frame's title and the lines under the buttons.
+reads the editor at 1280 x 620. Each reads the frame's title, the editor's card and the lines under
+the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>`` and
+``rail: <words>`` (m5 §38, #1072): a page wider than its window is a finding of the summary, and
+the rail's words say where the recipe is. ``tool-folder-refused`` presses the suggestion button
+the refusal draws (``suggestion button:``, ``suggestion pressed:``), and ``tool-lacks`` reads the
+closing step of the card that names the recipe to choose instead.
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -560,6 +565,10 @@ TOOL_EDIT_BUTTONS = (
     "Live (L)",
 )
 TOOL_EDIT_STEP = "Arrows move the field by (um)"
+#: The editor's request card (``smc.ui.tool.EDIT_CARD``, m5 §38 D3.4): the headline it starts with
+#: and how many panes it draws (the headline, the keys as one pane of two steps, the press: no why).
+TOOL_EDIT_CARD_HEADLINE = "Look at each field at the 40x"
+TOOL_EDIT_CARD_PANES = 3
 TOOL_EDIT_TITLE = re.compile(r"^(\S+), field (\d+) of (\d+) in (\S+): ")
 TOOL_EDIT_FIELD_LINE = re.compile(r"^\S+: field \d+ of \d+, ")
 TOOL_EDIT_PROBLEMS = re.compile(r"^(\d+ overlaps and |No overlap)")
@@ -648,6 +657,10 @@ TOOL_USE_FOLDER = "Use this folder"
 TOOL_FOLDER_CLASS = "smc-tool-folder"
 TOOL_FOLDER_LINE_CLASS = "smc-tool-folder-line"
 TOOL_FOLDER_REFUSED_PART = "already holds files"
+#: The light button under a refused folder's line (``smc.ui.tool_page.SUGGESTION_NAME``, m5 §38
+#: D3.3, pinned), and the first word of its label, which the folder's last component follows.
+TOOL_SUGGESTION_CLASS = "smc-tool-folder-suggestion"
+TOOL_SUGGESTION_VERB = "Use "
 TOOL_FOLDER_USED_START = "This plate's files go to "
 TOOL_WRITTEN_TO = "Written to "
 #: The folder ``tool-folder-used`` types: new, inside the run folder (which exists), so that the
@@ -707,6 +720,11 @@ TOOL_PLANE_ASKED = "Check the focus in B3 at "
 TOOL_FOCUS_AGAIN = "Focus B2 again"
 TOOL_MODE_CHIP_CLASS = "smc-tool-mode"
 TOOL_STATE_PANEL_CLASS = "smc-tool-state-panel"
+#: The rail of the header row (``smc.ui.tool_page.RAIL_NAME``, m5 §38 D2, pinned) and the class of
+#: the element inside it that holds its words: ``/ui-check`` reads them as ``rail:`` on every tool
+#: state, so that a screen that does not say where the recipe is shows in ``summary.txt``.
+TOOL_RAIL_CLASS = "smc-tool-rail"
+TOOL_RAIL_WORDS_CLASS = "smc-tool-rail-words"
 #: The four words of the chip (``smc.ui.tool.MODE_WORDS``, pinned): the chip is a ``pre`` before
 #: the strip, which ``_panes`` leaves out so that the strip stays the first pane.
 TOOL_CHIP_WORDS = frozenset(
@@ -733,6 +751,8 @@ TOOL_RECIPE_LAPSE = "From the plate to a tracked time-lapse"
 #: recipe's title (``smc.recipes.LACKS_HEADLINE``, which a test pins this to, m5 §35 D4): the card
 #: is found by it, and ``tool-lacks`` waits for it.
 TOOL_LACKS_PART = "cannot run on this stand"
+#: How the why of a request card starts (``smc.ui.tool``: ``Why: ...``).
+TOOL_WHY_START = "Why: "
 #: The button of the marks screen once an object is marked (``smc.ui.tool.LABEL_MARKED``, pinned),
 #: and how the marks question starts: its headline (``plate_to_timelapse.ASK_MARKS``, pinned the
 #: same way).
@@ -3286,6 +3306,48 @@ def tool_facts(readings: Sequence[tuple[str, str]]) -> list[str]:
     return [f"{label}: {text}" for label, text in readings]
 
 
+_PAGE_WIDTH_JS = "() => [document.documentElement.scrollWidth, window.innerWidth]"
+
+
+def _page_width(page: Any) -> str:
+    """``<scrollWidth> of <innerWidth>``: a page wider than its window scrolls sideways (m5 §38 D1.5, #1072's F1).
+
+    The boxes of the other facts are read against the window and said ``NO`` when a part
+    lies past it, but they never said that the *page* was wider: at ``c10a5f5`` the tool was
+    1360 px wide in 1280 and only the parts' x showed it. ``?`` when the page does not answer.
+    """
+    found = page.evaluate(_PAGE_WIDTH_JS)
+    if not isinstance(found, (list, tuple)) or len(found) != 2:
+        return "?"
+    return f"{found[0]} of {found[1]}"
+
+
+def _rail_words(page: Any) -> str:
+    """What the header's rail says now, or ``not on the page`` (m5 §38 D2).
+
+    The words are in an element inside the pane's shadow root, as the chip's are: the host's
+    own ``inner_text`` reads nothing of them.
+    """
+    rail = page.locator(f".{TOOL_RAIL_CLASS}")
+    if rail.count() == 0:
+        return "not on the page"
+    words = rail.first.locator(f".{TOOL_RAIL_WORDS_CLASS}")
+    if words.count() == 0:
+        return "no words"
+    return " ".join(words.first.inner_text().split())
+
+
+def _look_readings(page: Any) -> list[tuple[str, str]]:
+    """The two facts of every tool state (m5 §38.4): ``page width`` and ``rail``, each ``?`` when its reading fails."""
+    readings: list[tuple[str, str]] = []
+    for label, read in (("page width", _page_width), ("rail", _rail_words)):
+        try:
+            readings.append((label, read(page)))
+        except Exception as exc:
+            readings.append((label, f"? ({_first_line(str(exc))})"))
+    return readings
+
+
 def _tool_image(page: Any) -> dict[str, Any]:
     found = page.evaluate(_TOOL_IMAGE_JS, [IMAGE_FIGURE_NAME])
     return found if isinstance(found, dict) else {}
@@ -4624,12 +4686,25 @@ def key_to_image_text(times_s: Sequence[float]) -> str:
     return f"{first}, then a median of {median:.2f} s over {len(warm)} (warm)"
 
 
+def _edit_card(panes: Sequence[str]) -> str:
+    """The editor's card as the page draws it: the headline, the keys and the press, joined by `` | `` (``none`` when the headline is not on the page)."""
+    at = next(
+        (i for i, text in enumerate(panes) if text.startswith(TOOL_EDIT_CARD_HEADLINE)),
+        None,
+    )
+    if at is None:
+        return "none"
+    drawn = panes[at : at + TOOL_EDIT_CARD_PANES]
+    return " | ".join(" / ".join(text.splitlines()) for text in drawn)
+
+
 def _edit_readings(page: Any) -> list[tuple[str, str]]:
-    """What the editor says now (m5 §36 D15): the frame's title, the field's line, the problems' line, the time line, the light line and the focus line, each found by what it begins with."""
+    """What the editor says now (m5 §36 D15, §38 D3.4): the frame's title, the card, the field's line, the problems' line, the time line, the light line and the focus line, each found by what it begins with."""
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     panes = _panes(page)
     return [
         ("frame title", _edit_title(page)),
+        ("card", _edit_card(panes)),
         ("field line", _pane_line(panes, TOOL_EDIT_FIELD_LINE)),
         ("problems line", _pane_line(panes, TOOL_EDIT_PROBLEMS)),
         ("time line", _pane_line(panes, TOOL_EDIT_TIME)),
@@ -4892,7 +4967,9 @@ def _act_tool_lacks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     one-shot autofocus), the page offers *Connect the stand*, whose press opens the stand and
     judges the recipe on it; the card then follows on the next refresh. The wait is for the
     card's own headline (FM-162), bounded by ``TOOL_DRY_TIMEOUT_S``; the ended screen is a
-    failure said with its words. Returns the card's lines: the headline, each lack and the why.
+    failure said with its words. Returns the card's lines: the headline, each lack, the closing
+    step when the stand can run another recipe (``Choose "..." in the Recipe list``, m5 §38 D3.5)
+    and the why.
     """
     if _is_visible(page, TOOL_CONNECT):
         _tool_button(page, TOOL_CONNECT).click()
@@ -4902,11 +4979,16 @@ def _act_tool_lacks(page: Any, stand: Stand) -> list[tuple[str, str]]:
         lambda found: any(_is_lacks_headline(text) for text in found),
     )
     at = next(i for i, text in enumerate(panes) if _is_lacks_headline(text))
+    # The card ends with its why; the closing step, when there is one, is between the lacks and it.
+    end = next(
+        (i for i in range(at, len(panes)) if panes[i].startswith(TOOL_WHY_START)),
+        at + 2,
+    )
     _mouse_away(page)
     return [
         (
             "lacks card",
-            " | ".join(" / ".join(text.splitlines()) for text in panes[at : at + 3]),
+            " | ".join(" / ".join(text.splitlines()) for text in panes[at : end + 1]),
         )
     ]
 
@@ -4997,6 +5079,11 @@ def _act_tool_folder_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
     ]
 
 
+def _is_used_line(text: str, folder: Path) -> bool:
+    """Whether ``text`` is the line of ``folder`` used: the suggestion's own line, left by the state before, is another folder's (m5 §38 D3.3)."""
+    return text.startswith(TOOL_FOLDER_USED_START) and folder.name in text
+
+
 def _act_tool_folder_used(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """A new folder inside the run folder typed and used: the line with the free space, the row showing the folder, the plate's question stamped there (m5 §33 D13).
 
@@ -5008,9 +5095,9 @@ def _act_tool_folder_used(page: Any, stand: Stand) -> list[tuple[str, str]]:
     panes = _wait_dry(
         page,
         "the line of a folder used",
-        lambda found: any(text.startswith(TOOL_FOLDER_USED_START) for text in found),
+        lambda found: any(_is_used_line(text, folder) for text in found),
     )
-    line = next(text for text in panes if text.startswith(TOOL_FOLDER_USED_START))
+    line = next(text for text in panes if _is_used_line(text, folder))
     _wait_for_file(page, folder / "run.json")
     _mouse_away(page)
     return [
@@ -5073,6 +5160,23 @@ def _after_tool_dry(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return [("button", _tool_button_line(page))]
 
 
+def _suggestion_label(page: Any) -> str | None:
+    """The suggestion button's words while it is drawn, else ``None`` (m5 §38 D3.3)."""
+    found = page.locator(f".{TOOL_SUGGESTION_CLASS} button")
+    if found.count() == 0 or not found.first.is_visible():
+        return None
+    return " ".join(found.first.inner_text().split())
+
+
+def _suggestion_state(page: Any) -> str:
+    """The suggestion button as the page draws it: its label, or ``not on the page`` (``?`` when the page does not answer)."""
+    try:
+        label = _suggestion_label(page)
+    except Exception:
+        return "?"
+    return "not on the page" if label is None else label
+
+
 def _after_tool_folder(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The plate button read, and what the folder row holds after the press: the text, as the browser shows it (m5 §33 D13)."""
     box = page.locator(f".{TOOL_FOLDER_CLASS} input")
@@ -5084,6 +5188,41 @@ def _after_tool_folder(page: Any, stand: Stand) -> list[tuple[str, str]]:
             f"{TOOL_USE_FOLDER} button",
             _tool_button_state(page, TOOL_USE_FOLDER),
         ),
+        ("suggestion button", _suggestion_state(page)),
+    ]
+
+
+def _after_tool_folder_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The folder facts, then the suggestion button pressed as an operator presses it (m5 §38 D3.3, #1072's F4).
+
+    The press is proved through the browser too (FM-161): a handler that works on a direct call
+    and fails in a session passes every unit test. It types the suggested folder and runs *Use
+    this folder*'s own check, so the line of a folder used names the suggestion, and the plate's
+    question is stamped in it (the next state waits for the file, as ``tool-folder-used`` does).
+    A refusal that offers no button is a state not reached: the walk cannot press what is not there.
+    """
+    readings = _after_tool_folder(page, stand)
+    label = _suggestion_label(page)
+    if label is None or not label.startswith(TOOL_SUGGESTION_VERB):
+        raise ChainFailedError(
+            f"the refusal of a folder that holds files offered no suggestion button (read: {label!r})"
+        )
+    name = label.removeprefix(TOOL_SUGGESTION_VERB)
+    page.locator(f".{TOOL_SUGGESTION_CLASS} button").first.click()
+    _wait_dry(
+        page,
+        "the line of the suggested folder used",
+        lambda found: any(
+            text.startswith(TOOL_FOLDER_USED_START) and name in text for text in found
+        ),
+    )
+    kept = Path(stand.env[_STAND_DATA_ENV])
+    _wait_for_file(page, kept / name / "run.json")
+    _mouse_away(page)
+    return [
+        *readings,
+        ("suggestion pressed", f"{name} is in use, and its run.json is made"),
+        ("suggestion button after", _suggestion_state(page)),
     ]
 
 
@@ -5256,7 +5395,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-recipe": _after_tool_recipe,
     "tool-lacks": _after_tool_lacks,
     "tool-wells": _after_tool_dry,
-    "tool-folder-refused": _after_tool_folder,
+    "tool-folder-refused": _after_tool_folder_refused,
     "tool-folder-used": _after_tool_folder,
     "tool-focus": _after_tool_focus,
     "tool-focus-short": _after_tool_focus_short,
@@ -5345,6 +5484,7 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
         lines = page.locator("pre")
         return [
             stop,
+            ("card", lines.filter(has_text=TOOL_EDIT_CARD_HEADLINE)),
             ("well picture", page.locator(".bk-Figure:visible").first),
             *(
                 (label, _tool_button(page, label))
@@ -5553,6 +5693,8 @@ def drive_tool(
             page.screenshot(path=str(out / f"{plan.name}.png"))
             page.screenshot(path=str(out / f"{plan.name}-full.png"), full_page=True)
             step, wells, texts, on_screen = _read_page(page, plan.name, stand.sample)
+            # Read where the state was photographed, before an after-hook goes on from it.
+            readings += _look_readings(page)
             after = TOOL_AFTER_ACTIONS.get(plan.name)
             if after is not None:
                 readings += list(after(page, stand) or [])
