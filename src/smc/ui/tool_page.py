@@ -215,6 +215,7 @@ from smc.ui.shift_overlay import (
 from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
+    EDIT_CARD,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -551,8 +552,7 @@ CHOOSE_AGAIN_LABEL = "Choose again"
 #: The band in use, read from the latest ``route`` record (D3): the stand's own value says where it
 #: was measured, any other says it was changed.
 BAND_IN_USE_MEASURED = (
-    "In use: {band:g} um, measured on the Ti2-E's 10x frames of 2026-11-24 "
-    "(docs/algorithms/low-mag-survey.md)"
+    "In use: {band:g} um, measured on the Ti2-E's 10x frames of 2026-11-24"
 )
 BAND_IN_USE_CHANGED = "In use: {band:g} um, changed from the stand's {stand:g} um"
 #: Why *Choose again* waits when nothing runs: the typed band is the one in use.
@@ -2936,14 +2936,22 @@ class ToolView:
         self._edit_map_of: tuple[Any, MapFlips, str] | None = None
         self._choose_again_armed_s: float | None = None
         self._monotonic: Callable[[], float] = time.monotonic
-        self.edit_map = ImageView(height_px=EDIT_MAP_PX, range_padding=0.0)
+        # No toolbar over the well's picture: its nine icons say nothing to the operator, and the
+        # wheel zoom is still the figure's active scroll (m5 §38 D3.4, F6).
+        self.edit_map = ImageView(
+            height_px=EDIT_MAP_PX, range_padding=0.0, toolbar_location=None
+        )
         self.edit_map.figure.name = EDIT_MAP_NAME
         self.edit_map.clear(TIME_TARGET)
+        #: The editor's own card (FM-174: a panel is in one place), drawn at every refresh.
+        self.edit_panel = _StatePanel()
         self.field_line = _prose()
         self.edit_problems_line = _prose()
-        self.time_line = _prose()
-        self.light_line = _prose()
-        self.edit_focus_line = _prose()
+        # The three lines the operator reads last, small and quiet as the card's why is.
+        side_note = {"font-size": SMALL_EM, "color": QUIET}
+        self.time_line = _prose(styles=dict(side_note))
+        self.light_line = _prose(styles=dict(side_note))
+        self.edit_focus_line = _prose(styles=dict(side_note))
         _say(self.edit_focus_line, FOCUS_LINE)
 
         def button(label: str, action: str) -> Any:
@@ -2982,7 +2990,13 @@ class ToolView:
             label=BACK_LABEL, sizing_mode="stretch_width", css_classes=[EDIT_NAME]
         )
         b = self.edit_buttons
+        # The order of a screen that asks (m5 §38 D3.4): the card, the one action and the way
+        # back, so that both lie in the stand's 620 px window (they were at y 813 and 871 of
+        # 800); then the picture, the field and the buttons; the three side lines last.
         self.edit_column = pn.Column(
+            self.edit_panel.panel,
+            self.edit_save_button,
+            self.back_button,
             self.edit_map.panel(),
             self.field_line,
             pn.Row(b["previous"], b["next"], sizing_mode="stretch_width"),
@@ -2994,8 +3008,6 @@ class ToolView:
             self.time_line,
             self.light_line,
             self.edit_focus_line,
-            self.edit_save_button,
-            self.back_button,
             width=CHOICE_LEFT_PX,
             visible=False,
         )
@@ -3378,6 +3390,7 @@ class ToolView:
         route = None if good is None else good.result
         visit = self.page.field_visit()
         running = status.running == FIELD_ACTIVITY
+        self.edit_panel.show_card(EDIT_CARD)
         for widget in (*self.edit_buttons.values(), self.back_button):
             widget.disabled = False
         self.edit_save_button.disabled = running or self._route_problem is not None

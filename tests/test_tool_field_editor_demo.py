@@ -49,9 +49,11 @@ from smc.ui.field_editor import (
     LIVE_ENDED_TITLE,
     LIVE_FRAME_CLICK,
     LIVE_TITLE,
+    SAVE_LABEL,
     STATE_MOVED,
     click_delta,
 )
+from smc.ui.tool import EDIT_CARD
 from smc.ui.tool_page import ToolView
 
 pytestmark = pytest.mark.demo
@@ -193,6 +195,43 @@ def test_the_fields_walked_edited_and_saved_at_the_40x(
         [c for s in expected.positions for c in (s.x_um + shift[0], s.y_um + shift[1])],
         abs=0.01,
     )
+
+
+def test_the_editor_column_opens_with_its_card_and_save(
+    make_view: Callable[[Path], ToolView], tmp_path: Path
+) -> None:
+    # m5 §38 D3.4 (#1072, F6), on the demo stand with the 40x shifted: the editor opens on the
+    # card that says what to do, then *Save the list for NIS-Elements* in the blue and *Back to
+    # the band*, and the well's picture comes after them (they lay at y 813 and 871 of 800).
+    view = _editor(make_view, tmp_path)
+
+    view.walk_button.clicks += 1
+    _settle(view)
+
+    assert view.edit_column.visible
+    assert list(view.edit_column.objects)[:4] == [
+        view.edit_panel.panel,
+        view.edit_save_button,
+        view.back_button,
+        view.edit_map.panel(),
+    ]
+    assert view.edit_panel.panel.visible
+    assert view.edit_panel.headline.object == EDIT_CARD.headline
+    assert view.edit_panel.press.object == f"3. {EDIT_CARD.press}"
+    assert view.edit_save_button.visible
+    assert not view.edit_save_button.disabled
+    assert view.edit_save_button.label == SAVE_LABEL
+
+
+def test_the_edit_map_has_no_toolbar_and_keeps_its_wheel_zoom(
+    make_view: Callable[[Path], ToolView], tmp_path: Path
+) -> None:
+    # A property of the figure, built with the page: no need to walk the recipe to the choice.
+    view = make_view(_profile(tmp_path, shifted=True))
+
+    figure = view.edit_map.figure
+    assert figure.toolbar_location is None
+    assert type(figure.toolbar.active_scroll).__name__ == "WheelZoomTool"
 
 
 def _live_frame_after(view: ToolView, number: int) -> int:

@@ -560,6 +560,10 @@ TOOL_EDIT_BUTTONS = (
     "Live (L)",
 )
 TOOL_EDIT_STEP = "Arrows move the field by (um)"
+#: The editor's request card (``smc.ui.tool.EDIT_CARD``, m5 §38 D3.4): the headline it starts with
+#: and how many panes it draws (the headline, the keys as one pane of two steps, the press: no why).
+TOOL_EDIT_CARD_HEADLINE = "Look at each field at the 40x"
+TOOL_EDIT_CARD_PANES = 3
 TOOL_EDIT_TITLE = re.compile(r"^(\S+), field (\d+) of (\d+) in (\S+): ")
 TOOL_EDIT_FIELD_LINE = re.compile(r"^\S+: field \d+ of \d+, ")
 TOOL_EDIT_PROBLEMS = re.compile(r"^(\d+ overlaps and |No overlap)")
@@ -4677,12 +4681,25 @@ def key_to_image_text(times_s: Sequence[float]) -> str:
     return f"{first}, then a median of {median:.2f} s over {len(warm)} (warm)"
 
 
+def _edit_card(panes: Sequence[str]) -> str:
+    """The editor's card as the page draws it: the headline, the keys and the press, joined by `` | `` (``none`` when the headline is not on the page)."""
+    at = next(
+        (i for i, text in enumerate(panes) if text.startswith(TOOL_EDIT_CARD_HEADLINE)),
+        None,
+    )
+    if at is None:
+        return "none"
+    drawn = panes[at : at + TOOL_EDIT_CARD_PANES]
+    return " | ".join(" / ".join(text.splitlines()) for text in drawn)
+
+
 def _edit_readings(page: Any) -> list[tuple[str, str]]:
-    """What the editor says now (m5 §36 D15): the frame's title, the field's line, the problems' line, the time line, the light line and the focus line, each found by what it begins with."""
+    """What the editor says now (m5 §36 D15, §38 D3.4): the frame's title, the card, the field's line, the problems' line, the time line, the light line and the focus line, each found by what it begins with."""
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     panes = _panes(page)
     return [
         ("frame title", _edit_title(page)),
+        ("card", _edit_card(panes)),
         ("field line", _pane_line(panes, TOOL_EDIT_FIELD_LINE)),
         ("problems line", _pane_line(panes, TOOL_EDIT_PROBLEMS)),
         ("time line", _pane_line(panes, TOOL_EDIT_TIME)),
@@ -5462,6 +5479,7 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
         lines = page.locator("pre")
         return [
             stop,
+            ("card", lines.filter(has_text=TOOL_EDIT_CARD_HEADLINE)),
             ("well picture", page.locator(".bk-Figure:visible").first),
             *(
                 (label, _tool_button(page, label))

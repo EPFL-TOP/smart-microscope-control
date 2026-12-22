@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import pytest
 
+from smc.ui import field_editor
 from smc.ui.tool import (
+    EDIT_CARD,
+    LABEL_SAVE_LIST,
     LACKS_WHY_CHOOSE,
     LACKS_WHY_STARTED,
     RECIPE_LABEL,
@@ -127,3 +130,25 @@ def test_lacks_card_after_a_stamp_does_not_offer_a_choice_that_is_no_longer_ther
 
     assert card.press == ""
     assert card.why == f"Why: {LACKS_WHY_STARTED}"
+
+
+def test_edit_card_closes_on_the_editors_own_save_label() -> None:
+    # m5 §38 D3.4 (#1072, F6): the editor asks as every other screen asks: a headline, the keys as
+    # two steps and the press of its one button. The closing step is built from the tool's label
+    # of the choice's button, while the editor draws its own button from ``field_editor``'s: the
+    # two strings are the same words and this holds them equal (the plan: do not merge them).
+    assert field_editor.SAVE_LABEL == LABEL_SAVE_LIST
+    assert EDIT_CARD.press == f'Press "{field_editor.SAVE_LABEL}"'
+    assert EDIT_CARD.headline == "Look at each field at the 40x"
+    assert EDIT_CARD.why == ""
+
+
+def test_edit_card_names_the_keys_the_editor_listens_to() -> None:
+    # The steps say what a key does, and each key they name is a key of the table (D9).
+    first, second = EDIT_CARD.steps
+    assert first == (
+        "N and P go from field to field; a click on the frame moves the field there"
+    )
+    assert second == "D deletes the field, A adds one where the stage is, Z undoes"
+    for key in "npdaz":
+        assert key in field_editor.EDIT_KEYS

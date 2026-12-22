@@ -275,6 +275,7 @@ class ImageView:
         range_padding: float | None = None,
         room_below_px: int = 0,
         sheet_room_px: int = 0,
+        toolbar_location: Literal["above", "below", "left", "right"] | None = "right",
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
@@ -306,6 +307,9 @@ class ImageView:
                 ``make_room_for_sheet(True)`` is on: the sheet of cards the marks screen draws
                 under the picture, whose first row would otherwise start under the window
                 (measured by ``/ui-check``'s ``tool-marks``, #1068). ``0``: no such state.
+            toolbar_location: Where Bokeh draws the tools' icons (its default is ``"right"``);
+                ``None`` hides them and keeps the tools, so the wheel still zooms (m5 §38
+                D3.4: the 40x editor's picture shows no toolbar).
         """
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
@@ -334,6 +338,7 @@ class ImageView:
             title=title,
             tools="pan,wheel_zoom,box_zoom,reset,save",
             active_scroll="wheel_zoom",
+            toolbar_location=toolbar_location,
         )
         # Row 0 on top without flipping the array (m5 §24.1): the glyph's first row is at
         # its ``y``, and the flipped range puts ``y = 0`` at the top.

@@ -35,6 +35,7 @@ __all__ = [
     "CHOICE_NOT_USABLE",
     "CHOOSE_AND_CLICK",
     "CONNECT_FIRST",
+    "EDIT_CARD",
     "ENDING_LIVE",
     "LABEL_BEGIN",
     "LABEL_CONNECT",
@@ -310,6 +311,21 @@ class RequestCard:
     steps: tuple[str, ...]
     press: str
     why: str
+
+
+#: The card of the 40x editor (m5 §38 D3.4, #1072's F6): the screen asks as every other screen
+#: asks, with the keys as its steps and its one button as the closing step. The closing step is
+#: the tool's own label of the choice's button, which is the editor's *Save* (a test holds the two
+#: equal); the editor has no why, since its steps say what to do.
+EDIT_CARD: Final = RequestCard(
+    "Look at each field at the 40x",
+    (
+        "N and P go from field to field; a click on the frame moves the field there",
+        "D deletes the field, A adds one where the stage is, Z undoes",
+    ),
+    f'Press "{LABEL_SAVE_LIST}"',
+    "",
+)
 
 
 def request_card(

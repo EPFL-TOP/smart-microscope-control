@@ -7010,9 +7010,15 @@ def test_the_shift_states_say_the_names_and_the_lines_the_page_does(snap) -> Non
 def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
     # The script imports nothing of smc at import: its copies of the editor's labels, class names
     # and lines are pinned here (m5 §36 D1, D9, D10, D15, #1074).
-    from smc.ui import field_editor, tool_page
+    from smc.ui import field_editor, tool, tool_page
 
     assert snap.TOOL_WALK == field_editor.WALK_LABEL
+    assert tool.EDIT_CARD.headline == snap.TOOL_EDIT_CARD_HEADLINE
+    # Headline, the keys' one pane and the press: the card draws no why.
+    assert (
+        2 + bool(tool.EDIT_CARD.press) + bool(tool.EDIT_CARD.why)
+        == snap.TOOL_EDIT_CARD_PANES
+    )
     assert snap.TOOL_EDIT_BACK == field_editor.BACK_LABEL
     assert snap.TOOL_SAVE_LIST == field_editor.SAVE_LABEL
     assert snap.TOOL_EDIT_CLASS == tool_page.EDIT_NAME
@@ -7080,6 +7086,7 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     parts = snap._tool_parts(_ToolPage(), "tool-edit")
     assert [name for name, _ in parts] == [
         "STOP",
+        "card",
         "well picture",
         *snap.TOOL_EDIT_BUTTONS,
         snap.TOOL_SAVE_LIST,
@@ -7095,6 +7102,22 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     assert snap.TOOL_ACTIONS["tool-edit-moved"] is snap._act_tool_edit_moved
     assert snap.TOOL_ACTIONS["tool-edit-620"] is snap._act_tool_edit_620
     assert snap.TOOL_AFTER_ACTIONS["tool-edit-620"] is snap._after_tool_shift_620
+
+
+def test_the_editors_card_is_read_from_its_headline_to_its_press(snap) -> None:
+    # m5 §38 D3.4 (#1072, F6): the fact `card:` holds the three panes of the card, the keys' two
+    # steps joined by ` / `; a page that draws none says so, and a pane that follows the card
+    # (the field's line) is not part of it.
+    from smc.ui.tool import EDIT_CARD
+
+    steps = "\n".join(f"{n}. {step}" for n, step in enumerate(EDIT_CARD.steps, 1))
+    press = f"3. {EDIT_CARD.press}"
+    panes = ["strip", EDIT_CARD.headline, steps, press, "A1_r000: field 1 of 3, A1"]
+
+    assert snap._edit_card(panes) == (
+        f"{EDIT_CARD.headline} | 1. {EDIT_CARD.steps[0]} / 2. {EDIT_CARD.steps[1]} | {press}"
+    )
+    assert snap._edit_card(["strip", "A1_r000: field 1 of 3, A1"]) == "none"
 
 
 def test_key_to_image_says_the_first_press_cold_and_the_median_of_the_others_warm(

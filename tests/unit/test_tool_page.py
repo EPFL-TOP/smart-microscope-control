@@ -135,6 +135,7 @@ from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
     CONNECT_FIRST,
+    EDIT_CARD,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -6473,8 +6474,7 @@ def test_the_band_line_says_measured_at_800_and_changed_otherwise(
     assert view.band_input.value == band_um
     # The words of the design, as the operator reads them.
     assert BAND_IN_USE_MEASURED.format(band=800.0) == (
-        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24 "
-        "(docs/algorithms/low-mag-survey.md)"
+        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
     )
     assert BAND_IN_USE_CHANGED.format(band=600.0, stand=800.0) == (
         "In use: 600 um, changed from the stand's 800 um"
@@ -8810,6 +8810,75 @@ def test_walk_shows_the_editor_columns_and_back_the_band(
     assert not view.edit_column.visible
     assert view.choice_column.visible
     assert calls == [("visit_field", "A1_r000")]
+
+
+def test_the_editor_column_asks_first_then_save_and_the_way_back_then_the_picture(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.4 (#1072, F6): the editor asks as every other screen asks. Its card, the one
+    # button and the way back come first, where the stand's 620 px window shows them (they were
+    # at y 813 and 871); the three lines the operator reads last come last, small and quiet.
+    view, _calls_made = _editing(page, monkeypatch)
+
+    objects = list(view.edit_column.objects)
+    assert objects[:4] == [
+        view.edit_panel.panel,
+        view.edit_save_button,
+        view.back_button,
+        view.edit_map.panel(),
+    ]
+    assert objects[-3:] == [view.time_line, view.light_line, view.edit_focus_line]
+    # One card, drawn by the same rule as the others: its steps numbered, its press after them.
+    panel = view.edit_panel
+    assert panel.panel.visible
+    assert [
+        str(pane.object) for pane in (panel.headline, panel.steps, panel.press)
+    ] == [
+        EDIT_CARD.headline,
+        f"1. {EDIT_CARD.steps[0]}\n2. {EDIT_CARD.steps[1]}",
+        f"3. {EDIT_CARD.press}",
+    ]
+    assert not panel.why.visible
+    # The three lines are a side note in the page's small quiet face; the whole dict is there.
+    for line in (view.time_line, view.light_line, view.edit_focus_line):
+        assert line.styles["font-size"] == SMALL_EM
+        assert line.styles["color"] == QUIET
+    # Save is the editor's one action, in the blue and no wider than any other (D1.4, D3.8).
+    assert primary_buttons(view) == [(SAVE_LABEL, ACTION_MAX_PX)]
+    assert view.back_button.button_type != "primary"
+
+
+def test_the_editors_map_has_no_toolbar_and_its_wheel_still_zooms(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made = _editing(page, monkeypatch)
+
+    figure = view.edit_map.figure
+    assert figure.toolbar_location is None
+    assert type(figure.toolbar.active_scroll).__name__ == "WheelZoomTool"
+    # The choice's picture and the focus screen's keep the toolbar they had.
+    assert view.image_view.figure.toolbar_location == "right"
+
+
+def test_no_line_the_tool_says_names_a_path_of_the_repository() -> None:
+    # m5 §38 D3.6 (#1072, F11): the band's line sent the operator to
+    # `docs/algorithms/low-mag-survey.md`, a file the stand's PC does not have. A line the
+    # operator reads says where a value was measured, never where it is written for developers.
+    said = {
+        name: words
+        for name, words in vars(tool_page).items()
+        if name.isupper() and isinstance(words, str)
+    }
+    assert "BAND_IN_USE_MEASURED" in said
+    paths = {
+        name: words
+        for name, words in said.items()
+        if any(mark in words for mark in ("docs/", ".md", "src/smc"))
+    }
+    assert paths == {}
+    assert tool_page.BAND_IN_USE_MEASURED.format(band=800.0) == (
+        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
+    )
 
 
 def test_the_editors_previous_and_next_name_their_keys_and_the_marks_screens_do_not(
