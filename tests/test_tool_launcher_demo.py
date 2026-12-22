@@ -224,13 +224,14 @@ def test_a_start_on_the_demo_stand_answers_its_identity_and_a_second_start_finds
 ) -> None:
     first = _start(started, pc, via_bat=via_bat, name="first")
     # The banner is read after the server has answered, not while it is still being written: the
-    # launcher says it one `_say` a line, each a flushed write of its own, so a read between two
-    # of them finds the first line and not the second (#1111: the push of #1094 on Windows
-    # py3.14). It is printed before Panel is imported and the server exists, so once the server
-    # answers every line is in the file, and the wait for it is already a deadline.
+    # launcher says it one `_say` a line, each at least one flushed write of its own, so a read
+    # between two of them finds the first line and not the second (#1111: the push of #1094 on
+    # Windows py3.14). It is printed before Panel is imported and the server exists, so once the
+    # server answers every line is in the file, and the wait for it is already a deadline.
     _wait_for_the_tool(first, pc)
-    # The lines are in the file while the child runs, flushed by `_say` and not by the exit
-    # (FM-307: PYTHONUNBUFFERED is taken out of the environment).
+    # The lines are in the file while the child is still running, so they were not left to the
+    # exit's flush (FM-307: PYTHONUNBUFFERED is taken out of the environment). That the banner
+    # comes before ui_command is pinned in tests/test_cli_tool.py.
     assert first.child.poll() is None, first.said()
     assert (
         "The operator's tool for demo is starting. This takes a few seconds."
