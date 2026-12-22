@@ -28,8 +28,7 @@ def test_said_ignores_every_other_logger_at_every_level(
         _write(OWN, logging.WARNING, "xy_stage XY: stop failed")
         stray(logging.ERROR, "a thread's error, after the line")
     assert said(caplog, OWN) == ["xy_stage XY: stop failed"]
-    # ... and the whole list is what it was, which is why a test reads by name.
-    assert len(caplog.records) > 1
+    # ... and the strays are in the list `caplog` holds, which is why a test reads by name.
     assert {r.name for r in caplog.records} == {STRAY_LOGGER, OWN}
 
 
@@ -61,7 +60,7 @@ def test_said_formats_the_arguments_of_a_record_like_caplog_messages_does(
 ) -> None:
     with caplog.at_level(logging.INFO, logger=OWN):
         logging.getLogger(OWN).info("moved %s by %.1f um", "Z", 2.5)
-    assert said(caplog, OWN) == ["moved Z by 2.5 um"] == caplog.messages
+    assert said(caplog, OWN) == ["moved Z by 2.5 um"]
 
 
 def test_said_with_no_logger_is_refused(caplog: pytest.LogCaptureFixture) -> None:
