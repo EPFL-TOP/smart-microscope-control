@@ -112,7 +112,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
-from smc.ui.look import RAIL_LEFT, RAIL_PX
+from smc.ui.look import QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
 from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
@@ -8994,6 +8994,27 @@ def test_the_rail_is_in_the_header_after_the_chip_and_is_no_text_pane(
     # No `pre` joins the panes: `/ui-check` finds the strip as the first one.
     assert isinstance(view.rail, pn.pane.HTML)
     assert not isinstance(view.rail, TextPane)
+
+
+def test_the_strip_of_the_tool_has_no_position_and_is_the_pages_small_quiet_sans_serif(
+    page: PlatePage,
+) -> None:
+    # m5 §38 D3.7 (#1072, F12): the maps show the stage by their cross; the bench keeps XY and Z.
+    connect(page)
+    view = shown(page)
+
+    line = str(view.strip.object)
+    assert line.startswith(page.status().stand)
+    assert "XY" not in line
+    assert not re.search(r"\bZ [-0-9?]", line)
+    assert "autofocus" in line
+    assert view.strip.styles["font-size"] == SMALL_EM
+    assert view.strip.styles["color"] == QUIET
+    # The page's own face: the `pre` inherits the family, and wraps in its own width.
+    assert view.strip.stylesheets == [tool_page._PROSE_SHEET]
+    assert view.strip.sizing_mode == "stretch_width"
+    bench = PlatePageView(page)
+    assert "XY (" in bench.status_text.object
 
 
 def test_the_rail_before_the_first_stamp_names_the_recipe_and_its_steps(

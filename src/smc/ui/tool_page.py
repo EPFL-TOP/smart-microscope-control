@@ -599,7 +599,6 @@ NO_OBJECTIVE_NAME = "the scan objective"
 
 #: A line wraps at the window's width, with an unbroken path folded too (the bench's rule).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
-_WRAP_SHEET = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }"
 #: The same, in the page's own font and with no margin of a ``<pre>`` (a line is prose here).
 _PROSE_SHEET = (
     "pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; "
@@ -1290,8 +1289,10 @@ class ToolView:
         #: choice meanwhile (the list is written from the latest record, FM-169).
         self._choice_route_key: tuple[Any, ...] | None = None
 
-        self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
-        self.strip.sizing_mode = "stretch_width"
+        #: The stand's state in one line (m5 §38 D3.7): in the page's sans-serif and its small,
+        #: quiet face, stretched and wrapping in its own width. No ``XY`` and no ``Z`` in it: the
+        #: tool's maps show the stage by their cross, and the numbers are the bench's.
+        self.strip = _prose(styles={"font-size": SMALL_EM, "color": QUIET})
         self.stop_button = pn.widgets.Button(label="STOP", color="danger")
         self.resume_button = pn.widgets.Button(label="Resume", visible=False)
         self.bench_link = pn.pane.HTML(_link(BENCH_LINK), margin=(10, 10))
@@ -4421,7 +4422,7 @@ class ToolView:
             self.refresh()
         state = self._state_of(status, self._timeline, self._route_problem)
         self.state = state
-        self.strip.object = status_line(status)
+        self.strip.object = status_line(status, position=False)
         self.resume_button.visible = status.halted
         ran = self._follow_live(status, state)
         self._draw(status, state)
