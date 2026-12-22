@@ -109,10 +109,11 @@ from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
 from smc.ui import tool_page as tool_page_mod
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
+from smc.ui.field_editor import SAVE_LABEL
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
-from smc.ui.look import QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
+from smc.ui.look import ACTION_MAX_PX, QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
 from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
@@ -8994,6 +8995,116 @@ def test_the_rail_is_in_the_header_after_the_chip_and_is_no_text_pane(
     # No `pre` joins the panes: `/ui-check` finds the strip as the first one.
     assert isinstance(view.rail, pn.pane.HTML)
     assert not isinstance(view.rail, TextPane)
+
+
+def primary_buttons(view: ToolView) -> list[tuple[str, int | None]]:
+    """The ``(label, max width)`` of each primary button the operator sees: those with no hidden ancestor, as a browser draws them."""
+
+    def found(item: Any, hidden: bool) -> list[tuple[str, int | None]]:
+        hidden = hidden or not item.visible
+        if isinstance(item, pn.widgets.Button):
+            if hidden or item.button_type != "primary":
+                return []
+            return [(item.label, item.max_width)]
+        return [
+            seen
+            for child in getattr(item, "objects", ())
+            for seen in found(child, hidden)
+        ]
+
+    return found(view.layout, False)
+
+
+def _plate_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    return shown(page)
+
+
+def _plate_on_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    return shown(page)
+
+
+def _focus_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    return shown(page)
+
+
+def _going_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    say = _scan_status(page, monkeypatch)
+    say(done=2)
+    return shown(page)
+
+
+def _ended_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    reach(page, "register")
+    stamp(page, "started", "register")
+    stamp(page, "ended", "register", how="failed", text="it did not reach")
+    return shown(page)
+
+
+def _done_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    connect(page)
+    finish(page)
+    return shown(page)
+
+
+def _choice_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    return _the_choice(page, monkeypatch)[0]
+
+
+def _editor_screen(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    return _editing(page, monkeypatch)[0]
+
+
+@pytest.mark.parametrize(
+    ("screen", "label"),
+    [
+        (_plate_screen, LABEL_CONNECT),
+        (_plate_on_screen, LABEL_PLATE_ON),
+        (_focus_screen, LABEL_FOCUSED),
+        (_ended_screen, LABEL_TRY_AGAIN),
+        (_choice_screen, LABEL_SAVE_LIST),
+        (_editor_screen, SAVE_LABEL),
+        (_done_screen, LABEL_NEW_PLATE),
+    ],
+)
+def test_one_primary_button_is_visible_on_each_screen_and_it_is_not_a_banner(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    screen: Callable[[PlatePage, pytest.MonkeyPatch], ToolView],
+    label: str,
+) -> None:
+    # m5 §38 D1.4 and D3.8 (#1072, F13): the next action is the one button in the blue, drawn up
+    # to ACTION_MAX_PX wide: a bar the window's full width reads as a banner, not as a button.
+    view = screen(page, monkeypatch)
+
+    assert primary_buttons(view) == [(label, ACTION_MAX_PX)]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_screen_has_one_primary_button_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(page, monkeypatch)
+
+    assert primary_buttons(view) == [(LABEL_MARKED, ACTION_MAX_PX)]
+
+
+def test_the_going_screen_and_a_stand_that_lacks_something_have_no_primary_button(
+    page: PlatePage, bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    going = _going_screen(page, monkeypatch)
+    assert going.state is not None
+    assert going.state.screen == "going"
+    assert primary_buttons(going) == []
+
+    # The lacks card has no button at all: nothing to press, so nothing in the blue (D6 of §35).
+    lacking = shown(bare_page)
+    assert lacking._lacks
+    assert primary_buttons(lacking) == []
 
 
 def test_the_strip_of_the_tool_has_no_position_and_is_the_pages_small_quiet_sans_serif(

@@ -165,6 +165,7 @@ from smc.ui.image_view import (
 )
 from smc.ui.keys import KeyListener, KeyPress
 from smc.ui.look import (
+    ACTION_MAX_PX,
     HEADLINE_EM,
     LEAD_EM,
     MODE_LOOK,
@@ -1329,6 +1330,7 @@ class ToolView:
             label=LABEL_CONNECT,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         self.note = _prose()
@@ -1573,6 +1575,7 @@ class ToolView:
             label=LABEL_NEW_PLATE,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         #: What the done screen says of the choice it saved (D10), above the notes.
@@ -1586,6 +1589,7 @@ class ToolView:
             label=LABEL_SAVE_LIST,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         self.choice_note = _prose()
@@ -2915,6 +2919,7 @@ class ToolView:
             label=SAVE_LABEL,
             color="primary",
             sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
             height=48,
         )
         self.back_button = pn.widgets.Button(
