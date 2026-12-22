@@ -223,17 +223,20 @@ def test_a_start_on_the_demo_stand_answers_its_identity_and_a_second_start_finds
     pc: Pc, started: list[Running], via_bat: bool
 ) -> None:
     first = _start(started, pc, via_bat=via_bat, name="first")
-    # The banner is in the file while the child runs, flushed by `_say` and not by the exit
-    # (FM-307: PYTHONUNBUFFERED is taken out of the environment).
-    end = time.monotonic() + START_DEADLINE_S
-    banner = "The operator's tool for demo is starting. This takes a few seconds."
-    while banner not in first.lines():
-        assert first.child.poll() is None, first.said()
-        assert time.monotonic() < end, first.said()
-        time.sleep(SLICE_S)
-    assert f"Open it in a browser: {pc.url}" in first.lines()
-
+    # The banner is read after the server has answered, not while it is still being written: the
+    # launcher says it one `_say` a line, each a flushed write of its own, so a read between two
+    # of them finds the first line and not the second (#1111: the push of #1094 on Windows
+    # py3.14). It is printed before Panel is imported and the server exists, so once the server
+    # answers every line is in the file, and the wait for it is already a deadline.
     _wait_for_the_tool(first, pc)
+    # The lines are in the file while the child runs, flushed by `_say` and not by the exit
+    # (FM-307: PYTHONUNBUFFERED is taken out of the environment).
+    assert first.child.poll() is None, first.said()
+    assert (
+        "The operator's tool for demo is starting. This takes a few seconds."
+        in first.lines()
+    ), first.said()
+    assert f"Open it in a browser: {pc.url}" in first.lines(), first.said()
 
     second = _start(started, pc, via_bat=via_bat, name="second")
     code = second.wait(START_DEADLINE_S)
