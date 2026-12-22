@@ -1196,7 +1196,9 @@ def test_the_offline_pace_holds_the_worker_at_an_offline_step_until_a_tick_showe
     pace.sampled(_tick_of("objective-shift"))
     pace.sampled(_tick_of(None))
     pace.sampled(_tick_of("route"))
-    worker.join(0.3)
+    # Read, not waited for: nothing of the three ticks ended the hold (FM-367).
+    assert pace._holding == "cells"
+    assert not pace._release.is_set()
     assert worker.is_alive()
 
     pace.sampled(_tick_of("cells"))
@@ -1286,16 +1288,126 @@ def test_an_offline_hold_that_no_tick_ends_runs_out_and_is_said(
 def test_a_run_out_counts_the_ticks_of_its_own_hold_and_not_those_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(f"{__name__}._HOLD_S", 0.2)
+    # The hold ends when the test says so, with no timeout to race the two ticks (FM-44).
     pace = OfflinePace(monkeypatch)
+    wait = _RunsOutOnDemand()
+    pace._release = wait
+    # A tick before any hold is not the hold's.
     pace.sampled(_tick_of("objective-shift"))
     worker = _begin_on_a_thread(pace, "cells")
     pace.sampled(_tick_of("objective-shift"))
     pace.sampled(_tick_of(None))
+    assert wait.waiting.wait(10.0)
+    wait.now.set()
     worker.join(10.0)
 
+    assert not worker.is_alive()
     assert pace.ran_out == ["cells"]
     assert "2 ticks in the hold" in pace.report()
+
+
+def test_every_begin_of_an_offline_step_is_held_and_not_each_name_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A step begun twice in a press (a try again, a resume) is drawn twice, or the second is
+    # seen by the luck of the ticks again.
+    pace = OfflinePace(monkeypatch)
+    for _ in range(2):
+        worker = _begin_on_a_thread(pace, "route")
+        assert worker.is_alive()
+        pace.sampled(_tick_of("route"))
+        worker.join(10.0)
+        assert not worker.is_alive()
+
+    assert pace.held == ["route", "route"]
+
+
+def test_a_press_that_raises_while_an_offline_step_is_held_lets_the_worker_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The page's ``close()`` waits for a worker: one left held would keep the test for _HOLD_S
+    # at each offline step. ``_press`` lets the pace go whatever way it ends.
+    pace = OfflinePace(monkeypatch)
+    workers: list[threading.Thread] = []
+
+    def join(timeout: float) -> bool:
+        if not workers:
+            workers.append(_begin_on_a_thread(pace, "route"))
+        return False
+
+    def failing_tick() -> None:
+        raise RuntimeError("the tick failed")
+
+    view = _a_view(join)
+    view.tick = failing_tick
+
+    try:
+        with pytest.raises(RuntimeError, match="the tick failed"):
+            _press(view, [], pace)
+        assert pace._open
+        workers[0].join(10.0)
+        assert not workers[0].is_alive()
+    finally:
+        pace.let_go()
+
+
+def test_an_offline_run_out_whose_stacks_are_still_being_read_is_not_reported_without_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``ScanPace``'s case (#977): the loop keeps ticking while the worker reads the stacks of a
+    # run-out, and the step's name must not show before the evidence does.
+    dump_started = threading.Event()
+    proceed = threading.Event()
+
+    def slow_dump(watched: int) -> str:
+        dump_started.set()
+        proceed.wait(10.0)
+        return "the stacks"
+
+    monkeypatch.setattr(f"{__name__}._HOLD_S", 0.05)
+    monkeypatch.setattr(f"{__name__}._thread_stacks", slow_dump)
+    monkeypatch.setattr(f"{__name__}._sample", lambda view: _tick_of(None))
+    pace = OfflinePace(monkeypatch)
+    workers: list[threading.Thread] = []
+
+    def join(timeout: float) -> bool:
+        if not workers:
+            worker = threading.Thread(target=pace._hold, args=("route",), daemon=True)
+            workers.append(worker)
+            worker.start()
+            # The loop's first tick comes while the dump is being read.
+            assert dump_started.wait(10.0)
+        else:
+            proceed.set()
+            workers[0].join(10.0)
+            assert not workers[0].is_alive()
+        return False
+
+    try:
+        with pytest.raises(AssertionError) as raised:
+            _press(_a_view(join), [], pace)
+    finally:
+        proceed.set()
+
+    assert "no tick showed the step ['route']" in str(raised.value)
+    assert "hold at route ran out" in str(raised.value)
+    assert "the stacks" in str(raised.value)
+
+
+def test_an_offline_stack_that_cannot_be_read_is_said_as_text_and_the_run_out_is_still_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(watched: int) -> str:
+        raise OSError("no frames")
+
+    monkeypatch.setattr(f"{__name__}._HOLD_S", 0.05)
+    monkeypatch.setattr(f"{__name__}._thread_stacks", broken)
+    pace = OfflinePace(monkeypatch)
+
+    _begin_on_a_thread(pace, "route").join(10.0)
+
+    assert pace.ran_out == ["route"]
+    assert "the stacks could not be read: OSError: no frames" in pace.report()
 
 
 def test_let_go_ends_an_offline_hold_and_every_later_one(
@@ -1408,7 +1520,9 @@ def test_the_still_line_rule_refuses_a_line_on_a_step_that_drives_the_stand_and_
 ):
     drawn = [_tick_of(tool, still=STILL_LINE) for tool in sorted(OFFLINE_ACTIVITIES)]
     absent = [_tick_of(tool) for tool in ("scan", "objective-shift", "Run the recipe")]
-    assert _still_line_off_its_rule([*drawn, *absent, _tick_of(None)]) == []
+    # A tick with no activity going has no line to judge, drawn or not.
+    idle = [_tick_of(None), _tick_of(None, still=STILL_LINE)]
+    assert _still_line_off_its_rule([*drawn, *absent, *idle]) == []
 
     wrong_line = _tick_of("scan", still=STILL_LINE)
     no_line = _tick_of("cells")
