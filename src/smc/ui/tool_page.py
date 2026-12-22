@@ -420,6 +420,10 @@ WRITTEN_TO: Final = "Written to {folder}"
 FOLDER_INPUT_NAME = "smc-tool-folder"
 FOLDER_BUTTON_NAME = "smc-tool-use-folder"
 FOLDER_LINE_NAME = "smc-tool-folder-line"
+#: The light button under a refused folder's line that takes the folder the refusal suggests
+#: (m5 §38 D3.3, #1072's F4): ``Use <the suggestion's last component>``.
+SUGGESTION_NAME = "smc-tool-folder-suggestion"
+SUGGESTION_LABEL: Final = "Use {name}"
 LIST_PATH_NAME = "smc-tool-list-path"
 COPY_BUTTON_NAME = "smc-tool-copy"
 #: *Copy*'s code, run in the browser with the disabled input as ``path``: the clipboard's API
@@ -1454,6 +1458,17 @@ class ToolView:
         )
         self.folder_line = _prose(css_classes=[FOLDER_LINE_NAME])
         self.folder_line.visible = False
+        #: The folder a refusal suggested, and the button that takes it: one press types it into
+        #: the input and runs *Use this folder*'s own handler, so that the check runs again and
+        #: nothing is made without it. Drawn only while the last outcome of the row is a refusal
+        #: that carried a suggestion (``_say_folder``).
+        self._folder_suggestion: Path | None = None
+        self.suggestion_button = pn.widgets.Button(
+            label=SUGGESTION_LABEL.format(name=""),
+            align="start",
+            visible=False,
+            css_classes=[SUGGESTION_NAME],
+        )
         #: On the focus, going and ended screens the plate's folder in one line, short on the
         #: first two (m5 §33 D3); the done screen has its own (``written_line``).
         self.files_line = _prose()
@@ -1718,6 +1733,9 @@ class ToolView:
         self.button.on_click(self._guarded(lambda event: self.on_button()))
         self.new_plate_button.on_click(self._guarded(lambda event: self.on_new_plate()))
         self.folder_button.on_click(self._guarded(lambda event: self.on_use_folder()))
+        self.suggestion_button.on_click(
+            self._guarded(lambda event: self.on_suggestion())
+        )
         # The button follows the text as it is typed, not at the next tick: the browser sends
         # ``value_input`` at each keystroke, and a press that comes before the tick would find a
         # button still drawn disabled (the press is read on the server anyway, FM-169).
@@ -1781,6 +1799,7 @@ class ToolView:
         self.plate_screen = pn.Column(
             pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
             self.folder_line,
+            self.suggestion_button,
             pn.Row(
                 self.recipe_select,
                 self.recipe_line,
@@ -2156,12 +2175,14 @@ class ToolView:
             return
         before = self.page.run_doc
         refused = ""
+        suggestion: Path | None = None
         try:
             self.page.choose_plate_folder(self.folder_input.value_input)
         except PlateFolderError as exc:
             refused = str(exc)
+            suggestion = exc.suggestion
         if refused:
-            self._say_folder(refused, refused=True)
+            self._say_folder(refused, refused=True, suggestion=suggestion)
             return
         self.refresh()
         found = self.page.last_folder_check
@@ -2177,13 +2198,41 @@ class ToolView:
         self._post_the_question()
         self.tick()
 
-    def _say_folder(self, text: str, *, refused: bool = False) -> None:
-        """The row's own line: red for a refusal, in the page's colour for the words of a success."""
+    def _say_folder(
+        self, text: str, *, refused: bool = False, suggestion: Path | None = None
+    ) -> None:
+        """The row's own line: red for a refusal, in the page's colour for the words of a success.
+
+        The suggestion button is drawn with a refusal that carried a folder to suggest and with
+        no other outcome: a success, the same folder, a refusal with nothing to suggest and a
+        new document each take it away with the line it belonged to (m5 §38 D3.3).
+        """
         self.folder_line.styles = {
             **_WRAP_STYLES,
             "color": WARNING if refused else NEUTRAL,
         }
         _say(self.folder_line, text)
+        self._folder_suggestion = suggestion if refused else None
+        shown = self._folder_suggestion
+        if shown is not None:
+            self.suggestion_button.label = SUGGESTION_LABEL.format(name=shown.name)
+        self.suggestion_button.visible = shown is not None
+
+    def on_suggestion(self) -> None:
+        """*Use <the suggested folder>*: type the folder the refusal suggested and press *Use this folder* (m5 §38 D3.3, #1072's F4).
+
+        The suggestion is the one the last refusal carried and the page checks it again, as any
+        folder: a press that finds none (another outcome came first) does nothing. Both the
+        input's ``value`` and its ``value_input`` are set, as ``_draw_folder`` does (FM-341):
+        the press reads the second.
+        """
+        suggestion = self._folder_suggestion
+        if suggestion is None:
+            return
+        typed = str(suggestion)
+        self.folder_input.value = typed
+        self.folder_input.value_input = typed
+        self.on_use_folder()
 
     def _on_folder_typed(self, event: Any) -> None:
         """Enable *Use this folder* as soon as the text differs from the folder in use (``_draw_folder`` does it at each tick too).

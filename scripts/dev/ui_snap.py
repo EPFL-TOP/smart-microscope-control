@@ -648,6 +648,10 @@ TOOL_USE_FOLDER = "Use this folder"
 TOOL_FOLDER_CLASS = "smc-tool-folder"
 TOOL_FOLDER_LINE_CLASS = "smc-tool-folder-line"
 TOOL_FOLDER_REFUSED_PART = "already holds files"
+#: The light button under a refused folder's line (``smc.ui.tool_page.SUGGESTION_NAME``, m5 §38
+#: D3.3, pinned), and the first word of its label, which the folder's last component follows.
+TOOL_SUGGESTION_CLASS = "smc-tool-folder-suggestion"
+TOOL_SUGGESTION_VERB = "Use "
 TOOL_FOLDER_USED_START = "This plate's files go to "
 TOOL_WRITTEN_TO = "Written to "
 #: The folder ``tool-folder-used`` types: new, inside the run folder (which exists), so that the
@@ -5044,6 +5048,11 @@ def _act_tool_folder_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
     ]
 
 
+def _is_used_line(text: str, folder: Path) -> bool:
+    """Whether ``text`` is the line of ``folder`` used: the suggestion's own line, left by the state before, is another folder's (m5 §38 D3.3)."""
+    return text.startswith(TOOL_FOLDER_USED_START) and folder.name in text
+
+
 def _act_tool_folder_used(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """A new folder inside the run folder typed and used: the line with the free space, the row showing the folder, the plate's question stamped there (m5 §33 D13).
 
@@ -5055,9 +5064,9 @@ def _act_tool_folder_used(page: Any, stand: Stand) -> list[tuple[str, str]]:
     panes = _wait_dry(
         page,
         "the line of a folder used",
-        lambda found: any(text.startswith(TOOL_FOLDER_USED_START) for text in found),
+        lambda found: any(_is_used_line(text, folder) for text in found),
     )
-    line = next(text for text in panes if text.startswith(TOOL_FOLDER_USED_START))
+    line = next(text for text in panes if _is_used_line(text, folder))
     _wait_for_file(page, folder / "run.json")
     _mouse_away(page)
     return [
@@ -5120,6 +5129,23 @@ def _after_tool_dry(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return [("button", _tool_button_line(page))]
 
 
+def _suggestion_label(page: Any) -> str | None:
+    """The suggestion button's words while it is drawn, else ``None`` (m5 §38 D3.3)."""
+    found = page.locator(f".{TOOL_SUGGESTION_CLASS} button")
+    if found.count() == 0 or not found.first.is_visible():
+        return None
+    return " ".join(found.first.inner_text().split())
+
+
+def _suggestion_state(page: Any) -> str:
+    """The suggestion button as the page draws it: its label, or ``not on the page`` (``?`` when the page does not answer)."""
+    try:
+        label = _suggestion_label(page)
+    except Exception:
+        return "?"
+    return "not on the page" if label is None else label
+
+
 def _after_tool_folder(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The plate button read, and what the folder row holds after the press: the text, as the browser shows it (m5 §33 D13)."""
     box = page.locator(f".{TOOL_FOLDER_CLASS} input")
@@ -5131,6 +5157,41 @@ def _after_tool_folder(page: Any, stand: Stand) -> list[tuple[str, str]]:
             f"{TOOL_USE_FOLDER} button",
             _tool_button_state(page, TOOL_USE_FOLDER),
         ),
+        ("suggestion button", _suggestion_state(page)),
+    ]
+
+
+def _after_tool_folder_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The folder facts, then the suggestion button pressed as an operator presses it (m5 §38 D3.3, #1072's F4).
+
+    The press is proved through the browser too (FM-161): a handler that works on a direct call
+    and fails in a session passes every unit test. It types the suggested folder and runs *Use
+    this folder*'s own check, so the line of a folder used names the suggestion, and the plate's
+    question is stamped in it (the next state waits for the file, as ``tool-folder-used`` does).
+    A refusal that offers no button is a state not reached: the walk cannot press what is not there.
+    """
+    readings = _after_tool_folder(page, stand)
+    label = _suggestion_label(page)
+    if label is None or not label.startswith(TOOL_SUGGESTION_VERB):
+        raise ChainFailedError(
+            f"the refusal of a folder that holds files offered no suggestion button (read: {label!r})"
+        )
+    name = label.removeprefix(TOOL_SUGGESTION_VERB)
+    page.locator(f".{TOOL_SUGGESTION_CLASS} button").first.click()
+    _wait_dry(
+        page,
+        "the line of the suggested folder used",
+        lambda found: any(
+            text.startswith(TOOL_FOLDER_USED_START) and name in text for text in found
+        ),
+    )
+    kept = Path(stand.env[_STAND_DATA_ENV])
+    _wait_for_file(page, kept / name / "run.json")
+    _mouse_away(page)
+    return [
+        *readings,
+        ("suggestion pressed", f"{name} is in use, and its run.json is made"),
+        ("suggestion button after", _suggestion_state(page)),
     ]
 
 
@@ -5303,7 +5364,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-recipe": _after_tool_recipe,
     "tool-lacks": _after_tool_lacks,
     "tool-wells": _after_tool_dry,
-    "tool-folder-refused": _after_tool_folder,
+    "tool-folder-refused": _after_tool_folder_refused,
     "tool-folder-used": _after_tool_folder,
     "tool-focus": _after_tool_focus,
     "tool-focus-short": _after_tool_focus_short,

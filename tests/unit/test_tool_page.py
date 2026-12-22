@@ -2960,7 +2960,8 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
     # four Z steps, Lock, Set condenser, Clear, the plate list, Whole plate, the large map's
     # tap, and the well's: the two views, the well list, Back to the well and the click on the
-    # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher,
+    # picture, then the plate's folder (m5 §33): *Use this folder*, the typed text's watcher and
+    # the suggestion button (m5 §38 D3.3),
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
     # the well select and the layers' toggles, then the recipe's select (timelapse D35), and
     # *Focus {first} again* (m5 §30.13.8 D89), then the shift view's three (m5 §37): the switch,
@@ -2969,7 +2970,7 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # buttons, its *Save* and *Back to the band*. The sheet's cards are built at a draw and
     # walked by their own test.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 46
+    assert len(ours) == 47
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -9112,7 +9113,7 @@ def test_the_plate_row_keeps_its_widths_after_the_first_stamp(page: PlatePage) -
     # and *Clear the wells* stay where the operator found them (a stretched line pushed them to
     # the window's right edge, and *Clear the wells* was cut there).
     view = shown(page)
-    row = view.plate_screen.objects[2]
+    row = view.plate_screen.objects[3]
     assert isinstance(row, pn.Row)
     order = [view.recipe_select, view.recipe_line, view.plate_select, view.clear_button]
     assert list(row.objects) == order

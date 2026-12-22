@@ -4531,16 +4531,148 @@ def test_the_folder_states_read_the_row_and_the_button_after_their_photograph(
     found = MagicMock()
     found.count.return_value = 1
     found.first.input_value.return_value = "/work/tool-dry/stand-data"
-    page.locator = lambda selector: found if selector == FOLDER_BOX else MagicMock()  # type: ignore[method-assign]
-    for state in ("tool-folder-refused", "tool-folder-used"):
-        readings = snap.TOOL_AFTER_ACTIONS[state](page, _fake_stand())
-        assert readings[-2:] == [
-            ("folder row", "/work/tool-dry/stand-data"),
-            ("Use this folder button", "enabled"),
-        ]
+    nothing = MagicMock()
+    nothing.count.return_value = 0
+    page.locator = lambda selector: found if selector == FOLDER_BOX else nothing  # type: ignore[method-assign]
+    readings = snap.TOOL_AFTER_ACTIONS["tool-folder-used"](page, _fake_stand())
+    assert readings[-3:] == [
+        ("folder row", "/work/tool-dry/stand-data"),
+        ("Use this folder button", "enabled"),
+        # The page draws no suggestion after a folder used (it would be a stale one).
+        ("suggestion button", "not on the page"),
+    ]
     page.disabled.add(snap.TOOL_USE_FOLDER)
     assert snap._tool_button_state(page, snap.TOOL_USE_FOLDER) == "disabled"
     assert snap._tool_button_state(page, snap.TOOL_NEW_PLATE) == "not on the page"
+
+
+def _page_with_suggestion(
+    snap, page: _ToolPage, label: str | None, press: Any = None
+) -> MagicMock:
+    """``page`` draws the suggestion button with ``label`` (none when ``None``); its press runs ``press``."""
+    original = page.locator
+    button = MagicMock()
+    button.count.return_value = 0 if label is None else 1
+    button.first.is_visible.return_value = label is not None
+    button.first.inner_text.return_value = label or ""
+
+    def click(**kwargs: Any) -> None:
+        page.order.append("click:suggestion")
+        if press is not None:
+            press()
+
+    button.first.click.side_effect = click
+    box = MagicMock()
+    box.count.return_value = 1
+    box.first.input_value.return_value = "/work/tool-dry/stand-data"
+
+    def locator(selector: str) -> MagicMock:
+        if selector == f".{snap.TOOL_SUGGESTION_CLASS} button":
+            return button
+        if selector == FOLDER_BOX:
+            return box
+        return original(selector)
+
+    page.locator = locator  # type: ignore[method-assign]
+    return button
+
+
+def test_the_suggestion_button_is_read_by_its_words_and_by_its_absence(snap) -> None:
+    # m5 §38 D3.3 (#1072, F4): the state's fact is the button's label, whitespace of the browser's
+    # inner text folded, or the words `not on the page` (a hidden button is not on it).
+    page = _ToolPage()
+    _page_with_suggestion(snap, page, "Use  plate-2026-12-22-1")
+    assert snap._suggestion_label(page) == "Use plate-2026-12-22-1"
+    assert snap._suggestion_state(page) == "Use plate-2026-12-22-1"
+    _page_with_suggestion(snap, page, None)
+    assert snap._suggestion_label(page) is None
+    assert snap._suggestion_state(page) == "not on the page"
+
+
+def test_the_suggestion_state_says_a_question_mark_when_the_browser_refuses_the_read(
+    snap,
+) -> None:
+    page = _ToolPage()
+    button = _page_with_suggestion(snap, page, "Use x")
+    button.count.side_effect = RuntimeError("the page is gone")
+    assert snap._suggestion_state(page) == "?"
+
+
+def test_a_used_line_names_its_own_folder_and_not_the_one_the_state_before_left(
+    snap, tmp_path
+) -> None:
+    # `tool-folder-used` follows `tool-folder-refused`, which leaves the suggested folder in use:
+    # that state must wait for the line of its own folder, never read the stale one (D3.3).
+    mine = tmp_path / snap.TOOL_FOLDER_NEW
+    stale = tmp_path / "plate-2026-12-22-1"
+    assert snap._is_used_line(f"This plate's files go to {mine}. 1.0 GB free.", mine)
+    assert not snap._is_used_line(
+        f"This plate's files go to {stale}. 1.0 GB free.", mine
+    )
+    assert not snap._is_used_line(f"{mine} already holds files: x", mine)
+
+
+def test_the_folder_refused_state_is_the_one_that_presses_the_suggestion(snap) -> None:
+    assert (
+        snap.TOOL_AFTER_ACTIONS["tool-folder-refused"]
+        is snap._after_tool_folder_refused
+    )
+    assert snap.TOOL_AFTER_ACTIONS["tool-folder-used"] is snap._after_tool_folder
+
+
+def test_the_folder_refused_state_presses_the_suggestion_button_and_waits_for_the_folder_it_names(
+    snap, tmp_path
+) -> None:
+    # FM-161: the press is proved through the browser. It uses the suggested folder: the line of
+    # a folder used names it, the plate's document is made there (a worker, a moment later), and
+    # the button is gone.
+    kept = tmp_path / "stand-data"
+    kept.mkdir()
+    name = "plate-2026-12-22-1"
+    line = f"This plate's files go to {kept / name}. 412.0 GB free."
+    page = _ToolPage(
+        shown={snap.TOOL_CONNECT, snap.TOOL_USE_FOLDER},
+        panes=[["strip", "the refusal"], ["strip", line]],
+    )
+
+    def the_tool_uses_it() -> None:
+        (kept / name).mkdir()
+        (kept / name / "run.json").write_text("{}", encoding="utf-8")
+        # The folder is in use: the page takes the button away.
+        button.count.return_value = 0
+        button.first.is_visible.return_value = False
+
+    button = _page_with_suggestion(snap, page, f"Use {name}", press=the_tool_uses_it)
+    stand = _fake_stand(
+        env={"SMC_STAND_DATA": str(kept)}, run_doc=tmp_path / "run.json"
+    )
+
+    readings = snap._after_tool_folder_refused(page, stand)
+
+    assert "click:suggestion" in page.order
+    assert page.order[-1] == "move:1270,790"
+    assert readings[-3:] == [
+        ("suggestion button", f"Use {name}"),
+        ("suggestion pressed", f"{name} is in use, and its run.json is made"),
+        ("suggestion button after", "not on the page"),
+    ]
+
+
+def test_the_folder_refused_state_is_not_reached_when_the_refusal_offers_no_button(
+    snap, tmp_path
+) -> None:
+    # A refusal with no suggestion is a finding, not a state to photograph: the walk cannot press
+    # what the page does not draw.
+    page = _ToolPage(shown={snap.TOOL_CONNECT, snap.TOOL_USE_FOLDER})
+    _page_with_suggestion(snap, page, None)
+    stand = _fake_stand(
+        env={"SMC_STAND_DATA": str(tmp_path)}, run_doc=tmp_path / "run.json"
+    )
+
+    with pytest.raises(snap.ChainFailedError, match="offered no suggestion button"):
+        snap._after_tool_folder_refused(page, stand)
+
+    assert "click:suggestion" not in page.order
 
 
 LACKS_HEADLINE = "From the plate to the NIS list cannot run on this stand"
@@ -8003,6 +8135,11 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         return found
 
     page.get_by_role.side_effect = one_of_each
+    # The refusal's after-hook presses the suggestion button, which this page does not draw: its
+    # own test (``test_the_folder_refused_state_presses_the_suggestion_button...``) says so.
+    monkeypatch.setitem(
+        snap.TOOL_AFTER_ACTIONS, "tool-folder-refused", snap._after_tool_folder
+    )
     # The recipe select shows the last label chosen in it (`?` before any): `tool-recipe` chooses
     # the first recipe again and reads it back.
     chosen = ["?"]
@@ -8034,6 +8171,7 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         # The fake page has no input (``count()`` is 0): the reading says so, never a guess.
         "folder row: not on the page",
         "Use this folder button: enabled",
+        "suggestion button: not on the page",
     ]
     assert [(r.name, r.facts) for r in records] == [
         ("tool-closed", [*look, button]),
