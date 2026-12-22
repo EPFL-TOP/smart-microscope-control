@@ -164,6 +164,17 @@ from smc.ui.image_view import (
     Overlay,
 )
 from smc.ui.keys import KeyListener, KeyPress
+from smc.ui.look import (
+    HEADLINE_EM,
+    LEAD_EM,
+    MODE_LOOK,
+    NEUTRAL,
+    QUIET,
+    SMALL_EM,
+    STEP_EM,
+    TRANSITION,
+    WARNING,
+)
 from smc.ui.marks import MARK_RADIUS_PX, THUMB_PX, mark_near, neighbour, thumbnail
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
@@ -589,12 +600,6 @@ _PROSE_SHEET = (
     "pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; "
     "font-size: inherit; margin: 0; }"
 )
-_WARNING = "#b71c1c"
-#: The page's own text colour, said out: a line that is red at one moment and plain at the next
-#: must *set* its colour each time. A browser applies a changed ``styles`` dict key by key and
-#: keeps an inline colour whose key was dropped, so the success line that followed a refusal was
-#: drawn red (``/ui-check``, ``tool-folder-used`` after ``tool-folder-refused``; FM-161).
-_NEUTRAL = "inherit"
 
 #: A failure of a handler that is not an operator's mistake, cut so that it stays a line.
 _FAILURE_TEXT_CHARS = 300
@@ -675,15 +680,6 @@ def _say(pane: TextPane, text: str) -> None:
     pane.visible = bool(text)
 
 
-#: What each mode looks like (m5 §30.15 D98): the chip's background, the chip's text, and the
-#: tint of the panel that says the state. The colour never carries the state alone, the chip's
-#: words do; each text on its background is 4.5:1 or better.
-_MODE_LOOK: Final[dict[ToolMode, tuple[str, str, str]]] = {
-    "working": ("#1565c0", "#ffffff", "#e8f0fb"),
-    "waiting": ("#ffb300", "#2b1d00", "#fff6dc"),
-    "stopped": ("#c62828", "#ffffff", "#fdeaea"),
-    "done": ("#2e7d32", "#ffffff", "#e9f5ea"),
-}
 #: The chip's CSS name and its width (the longest words, ``smc is waiting for you``, at 1em bold),
 #: and the name of the two panels that say the request or the work.
 MODE_CHIP_NAME = "smc-tool-mode"
@@ -695,7 +691,7 @@ CARD_LINE_MARGIN = (2, 10)
 
 def _chip_styles(mode: ToolMode) -> dict[str, str]:
     """The chip's whole ``styles`` dict for ``mode``: every key, at every draw (FM-161)."""
-    colour, text, _tint = _MODE_LOOK[mode]
+    colour, text, _tint = MODE_LOOK[mode]
     return {
         **_WRAP_STYLES,
         "background": colour,
@@ -704,6 +700,7 @@ def _chip_styles(mode: ToolMode) -> dict[str, str]:
         "text-align": "center",
         "padding": "6px 10px",
         "border-radius": "14px",
+        "transition": TRANSITION,
     }
 
 
@@ -719,13 +716,15 @@ def _panel_styles(mode: ToolMode | None) -> dict[str, str]:
             "background": "transparent",
             "padding": "0px",
             "border-radius": "0px",
+            "transition": TRANSITION,
         }
-    colour, _text, tint = _MODE_LOOK[mode]
+    colour, _text, tint = MODE_LOOK[mode]
     return {
         "border-left": f"6px solid {colour}",
         "background": tint,
         "padding": "4px 10px",
         "border-radius": "4px",
+        "transition": TRANSITION,
     }
 
 
@@ -777,16 +776,16 @@ class _StatePanel:
         self.panel.styles = _panel_styles("waiting")
         self.headline.styles = {
             **_WRAP_STYLES,
-            "font-size": "1.3em",
+            "font-size": HEADLINE_EM,
             "font-weight": "bold",
         }
-        self.steps.styles = {**_WRAP_STYLES, "font-size": "1.1em"}
+        self.steps.styles = {**_WRAP_STYLES, "font-size": STEP_EM}
         self.press.styles = {
             **_WRAP_STYLES,
-            "font-size": "1.1em",
+            "font-size": STEP_EM,
             "font-weight": "bold",
         }
-        self.why.styles = {**_WRAP_STYLES, "font-size": "0.9em", "color": "#444444"}
+        self.why.styles = {**_WRAP_STYLES, "font-size": SMALL_EM, "color": QUIET}
         _say(self.headline, card.headline)
         _say(
             self.steps,
@@ -804,11 +803,11 @@ class _StatePanel:
         self.panel.styles = _panel_styles("working")
         self.headline.styles = {
             **_WRAP_STYLES,
-            "font-size": "1.15em",
+            "font-size": LEAD_EM,
             "font-weight": "normal",
         }
         self.still.styles = {**_WRAP_STYLES, "font-weight": "bold"}
-        self.words.styles = {**_WRAP_STYLES, "color": "#444444"}
+        self.words.styles = {**_WRAP_STYLES, "color": QUIET}
         _say(self.headline, headline)
         for card_line in (self.steps, self.press, self.why):
             _say(card_line, "")
@@ -1250,7 +1249,7 @@ class ToolView:
         self.stop_button = pn.widgets.Button(label="STOP", color="danger")
         self.resume_button = pn.widgets.Button(label="Resume", visible=False)
         self.bench_link = pn.pane.HTML(_link(BENCH_LINK), margin=(10, 10))
-        self.message = _prose(styles={"color": _WARNING})
+        self.message = _prose(styles={"color": WARNING})
         self.message.visible = False
         #: The state in words, first in the header row, on every screen (m5 §30.15 D98): the
         #: header is the one place that no screen replaces.
@@ -1267,7 +1266,7 @@ class ToolView:
         #: while the recipe runs (m5 §30.15 D99, D103). ``lead`` is left for the ended screen's
         #: one line, which no card replaces.
         self.state_panel = _StatePanel()
-        self.lead = _prose(styles={"font-size": "1.15em"})
+        self.lead = _prose(styles={"font-size": LEAD_EM})
         self.button = pn.widgets.Button(
             label=LABEL_CONNECT,
             color="primary",
@@ -2107,7 +2106,7 @@ class ToolView:
         """The row's own line: red for a refusal, in the page's colour for the words of a success."""
         self.folder_line.styles = {
             **_WRAP_STYLES,
-            "color": _WARNING if refused else _NEUTRAL,
+            "color": WARNING if refused else NEUTRAL,
         }
         _say(self.folder_line, text)
 
