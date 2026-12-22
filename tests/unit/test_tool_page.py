@@ -8918,3 +8918,22 @@ def test_a_new_view_draws_the_edited_list(
     record = RunDocument.load(page.run_doc).stages["route"]
     assert len(record.result["positions"]) == 3  # type: ignore[index]
     del view
+
+
+def test_no_part_of_the_page_asks_for_more_room_than_the_stands_window_has(
+    page: PlatePage,
+) -> None:
+    # #1072, F1: Panel adds the fixed widths of a row's children into the row's minimum, the two
+    # hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, so the tool was
+    # 1360 px wide in a 1280 px window on every screen (`/ui-check` said x 0 to 1360 of 1280).
+    # The minimum is what the browser keeps when the window is narrower than the page.
+    from bokeh.document import Document
+
+    view = shown(page)
+    root = view.layout.get_root(Document())
+    wide = [
+        (type(model).__name__, model.min_width)
+        for model in root.references()
+        if (getattr(model, "min_width", None) or 0) > 1280
+    ]
+    assert wide == []

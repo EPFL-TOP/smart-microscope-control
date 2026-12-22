@@ -1823,12 +1823,17 @@ class ToolView:
             self.message,
             # Hidden: the keys' listener on the page's document (m5 §36.2 D9).
             self.keys,
+            # ``min_width=0``: Panel sums the children's fixed widths into a row's minimum, the
+            # two hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, and
+            # that 1360 px made every screen wider than the stand's 1280 px window (#1072, F1,
+            # m5 §38 D1.5, measured by the probe of §38.4). Only the visible columns take room.
             pn.Row(
                 self.left,
                 self.choice_column,
                 self.edit_column,
                 self.right,
                 sizing_mode="stretch_width",
+                min_width=0,
             ),
             sizing_mode="stretch_width",
         )

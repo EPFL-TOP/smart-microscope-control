@@ -8024,6 +8024,9 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         out=tmp_path,
     )
     assert all(r.reached for r in records)
+    # Every tool state says how wide its page is and what the rail says (m5 §38.4): the fake
+    # page answers neither (``evaluate`` is no pair, and it draws no rail).
+    look = ["page width: ?", "rail: not on the page"]
     button = "button: Connect the stand (enabled)"
     # The two focus states say how many *Whole plate* buttons the screen draws (#911).
     folder = [
@@ -8033,28 +8036,105 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         "Use this folder button: enabled",
     ]
     assert [(r.name, r.facts) for r in records] == [
-        ("tool-closed", [button]),
-        ("tool-closed-short", [button]),
+        ("tool-closed", [*look, button]),
+        ("tool-closed-short", [*look, button]),
         # The recipe select's options and what it showed, then the button (the fake page's
         # select holds one pane and shows nothing it can read).
         (
             "tool-recipe",
-            ["recipe options: a pane", "recipe shown: ?", button],
+            [*look, "recipe options: a pane", "recipe shown: ?", button],
         ),
         # The card's state says the buttons drawn and whether the recipe select is still there
         # (the fake page's holds no element of that class: the reading says so).
-        ("tool-lacks", [button, "recipe select: not on the page"]),
-        ("tool-wells", [button]),
+        ("tool-lacks", [*look, button, "recipe select: not on the page"]),
+        ("tool-wells", [*look, button]),
         # The two folder states say the row's text and whether *Use this folder* can be pressed
         # (m5 §33 D13).
-        ("tool-folder-refused", folder),
-        ("tool-folder-used", folder),
-        ("tool-focus", [button, "Whole plate buttons: 1"]),
-        ("tool-focus-short", [button, "Whole plate buttons: 1"]),
+        ("tool-folder-refused", [*look, *folder]),
+        ("tool-folder-used", [*look, *folder]),
+        ("tool-focus", [*look, button, "Whole plate buttons: 1"]),
+        ("tool-focus-short", [*look, button, "Whole plate buttons: 1"]),
         # The condenser's state reads the same two after its press, then the viewport is back.
-        ("tool-focus-condenser", [button, "Whole plate buttons: 1"]),
+        ("tool-focus-condenser", [*look, button, "Whole plate buttons: 1"]),
         # The done screen's line of where the plate was written, whole: the fake page draws none.
-        ("tool-dry-end", [button, "written line: not on the page"]),
+        ("tool-dry-end", [*look, button, "written line: not on the page"]),
+    ]
+
+
+def test_every_tool_state_reads_its_page_width_and_its_rail_where_it_was_photographed(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # m5 §38.4 (#1072, F1): a page wider than its window is a fact of the summary, not a thing a
+    # state's x has to show; the rail's words say where the recipe is. Both are read **before**
+    # an after-hook goes on from the state (``tool-ask-plane``'s hook answers its question).
+    order: list[str] = []
+    monkeypatch.setattr(snap, "TOOL_ACTIONS", {"tool-wells": lambda p, s: []})
+    monkeypatch.setattr(
+        snap,
+        "TOOL_AFTER_ACTIONS",
+        {"tool-wells": lambda p, s: order.append("after") or [("after", "x")]},
+    )
+    monkeypatch.setattr(snap, "TOOL_NEEDS", {})
+    monkeypatch.setattr(
+        snap,
+        "_look_readings",
+        lambda p: order.append("look") or [("page width", "1280 of 1280")],
+    )
+    page = _fake_page()
+    context = MagicMock()
+    context.new_page.return_value = page
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[snap.StatePlan("tool-wells", True)],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert order == ["look", "after"]
+    assert records[0].facts == ["page width: 1280 of 1280", "after: x"]
+
+
+def test_the_page_width_says_the_scroll_width_of_the_window_and_a_page_that_does_not_answer(
+    snap,
+) -> None:
+    page = MagicMock()
+    page.evaluate.return_value = [1360, 1280]
+    assert snap._page_width(page) == "1360 of 1280"
+    page.evaluate.return_value = None
+    assert snap._page_width(page) == "?"
+
+
+def test_the_rail_reads_as_its_words_and_says_when_the_page_draws_none(snap) -> None:
+    page = MagicMock()
+    page.locator.return_value.count.return_value = 0
+    assert snap._rail_words(page) == "not on the page"
+    # A rail with no words element is a rail of another shape: said, never guessed.
+    host = MagicMock()
+    host.count.return_value = 1
+    host.first.locator.return_value.count.return_value = 0
+    page.locator.return_value = host
+    assert snap._rail_words(page) == "no words"
+    host.first.locator.return_value.count.return_value = 1
+    host.first.locator.return_value.first.inner_text.return_value = (
+        "  Step 9 of 17:\n The focus map  "
+    )
+    assert snap._rail_words(page) == "Step 9 of 17: The focus map"
+    page.locator.assert_called_with(f".{snap.TOOL_RAIL_CLASS}")
+    host.first.locator.assert_called_with(f".{snap.TOOL_RAIL_WORDS_CLASS}")
+
+
+def test_a_reading_of_the_look_that_fails_is_a_question_mark_and_never_a_state_not_reached(
+    snap, monkeypatch
+) -> None:
+    def refuses(page: Any) -> str:
+        raise RuntimeError("the page went away\nwith a second line")
+
+    monkeypatch.setattr(snap, "_page_width", refuses)
+    monkeypatch.setattr(snap, "_rail_words", lambda page: "Done: 17 of 17 steps")
+    assert snap._look_readings(MagicMock()) == [
+        ("page width", "? (the page went away)"),
+        ("rail", "Done: 17 of 17 steps"),
     ]
 
 

@@ -707,6 +707,11 @@ TOOL_PLANE_ASKED = "Check the focus in B3 at "
 TOOL_FOCUS_AGAIN = "Focus B2 again"
 TOOL_MODE_CHIP_CLASS = "smc-tool-mode"
 TOOL_STATE_PANEL_CLASS = "smc-tool-state-panel"
+#: The rail of the header row (``smc.ui.tool_page.RAIL_NAME``, m5 §38 D2, pinned) and the class of
+#: the element inside it that holds its words: ``/ui-check`` reads them as ``rail:`` on every tool
+#: state, so that a screen that does not say where the recipe is shows in ``summary.txt``.
+TOOL_RAIL_CLASS = "smc-tool-rail"
+TOOL_RAIL_WORDS_CLASS = "smc-tool-rail-words"
 #: The four words of the chip (``smc.ui.tool.MODE_WORDS``, pinned): the chip is a ``pre`` before
 #: the strip, which ``_panes`` leaves out so that the strip stays the first pane.
 TOOL_CHIP_WORDS = frozenset(
@@ -3286,6 +3291,48 @@ def tool_facts(readings: Sequence[tuple[str, str]]) -> list[str]:
     return [f"{label}: {text}" for label, text in readings]
 
 
+_PAGE_WIDTH_JS = "() => [document.documentElement.scrollWidth, window.innerWidth]"
+
+
+def _page_width(page: Any) -> str:
+    """``<scrollWidth> of <innerWidth>``: a page wider than its window scrolls sideways (m5 §38 D1.5, #1072's F1).
+
+    The boxes of the other facts are read against the window and said ``NO`` when a part
+    lies past it, but they never said that the *page* was wider: at ``c10a5f5`` the tool was
+    1360 px wide in 1280 and only the parts' x showed it. ``?`` when the page does not answer.
+    """
+    found = page.evaluate(_PAGE_WIDTH_JS)
+    if not isinstance(found, (list, tuple)) or len(found) != 2:
+        return "?"
+    return f"{found[0]} of {found[1]}"
+
+
+def _rail_words(page: Any) -> str:
+    """What the header's rail says now, or ``not on the page`` (m5 §38 D2).
+
+    The words are in an element inside the pane's shadow root, as the chip's are: the host's
+    own ``inner_text`` reads nothing of them.
+    """
+    rail = page.locator(f".{TOOL_RAIL_CLASS}")
+    if rail.count() == 0:
+        return "not on the page"
+    words = rail.first.locator(f".{TOOL_RAIL_WORDS_CLASS}")
+    if words.count() == 0:
+        return "no words"
+    return " ".join(words.first.inner_text().split())
+
+
+def _look_readings(page: Any) -> list[tuple[str, str]]:
+    """The two facts of every tool state (m5 §38.4): ``page width`` and ``rail``, each ``?`` when its reading fails."""
+    readings: list[tuple[str, str]] = []
+    for label, read in (("page width", _page_width), ("rail", _rail_words)):
+        try:
+            readings.append((label, read(page)))
+        except Exception as exc:
+            readings.append((label, f"? ({_first_line(str(exc))})"))
+    return readings
+
+
 def _tool_image(page: Any) -> dict[str, Any]:
     found = page.evaluate(_TOOL_IMAGE_JS, [IMAGE_FIGURE_NAME])
     return found if isinstance(found, dict) else {}
@@ -5553,6 +5600,8 @@ def drive_tool(
             page.screenshot(path=str(out / f"{plan.name}.png"))
             page.screenshot(path=str(out / f"{plan.name}-full.png"), full_page=True)
             step, wells, texts, on_screen = _read_page(page, plan.name, stand.sample)
+            # Read where the state was photographed, before an after-hook goes on from it.
+            readings += _look_readings(page)
             after = TOOL_AFTER_ACTIONS.get(plan.name)
             if after is not None:
                 readings += list(after(page, stand) or [])
