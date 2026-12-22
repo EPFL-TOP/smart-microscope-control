@@ -51,7 +51,7 @@
   choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
   first keys) fixed by #1074's plan (§36, 2026-12-18); the shift's two frames overlaid before the list is saved (a
   second view of the choice screen's right half, a colour picture in the image view, the measure's own rendering) fixed by
-  #1056's plan (§37, 2026-12-21).
+  #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -16851,3 +16851,208 @@ confirms them.
 objects coinciding with the shift (§37.1's frames are old glass with droplets of water); that the owner reads one overlay and
 agrees with it before the list is loaded in NIS-Elements (#1043's last criterion); that the view's lines fit the stand's 1280 x 620
 window in the stand's browser (the demo's `/ui-check` measures it in Chromium on macOS).
+
+## 38. One look for the two recipes, where the recipe is on every screen, and the walk's screens fixed (#1072)
+
+Fixed by #1072's plan (design session, 2026-12-22), from the owner's request of 2026-12-16 ("it must be playful and
+ergonomic") and the newcomer's walk posted on #1072. That walk used `/ui-check` on `demo-sample` and `demo-zeiss` and found
+fifteen screens, F1 to F15. This section fixes **a visual direction** that both recipes follow before any screen is changed (D1).
+It also fixes **the rail**, which says on every screen where the recipe is (D2), and the fixes of eight of the findings (D3).
+The other seven findings are issues of their own (D4). It changes no recipe, no step, no question and no file a run writes.
+**Merging this section decides it.** Read first the direction (D1), where the rail sits (D2) and the editor's card (D3.4).
+
+### 38.1 What is known (2026-12-22, planning #1072)
+
+All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2), with `/ui-check` on macOS. On `demo-sample`,
+42 of 43 states were reached; on `demo-zeiss`, 23 of 43. Both runs had 0 server error lines and 0 browser errors.
+
+- **Every tool screen is 1360 px wide in a 1280 px window** (F1). `summary.txt` reads `x 0 to 1360 of 1280` for the state panel
+  and the map of `tool-closed`, and `x 680 to 1360` for the right half from `tool-focus` to `tool-mark-driven`, on both stands.
+  `tool-folder-refused.png` is scrolled sideways. The y facts are unaffected: the earlier states read `yes` on y alone. The
+  cause was not measured here. §38.4 names the probe.
+- **Where the recipe is** is said only by the going screen's headline (`Step 9 of 17, <title>: <detail>`,
+  `StandSession._publish_recipe`, `RecipeLine.step`/`steps`/`title`). The waiting screens draw no step. No screen draws a time
+  left (F2).
+- **The header row** is `mode_chip` (210 px), `strip` (`plate_page.status_line`, monospace, stretched), *Resume*, STOP and
+  the bench link. At 1280 x 620 the tallest left column has 21 px to spare (`tool-focus-condenser`, §30.15.1), so the rail
+  cannot take a row of its own.
+- **The colours and sizes in use** are spread over the modules. `tool_page._MODE_LOOK` holds D98's four colours. The texts use
+  1.3, 1.15, 1.1 and 0.9 em, set inline. `#444444` is the quiet grey, and `#b71c1c` is the warning red (`_WARNING`). The
+  buttons use Panel's `color="primary"` for the one action. No module names a palette, and no Panel theme or template is set.
+- **The plate screen's row** is `Row(recipe_select, recipe_line, plate_select, clear_button)`. Once the first stamp is made,
+  the select is hidden and the line, a stretched text pane, takes the row and pushes *Plate* and *Clear the wells* to the
+  right edge (F3, `tool-wells.png`).
+- **A refused folder** is a `PlateFolderError` whose text holds the suggestion (`FOLDER_HOLDS_FILES`, `{suggestion}`). The
+  view gets the text only (F4).
+- **The lacks card** (§35) has no button and says `Choose another recipe in the list, ...`. The refused press also writes a red
+  outcome line with the same words above it (F5, `tool-lacks.png` on `demo-zeiss`).
+- **The 40x editor's column** (§36) has no request card. *Save the list for NIS-Elements* is at `y 813 to 861 of 800`, and
+  *Back to the band* at `y 871 to 902`. The `time line` (D15's measure) is in the column, and the well's picture shows Bokeh's
+  toolbar (F6).
+- `BAND_IN_USE_MEASURED` names `docs/algorithms/low-mag-survey.md` to the operator (F11).
+
+### 38.2 Decisions
+
+- **D1. The visual direction: one module of names, five rules.** `smc.ui.look` (new, pure constants, no Panel) holds what the
+  tool's pages share:
+
+  ```python
+  #: smc/ui/look.py
+  #: The card's headline.
+  HEADLINE_EM: Final = "1.3em"
+  #: The working panel's line, the ended screen's lead, the rail's words.
+  LEAD_EM: Final = "1.15em"
+  #: The card's steps.
+  STEP_EM: Final = "1.1em"
+  #: Why, hints, the strip, measures.
+  SMALL_EM: Final = "0.9em"
+  #: Secondary words.
+  QUIET: Final = "#444444"
+  #: A refused press (the folder's line, the outcome line).
+  WARNING: Final = "#b71c1c"
+  #: A line back to normal (FM-161: written, never dropped).
+  NEUTRAL: Final = "inherit"
+  #: D98's four (colour, text, tint), moved unchanged.
+  MODE_LOOK: Final[Mapping[ToolMode, tuple[str, str, str]]]
+  #: A step not reached yet.
+  RAIL_LEFT: Final = "#dddddd"
+  #: The widest the one action button is drawn.
+  ACTION_MAX_PX: Final = 480
+  #: The rail's width in the header row.
+  RAIL_PX: Final = 420
+  TRANSITION: Final = "background-color 150ms ease-out, border-color 150ms ease-out"
+  ```
+
+  The five rules hold for every screen at `/`:
+  1. **Type.** The browser's sans-serif everywhere; monospace nowhere (the strip included); only the four sizes above.
+  2. **Colour.** One action colour: Panel's `primary`, for the one action of D1.4. The four mode colours of D98 say a state.
+     `WARNING` marks a refused press and STOP, and `QUIET` marks secondary words. The pictures' layer colours are data and
+     keep their legends. No other colour is added.
+  3. **Motion.** The chip, the card's border and the rail's current step change colour with `TRANSITION`. Nothing else
+     animates and nothing blinks. What moves on screen is true: the frames, the bar, the fields filling, the count (#1072's
+     fourth criterion).
+  4. **One next action.** Exactly one `color="primary"` button shows on a screen: the card's closing step. It is drawn up to
+     `ACTION_MAX_PX` wide (`sizing_mode="stretch_width", max_width=ACTION_MAX_PX`), under the card, on the left. Every other
+     button keeps Panel's default (light). This holds on the done screen (*Start a new plate*) and in the 40x editor (D3.4).
+  5. **The window.** No screen is wider than its window at 1280 x 800 and at 1280 x 620:
+     `document.documentElement.scrollWidth <= window.innerWidth` on every `tool-*` state (F1).
+
+  Why this direction: the owner's "playful" is read as direct gestures and an immediate answer, not as a game's dressing
+  (#1072's note of 2026-12-16). The walk found no screen where a colour or a font was missing. It found screens where the
+  next action, the place in the recipe or the edge of the window was missing. The direction therefore adds no colour and no
+  font. It takes away what competes with the one action.
+- **D2. The rail: where the recipe is, on every screen, in the header row.** The header row becomes `mode_chip`, `rail`,
+  `strip`, *Resume*, STOP and the bench link. The rail is one `pn.pane.HTML` of `RAIL_PX` width, named `RAIL_NAME =
+  "smc-tool-rail"`. It holds its words on one line in `LEAD_EM`, cut with an ellipsis and whole in the element's `title`,
+  and under them a bar of one segment per step of the recipe, 6 px high, 2 px apart. A done step is drawn in
+  `MODE_LOOK["done"][0]`, the current step in the chip's colour, and a step not reached in `RAIL_LEFT`. The words and the
+  segments are pure (`smc.ui.tool`):
+
+  ```python
+  RailPart = Literal["done", "now", "left"]
+
+
+  def rail_words(
+      title: str, steps: int, step: int | None, step_title: str, *, done: bool
+  ) -> str: ...
+  def rail_parts(steps: int, step: int | None, *, done: bool) -> tuple[RailPart, ...]: ...
+  ```
+
+  - `step` is `RecipeLine.step` (1-based), or `None` before the recipe's first stamp. `title` and `steps` then come from the
+    recipe the select shows.
+  - `done` is true on the `done` screen only (the `ended` screen of a stopped or failed step is not done).
+  - The words for each case:
+    - Before the first stamp: `{title}: {steps} steps`.
+    - While the recipe goes, waits or has stopped: `Step {step} of {steps}: {step_title}`.
+    - On the done screen with `step == steps`: `Done: {steps} of {steps} steps`.
+    - On the done screen with `step < steps`, the end of a dry run: `Ended after step {step} of {steps}`.
+  - The parts for each case:
+    - With `step` `None`, every part is `left`.
+    - Otherwise the parts before `step` are `done`, `step` is `now` (`done` on the done screen), and the parts after it are `left`.
+  - `steps < 1` or `step` outside `1..steps` raises `ValueError`: the recipe has steps, and a line out of range is a bug.
+
+  The rail's HTML is built by the view. It escapes the words (`html.escape`) and writes the whole `styles` dict at every draw
+  (FM-161). It is drawn from the same status as the chip, per tab (FM-151). The going screen's working panel no longer starts
+  with `Step k of n, `: its headline is the line without those words (the step's title and the detail stay; `_sentence`
+  takes off the title too, for the done screen, and is not reused here), because the rail says them. **No time left is drawn here.** A time left needs a measured source the tool does not
+  keep yet, and #1143 adds it to the rail's words.
+- **D3. The walk's screens fixed here.**
+  1. **F1, the window.** D1.5 holds on every `tool-*` state of both stands. The fix is the element that forces the width,
+     found by the probe of §38.4. No width is guessed.
+  2. **F3, the plate screen's row.** `recipe_line` is drawn at the select's width (`width=300`), so that *Plate* and *Clear
+     the wells* keep their places when the line replaces the select. Nothing else in the row changes.
+  3. **F4, a refused folder's suggestion is one press.** `PlateFolderError` gains `suggestion: Path | None` (keyword, default
+     `None`). `_refuse_a_folder_that_holds_something` sets it, and the text is unchanged. Under the folder's red line the view
+     draws a light button `Use <the suggestion's last component>`, named `SUGGESTION_NAME = "smc-tool-folder-suggestion"`, only
+     while the last refusal carried a suggestion. Its press types the suggestion's full path into the input and runs the same
+     handler as *Use this folder*, so the check runs again and nothing is created without it. Any other outcome of the row
+     hides the button.
+  4. **F6, the 40x editor asks as every other screen asks.** The editor's column starts with a request card,
+     `EDIT_CARD` in `smc.ui.tool`, drawn by `_StatePanel.show_card`'s own rule:
+     - headline: `Look at each field at the 40x`;
+     - steps: `N and P go from field to field; a click on the frame moves the field there` and `D deletes the field, A adds
+       one where the stage is, Z undoes`;
+     - closing step: `Press "Save the list for NIS-Elements"`;
+     - no why.
+
+     Under the card come *Save the list for NIS-Elements* (the one primary button, D1.4) and *Back to the band* (light). Then
+     come the well's picture, the field's line, the eight buttons, the step select and the problems' line. The `time line`,
+     the `light line` and the `focus line` come last, in `SMALL_EM` and `QUIET`. The well's picture hides Bokeh's toolbar
+     (`toolbar_location=None`) and keeps its wheel zoom active. At 1280 x 800 and at 1280 x 620 the card, *Save* and *Back to
+     the band* lie wholly in the window. The keys (§36 D9) are unchanged.
+  5. **F5, the lacks card names the recipe to choose.** `lacks_card(title, lacks, *, stamped, instead: str | None = None)`.
+     When the stand lacks nothing for another recipe (`StandSession.recipe_lacks`) and nothing is stamped, `instead` is that
+     recipe's title, and the card's closing step reads `Choose "<instead>" in the Recipe list`. The card still has no button.
+     The red outcome line of the refused press is not drawn while the lacks card is drawn: the card says the same.
+  6. **F11, no repository path in an operator's line.** `BAND_IN_USE_MEASURED` becomes `In use: {band:g} um, measured on the
+     Ti2-E's 10x frames of 2026-11-24`.
+  7. **F12, the strip in the operator's face.** `plate_page.status_line(status, *, position: bool = True)`. With `position=False`
+     the `XY` and `Z` parts are left out: the tool's maps show the stage by their cross. The tool draws its strip with
+     `position=False`, in the sans-serif, `SMALL_EM`, `QUIET`, stretched in the header row and wrapping. Every other part
+     stays, STOP's note (FM-117) included, so that `/ui-check`'s waits on `autofocus locked` and `DRY RUN` read the same
+     words. The bench is unchanged.
+  8. **F13, the one action's width.** D1.4 applies to *Connect the stand*, *The plate is on: go on*, *In focus: go on*,
+     *Chosen: go on*, *Save the list for NIS-Elements* and *Start a new plate*.
+- **D4. The walk's other screens are issues of their own.**
+  - F2's time left and F14, the turn heard: #1143.
+  - F10, the marks screen with the keys, and F15, the time-lapse states of `/ui-check`: #1144.
+  - F7, F8 and F9, the proof shown at each question: #1145.
+
+  Each one follows D1. Each one edits `tool_page.py`, so none runs at the same time as #1072's pull request.
+
+### 38.3 Interface
+
+`smc.ui.look` as in D1. `smc.ui.tool` gains `RailPart`, `rail_words`, `rail_parts` and `EDIT_CARD: RequestCard`, and
+`lacks_card` gains `instead`. `smc.ui.plate_folder.PlateFolderError.__init__(self, text: str, *, suggestion: Path | None =
+None)` keeps `str(exc)` as the line. `plate_page.status_line` gains `position`. `smc.ui.tool_page` gains `RAIL_NAME`,
+`SUGGESTION_NAME` and `ToolView.rail`, a `pn.pane.HTML`, and reads every colour and size of D1 from `smc.ui.look`; its
+`_MODE_LOOK` and `_WARNING` go.
+
+### 38.4 Tests and `/ui-check`
+
+- **Pure tests**: `rail_words` and `rail_parts` cover every case of D2, including the `ValueError`. `EDIT_CARD`'s closing
+  step is built from `LABEL_SAVE_LIST`, and a test holds it equal to `field_editor.SAVE_LABEL`, the label of the button the
+  editor draws (FM-155). `lacks_card(..., instead=...)` is checked with and
+  without `instead`. `status_line(position=False)` leaves out `XY` and `Z` and keeps the STOP note.
+- **On the tool page** (fake stand, demo): the rail's words and parts follow a walk's `RecipeLine`. One primary button is
+  visible per screen. The plate screen's row keeps its widgets' order and widths after the first stamp. The suggestion's
+  button appears on a refusal with a suggestion, its press re-checks, and it hides on success. The editor's column order is
+  as D3.4 says.
+- **The probe for F1** (the develop session runs it once, in its scratch folder). Serve the tool as `/ui-check` does, then in
+  Playwright list the elements whose `getBoundingClientRect().right > window.innerWidth`, deepest first, at 1280 x 800, on
+  the plate screen and on the focus screen. The widest is the cause. The Report names it with its numbers.
+- **`/ui-check`**: every `tool-*` state adds `page width: <scrollWidth> of <innerWidth>` and `rail: <the rail's words>`.
+  `tool-edit` and `tool-edit-620` add `card:`, and their *Save* and *Back to the band* read `yes`. `tool-folder-refused`
+  adds `suggestion button:`. `tool-lacks` adds the card's closing step. The skill's table says so.
+
+### 38.5 What this does not do
+
+- No time left and no sound, title or notification (#1143). No keys on the marks screen and no larger mosaic there (#1144).
+  No evidence image at a question (#1145).
+- No new colour, no font, no Panel theme or template, and no change of the bench.
+- No change of a question's words (D101): only the editor's own card is new.
+- No auto-choice of a recipe: the lacks card names the recipe to choose, and the operator chooses it.
+
+**Not verified (for the owner, at the rehearsal of #1071)**: the owner walks both recipes on the rough stands and signs each
+screen off or names what is wrong (#1072's seventh criterion); and the rail and the strip read on the stand's own browser at
+1280 x 620.
