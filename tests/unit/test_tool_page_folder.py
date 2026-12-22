@@ -498,10 +498,37 @@ def test_the_suggestion_button_uses_the_suggested_folder(
     assert typed == [str(full), str(suggestion)]
     assert page.plate_folder == suggestion
     assert page.run_doc.parent == suggestion
+    assert suggestion.is_dir()
+    # Both of the input's texts say it (FM-341: Panel 1.9 does not carry the server's `value`).
+    assert view.folder_input.value == str(suggestion)
     assert view.folder_input.value_input == str(suggestion)
     assert view.folder_line.styles["color"] == "inherit"
     assert str(suggestion) in view.folder_line.object
     assert not view.suggestion_button.visible
+
+
+def test_the_suggestion_button_makes_the_plates_document_in_the_folder_on_a_held_stand(
+    recipe_page: PlatePage, tmp_path: Path
+) -> None:
+    # The plan's contract: on a held stand the press leaves the plate's question stamped in the
+    # suggested folder, as a typed folder does (the closed stand of the test above makes none).
+    page = recipe_page
+    full = _a_full_folder(tmp_path)
+    connect(page)
+    view = shown(page)
+    press(view, str(full))
+    assert view.suggestion_button.visible
+    suggestion = full / str(view.suggestion_button.label).removeprefix("Use ")
+
+    view.suggestion_button.clicks += 1
+    assert page.join(WAIT_S)
+    update(view)
+
+    assert page.run_doc == suggestion / "run.json"
+    assert page.run_doc.is_file()
+    stamps = RunDocument.load(page.run_doc).recipe
+    assert stamps is not None
+    assert [event.kind for event in stamps.events][-1] == "asked"
 
 
 def test_the_suggestion_button_hides_after_a_folder_is_used(

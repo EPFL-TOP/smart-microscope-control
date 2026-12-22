@@ -957,6 +957,19 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert snap.TOOL_MODE_CHIP_CLASS == tool_page.MODE_CHIP_NAME
     assert snap.TOOL_STATE_PANEL_CLASS == tool_page.STATE_PANEL_NAME
     assert snap.TOOL_STILL_LINE == tool.STILL_LINE
+    # The rail's two classes, the suggestion button's class and its verb, and how a card's why
+    # starts (m5 §38, #1072): the facts `rail:` and `suggestion button:` find them by these.
+    assert snap.TOOL_RAIL_CLASS == tool_page.RAIL_NAME
+    assert snap.TOOL_RAIL_WORDS_CLASS == tool_page.RAIL_WORDS_NAME
+    assert snap.TOOL_SUGGESTION_CLASS == tool_page.SUGGESTION_NAME
+    assert tool_page.SUGGESTION_LABEL.format(name="x").startswith(
+        snap.TOOL_SUGGESTION_VERB
+    )
+    assert tool.EDIT_CARD.why == ""
+    assert tool.LACKS_WHY_CHOOSE
+    assert tool.lacks_card("t", ["x"], stamped=False).why.startswith(
+        snap.TOOL_WHY_START
+    )
     assert frozenset(tool.MODE_WORDS.values()) == snap.TOOL_CHIP_WORDS
     # The going screen of the fields' step is found by the title the recipe gives that step: the
     # script reads the recipe's own words, so the source must still hold them.
@@ -4585,6 +4598,21 @@ def test_the_suggestion_button_is_read_by_its_words_and_by_its_absence(snap) -> 
     assert snap._suggestion_label(page) == "Use plate-2026-12-22-1"
     assert snap._suggestion_state(page) == "Use plate-2026-12-22-1"
     _page_with_suggestion(snap, page, None)
+    assert snap._suggestion_label(page) is None
+    assert snap._suggestion_state(page) == "not on the page"
+
+
+def test_a_suggestion_button_that_is_in_the_page_but_hidden_is_not_on_the_page(
+    snap,
+) -> None:
+    # Panel keeps a widget with `visible=False` in the document, hidden: the button goes with the
+    # next outcome of the folder row that way, so the reading is of what is drawn, not of what is in
+    # the DOM (a stale `Use plate-...` after a success would be a lie about FM-161's press).
+    page = _ToolPage()
+    button = _page_with_suggestion(snap, page, "Use plate-2026-12-22-1")
+    button.first.is_visible.return_value = False
+
+    assert button.count() == 1
     assert snap._suggestion_label(page) is None
     assert snap._suggestion_state(page) == "not on the page"
 

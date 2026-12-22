@@ -149,6 +149,7 @@ from smc.ui.tool import (
     LACKS_WHY_STARTED,
     MODE_WORDS,
     NO_TICK_YET,
+    RECIPE_LABEL,
     STILL_LINE,
     RequestCard,
     ToolState,
@@ -719,6 +720,8 @@ def test_the_lacks_card_names_the_recipe_to_choose_instead(
         f'{len(_bare_lacks()) + 1}. Choose "{easy.title}" in the Recipe list',
         f"Why: {LACKS_WHY_CHOOSE}",
     ]
+    # The list the step names is the select the operator sees, by the same label (FM-155).
+    assert view.recipe_select.name == RECIPE_LABEL
     assert not view.button.visible
     assert easy.title in view.recipe_select.options
 
@@ -9093,16 +9096,42 @@ def test_a_new_view_draws_the_edited_list(
     del view
 
 
-def test_no_part_of_the_page_asks_for_more_room_than_the_stands_window_has(
+def test_the_chip_and_the_rail_fade_to_their_new_colour(page: PlatePage) -> None:
+    # m5 §38 D1.3: a colour that changes fades (150 ms) instead of jumping, on the chip, on the
+    # panel and on every segment of the rail; the whole dict and the whole style are written at
+    # each draw (FM-161), so a tab that never saw the first draw still fades.
+    view = shown(page)
+
+    assert view.mode_chip.styles["transition"] == tool_page.TRANSITION
+    assert view.state_panel.panel.styles["transition"] == tool_page.TRANSITION
+    assert view.rail.visible
+    assert f"transition: {tool_page.TRANSITION};" in str(view.rail.object)
+
+
+def test_the_row_of_the_screens_asks_for_no_minimum_width_of_its_own(
     page: PlatePage,
 ) -> None:
     # #1072, F1: Panel adds the fixed widths of a row's children into the row's minimum, the two
     # hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, so the tool was
     # 1360 px wide in a 1280 px window on every screen (`/ui-check` said x 0 to 1360 of 1280).
-    # The minimum is what the browser keeps when the window is narrower than the page.
+    # The minimum is what the browser keeps when the window is narrower than the page: only the
+    # screen shown takes room, so the row that holds the screens sets it to 0. The browser's sum is
+    # not a number a Bokeh model carries, so the guard is the setting itself; the page's width is
+    # `/ui-check`'s `page width:` fact on every `tool-*` state.
+    view = shown(page)
+
+    rows = [
+        item
+        for item in view.layout.objects
+        if isinstance(item, pn.Row)
+        and list(item.objects)
+        == [view.left, view.choice_column, view.edit_column, view.right]
+    ]
+    assert len(rows) == 1
+    assert rows[0].min_width == 0
+    # No model of the page asks for more than the window has on its own either.
     from bokeh.document import Document
 
-    view = shown(page)
     root = view.layout.get_root(Document())
     wide = [
         (type(model).__name__, model.min_width)

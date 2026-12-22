@@ -26,6 +26,28 @@ def test_the_look_keeps_the_four_modes_colours_of_d98() -> None:
     assert look.MODE_LOOK["done"][0] == "#2e7d32"
 
 
+def test_the_look_keeps_the_sizes_the_colours_and_the_motion_of_d1() -> None:
+    # The numbers the plan fixed (§38 D1): the em sizes of the four faces, the quiet grey and the
+    # warning red, the rail's grey, the one action's widest and the rail's width in the header row
+    # (21 px to spare at 1280 x 620), and the 150 ms fade of the colours that change.
+    assert (look.HEADLINE_EM, look.LEAD_EM, look.STEP_EM, look.SMALL_EM) == (
+        "1.3em",
+        "1.15em",
+        "1.1em",
+        "0.9em",
+    )
+    assert (look.QUIET, look.WARNING, look.NEUTRAL) == (
+        "#444444",
+        "#b71c1c",
+        "inherit",
+    )
+    assert look.RAIL_LEFT == "#dddddd"
+    assert (look.ACTION_MAX_PX, look.RAIL_PX) == (480, 420)
+    assert look.TRANSITION == (
+        "background-color 150ms ease-out, border-color 150ms ease-out"
+    )
+
+
 def test_the_look_imports_without_panel() -> None:
     # A ``None`` in ``sys.modules`` makes any import of the name raise: the look is constants.
     code = (
