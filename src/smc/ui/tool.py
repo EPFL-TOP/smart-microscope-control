@@ -45,6 +45,7 @@ __all__ = [
     "LABEL_PLATE_ON",
     "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
+    "LACKS_INSTEAD",
     "LACKS_WHY_CHOOSE",
     "LACKS_WHY_STARTED",
     "LIVE_ACTIVITY",
@@ -52,6 +53,7 @@ __all__ = [
     "NO_TICK_YET",
     "OPEN_THE_BENCH",
     "PLATE_STEPS",
+    "RECIPE_LABEL",
     "STAND_STEP",
     "STILL_LINE",
     "RailPart",
@@ -135,6 +137,12 @@ LACKS_WHY_CHOOSE: Final = (
 LACKS_WHY_STARTED: Final = (
     "This plate's run follows this recipe: ask an expert to complete the stand."
 )
+#: The label of the recipe select on the plate screen, and the words of the lacks card's closing
+#: step that send the operator to it (m5 §38 D3.5, FM-155: one source for what a control is called).
+RECIPE_LABEL: Final = "Recipe"
+#: The lacks card's closing step when this stand can run another recipe and nothing is stamped
+#: yet: where the other cards have a button, this one says what to choose (F5).
+LACKS_INSTEAD: Final = f'Choose "{{instead}}" in the {RECIPE_LABEL} list'
 BENCH_LINK: Final = "Bench (experts)"
 OPEN_THE_BENCH: Final = "Open the bench"
 
@@ -331,7 +339,13 @@ def request_card(
     return RequestCard(text or CHOOSE_AND_CLICK, (), press, "")
 
 
-def lacks_card(title: str, lacks: Sequence[str], *, stamped: bool) -> RequestCard:
+def lacks_card(
+    title: str,
+    lacks: Sequence[str],
+    *,
+    stamped: bool,
+    instead: str | None = None,
+) -> RequestCard:
     """The card of a stand that lacks something the recipe needs: the headline, each lack as a step, no button (m5 §35 D6).
 
     Drawn instead of ``request_card`` on the screens ``plate``, ``focus``, ``marks`` and
@@ -340,12 +354,18 @@ def lacks_card(title: str, lacks: Sequence[str], *, stamped: bool) -> RequestCar
     the run document holds no stamp the recipe is still the operator's to choose, and nothing
     of it has run; after a stamp the plate's run follows this recipe and only an expert can
     complete the stand.
+
+    ``instead`` is the title of another recipe this stand can run (m5 §38 D3.5, F5): it is the
+    closing step, ``Choose "<instead>" in the Recipe list``, so that the operator is not left
+    with a card that says no and not what to do. It is ignored once a stamp fixed the recipe,
+    where the select it names is gone.
     """
     why = LACKS_WHY_STARTED if stamped else LACKS_WHY_CHOOSE
+    way_out = LACKS_INSTEAD.format(instead=instead) if instead and not stamped else ""
     return RequestCard(
         LACKS_HEADLINE.format(title=title),
         tuple(lack[:1].upper() + lack[1:] for lack in lacks),
-        "",
+        way_out,
         f"Why: {why}",
     )
 

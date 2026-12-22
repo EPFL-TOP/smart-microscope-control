@@ -8,7 +8,14 @@ from __future__ import annotations
 
 import pytest
 
-from smc.ui.tool import rail_parts, rail_words
+from smc.ui.tool import (
+    LACKS_WHY_CHOOSE,
+    LACKS_WHY_STARTED,
+    RECIPE_LABEL,
+    lacks_card,
+    rail_parts,
+    rail_words,
+)
 
 TITLE = "From the plate to the NIS list"
 
@@ -83,3 +90,40 @@ def test_rail_has_one_part_for_each_step_whatever_the_position() -> None:
         for step in (None, *range(1, steps + 1)):
             for done in (False, True) if step is not None else (False,):
                 assert len(rail_parts(steps, step, done=done)) == steps
+
+
+LACKS = ["no autofocus that holds focus: this recipe keeps the autofocus locked"]
+
+
+def test_lacks_card_names_the_recipe_to_choose_instead() -> None:
+    # m5 §38 D3.5 (#1072, F5): the card of a stand that lacks something says which recipe this
+    # stand can run, as the closing step, where the other cards have their button. It still has
+    # no button: the step is a thing the operator does in the list.
+    card = lacks_card(TITLE, LACKS, stamped=False, instead="Time-lapse scan")
+
+    assert card.press == 'Choose "Time-lapse scan" in the Recipe list'
+    assert RECIPE_LABEL in card.press
+    assert card.steps == (
+        "No autofocus that holds focus: this recipe keeps the autofocus locked",
+    )
+    assert card.why == f"Why: {LACKS_WHY_CHOOSE}"
+
+
+def test_lacks_card_without_another_recipe_keeps_its_closing_step() -> None:
+    # No other recipe runs on this stand: there is nothing to choose, so the card keeps what it
+    # had (no closing step, the why that sends to an expert).
+    card = lacks_card(TITLE, LACKS, stamped=False)
+
+    assert card.press == ""
+    assert card.why == f"Why: {LACKS_WHY_CHOOSE}"
+
+
+def test_lacks_card_after_a_stamp_does_not_offer_a_choice_that_is_no_longer_there() -> (
+    None
+):
+    # Once the document holds a stamp the recipe is this plate's: the select is hidden, and a
+    # step that sends the operator to it would send them to nothing.
+    card = lacks_card(TITLE, LACKS, stamped=True, instead="Time-lapse scan")
+
+    assert card.press == ""
+    assert card.why == f"Why: {LACKS_WHY_STARTED}"

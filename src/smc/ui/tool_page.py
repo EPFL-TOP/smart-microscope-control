@@ -225,6 +225,7 @@ from smc.ui.tool import (
     LIVE_ACTIVITY,
     MODE_WORDS,
     OPEN_THE_BENCH,
+    RECIPE_LABEL,
     RailPart,
     RequestCard,
     ToolMode,
@@ -399,7 +400,6 @@ DONE_FALLBACK = "The recipe is done."
 #: The choice of recipe on the plate screen (timelapse D35): a select of the recipes' titles while
 #: the run document holds no timeline, the line that says which one it follows after. The class
 #: name is how ``/ui-check`` finds the select.
-RECIPE_LABEL: Final = "Recipe"
 RECIPE_LINE: Final = "Recipe: {title}"
 RECIPE_SELECT_NAME = "smc-tool-recipe"
 #: The width of the recipe select, and of the line that takes its place once the first stamp
@@ -4579,6 +4579,12 @@ class ToolView:
         self._press = None
         written = 0 if self._timeline is None else len(self._timeline.events)
         if written == stamps and status.recipe is not None:
+            if self._lacks and status.recipe.text == lacks_line(
+                self._lacks_title, self._lacks
+            ):
+                # The lacks card says it, in these words and with a way out: the same sentence
+                # again, in red above it, would be said twice (m5 §38 D3.5, F5).
+                return
             self._warn(status.recipe.text)
 
     def _draw(self, status: PageStatus, state: ToolState) -> None:
@@ -4745,7 +4751,12 @@ class ToolView:
             # there is no button (m5 §35 D6); the run document's stamp says what the operator
             # can still do about it.
             stamped = self._timeline is not None and bool(self._timeline.events)
-            card = lacks_card(self._lacks_title, self._lacks, stamped=stamped)
+            card = lacks_card(
+                self._lacks_title,
+                self._lacks,
+                stamped=stamped,
+                instead=None if stamped else self._recipe_to_choose_instead(),
+            )
         else:
             card = request_card(asked, text, state, connected=status.connected)
         left, other = self.state_panel, self.choice_panel
@@ -4771,6 +4782,20 @@ class ToolView:
         else:
             left.hide()
         other.hide()
+
+    def _recipe_to_choose_instead(self) -> str | None:
+        """The title of the first other recipe this stand can run, ``None`` when there is none (m5 §38 D3.5, F5).
+
+        The lacks card tells the operator what to choose, not only that this recipe cannot run.
+        Read at the tick, as the lacks themselves are (FM-145: the profile and the autofocus's
+        capability, no file and no device).
+        """
+        for recipe in RECIPES:
+            if recipe.title != self._lacks_title and not self.page.session.recipe_lacks(
+                recipe
+            ):
+                return recipe.title
+        return None
 
     def _draw_rail(self, status: PageStatus, state: ToolState, mode: ToolMode) -> None:
         """The rail: where the recipe is, from the same status as the chip, drawn per tab (m5 §38 D2, FM-151).

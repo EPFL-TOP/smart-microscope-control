@@ -680,14 +680,114 @@ def test_a_stand_that_is_held_and_whose_autofocus_cannot_engage_has_the_card_aft
     assert card_lines(view) == [
         LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
         f"1. {_capitalised(LACK_AUTOFOCUS_HOLDS)}",
+        f'2. Choose "{PLATE_TO_TIMELAPSE.title}" in the Recipe list',
         f"Why: {LACKS_WHY_CHOOSE}",
     ]
-    # The refusal of a press that wrote no stamp is said once on the warning line (FM-326).
+    # The refusal of a press that wrote no stamp says what the card says (the card, with a way
+    # out, is where the operator reads it): no red line above it (m5 §38 D3.5, FM-326).
+    assert view.message.object == ""
+    # The recipe is still the operator's to choose: nothing of it was stamped.
+    assert view.recipe_select.visible
+
+
+def _with_a_recipe_the_stand_can_run(monkeypatch: pytest.MonkeyPatch) -> Recipe:
+    """A third recipe that needs nothing, offered by the select and judged by the session."""
+    easy = dataclasses.replace(
+        PLATE_TO_TIMELAPSE,
+        name="toy-needs-nothing",
+        title="A toy that needs nothing",
+        needs=(),
+    )
+    monkeypatch.setattr("smc.recipes.RECIPES", (*RECIPES, easy))
+    monkeypatch.setattr(tool_page, "RECIPES", (*RECIPES, easy))
+    return easy
+
+
+def test_the_lacks_card_names_the_recipe_to_choose_instead(
+    bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.5 (#1072, F5): the stand lacks what both recipes need but a third needs nothing:
+    # the card's closing step names it, where the other cards press a button, and choosing it
+    # brings the button back.
+    easy = _with_a_recipe_the_stand_can_run(monkeypatch)
+    view = shown(bare_page)
+
+    assert card_lines(view) == [
+        LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
+        *(f"{n}. {_capitalised(lack)}" for n, lack in enumerate(_bare_lacks(), 1)),
+        f'{len(_bare_lacks()) + 1}. Choose "{easy.title}" in the Recipe list',
+        f"Why: {LACKS_WHY_CHOOSE}",
+    ]
+    assert not view.button.visible
+    assert easy.title in view.recipe_select.options
+
+    assert bare_page.choose_recipe(easy.name) == ""
+    update(view)
+
+    assert view.button.visible
+    assert card_lines(view) == [CONNECT_FIRST, f'1. Press "{LABEL_CONNECT}"']
+
+
+def test_the_lacks_card_does_not_send_the_operator_to_a_list_that_is_gone(
+    bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # After the first stamp the recipe is this plate's and the select is hidden: the closing
+    # step would name a control that is not there.
+    _with_a_recipe_the_stand_can_run(monkeypatch)
+    stamp(bare_page, "started", "stand")
+    stamp(bare_page, "ended", "stand", how="done")
+    view = shown(bare_page)
+
+    assert not view.recipe_select.visible
+    assert not any("Choose" in line for line in card_lines(view)[1:-1])
+    assert card_lines(view)[-1] == f"Why: {LACKS_WHY_STARTED}"
+
+
+def test_the_lacks_card_draws_no_red_outcome_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §38 D3.5 (#1072, F5): the press that found the stand lacking says the same words as
+    # the card; drawn twice, the red line above the card hid what the card had to say.
+    monkeypatch.setattr(mm.MMAutofocus, "can_engage", lambda self: False)
+    view = shown(page)
+
+    view.on_button()
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    status = page.status()
+    assert status.recipe is not None
+    # The refusal happened, in the card's own words, and only the red line is not drawn.
+    assert status.recipe.text == lacks_line(PLATE_TO_NIS.title, (LACK_AUTOFOCUS_HOLDS,))
+    assert view.message.object == ""
+    assert card_lines(view)[0] == LACKS_HEADLINE.format(title=PLATE_TO_NIS.title)
+
+
+def test_a_refusal_that_is_not_what_the_card_says_is_still_a_red_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The card is drawn from what the stand lacks *now*; a refusal whose words are another's is
+    # not what the card says, so it is said: only a repeat of the card is left out. The page
+    # reads another lack once the stand is open, whichever tick says the press's line (the
+    # worker may end before the click's own tick or after it).
+    monkeypatch.setattr(mm.MMAutofocus, "can_engage", lambda self: False)
+    monkeypatch.setattr(
+        page.session,
+        "recipe_lacks",
+        lambda recipe: ("a lack the press did not see",) if page.connected else (),
+    )
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.label == LABEL_CONNECT
+
+    view.on_button()
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    assert card_lines(view)[1] == "1. A lack the press did not see"
     assert view.message.object == lacks_line(
         PLATE_TO_NIS.title, (LACK_AUTOFOCUS_HOLDS,)
     )
-    # The recipe is still the operator's to choose: nothing of it was stamped.
-    assert view.recipe_select.visible
 
 
 def test_a_failed_step_keeps_try_again_on_a_stand_that_lacks_nothing(

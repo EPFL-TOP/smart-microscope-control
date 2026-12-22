@@ -4710,6 +4710,23 @@ def test_the_tool_lacks_state_presses_connect_when_the_page_offers_it_and_reads_
     assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
 
 
+def test_the_tool_lacks_state_reads_the_closing_step_that_names_the_recipe_to_choose(
+    snap,
+) -> None:
+    # m5 §38 D3.5 (#1072, F5): the card of a stand that can run another recipe has a closing
+    # step between its lacks and its why; the reading holds it, and nothing the page draws
+    # after the why (the note under the button).
+    closing = '2. Choose "From the plate to a tracked time-lapse" in the Recipe list'
+    page = _ToolPage(
+        panes=[["strip", LACKS_HEADLINE, LACKS_STEP, closing, LACKS_WHY, "a note"]]
+    )
+
+    [(label, text)] = snap._act_tool_lacks(page, _fake_stand())
+
+    assert label == "lacks card"
+    assert text == f"{LACKS_HEADLINE} | {LACKS_STEP} | {closing} | {LACKS_WHY}"
+
+
 def test_the_tool_lacks_state_presses_nothing_on_a_page_that_opened_on_the_card(
     snap,
 ) -> None:

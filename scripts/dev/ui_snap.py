@@ -742,6 +742,8 @@ TOOL_RECIPE_LAPSE = "From the plate to a tracked time-lapse"
 #: recipe's title (``smc.recipes.LACKS_HEADLINE``, which a test pins this to, m5 §35 D4): the card
 #: is found by it, and ``tool-lacks`` waits for it.
 TOOL_LACKS_PART = "cannot run on this stand"
+#: How the why of a request card starts (``smc.ui.tool``: ``Why: ...``).
+TOOL_WHY_START = "Why: "
 #: The button of the marks screen once an object is marked (``smc.ui.tool.LABEL_MARKED``, pinned),
 #: and how the marks question starts: its headline (``plate_to_timelapse.ASK_MARKS``, pinned the
 #: same way).
@@ -4943,7 +4945,9 @@ def _act_tool_lacks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     one-shot autofocus), the page offers *Connect the stand*, whose press opens the stand and
     judges the recipe on it; the card then follows on the next refresh. The wait is for the
     card's own headline (FM-162), bounded by ``TOOL_DRY_TIMEOUT_S``; the ended screen is a
-    failure said with its words. Returns the card's lines: the headline, each lack and the why.
+    failure said with its words. Returns the card's lines: the headline, each lack, the closing
+    step when the stand can run another recipe (``Choose "..." in the Recipe list``, m5 §38 D3.5)
+    and the why.
     """
     if _is_visible(page, TOOL_CONNECT):
         _tool_button(page, TOOL_CONNECT).click()
@@ -4953,11 +4957,16 @@ def _act_tool_lacks(page: Any, stand: Stand) -> list[tuple[str, str]]:
         lambda found: any(_is_lacks_headline(text) for text in found),
     )
     at = next(i for i, text in enumerate(panes) if _is_lacks_headline(text))
+    # The card ends with its why; the closing step, when there is one, is between the lacks and it.
+    end = next(
+        (i for i in range(at, len(panes)) if panes[i].startswith(TOOL_WHY_START)),
+        at + 2,
+    )
     _mouse_away(page)
     return [
         (
             "lacks card",
-            " | ".join(" / ".join(text.splitlines()) for text in panes[at : at + 3]),
+            " | ".join(" / ".join(text.splitlines()) for text in panes[at : end + 1]),
         )
     ]
 
