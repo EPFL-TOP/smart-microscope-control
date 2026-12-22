@@ -417,8 +417,9 @@ nothing in the file; `demo` and `nikon-tie` name none of the three keys; `zeiss-
 | --- | --- | --- | --- |
 | `demo` | Micro-Manager's demo devices | the one shipped with the adapters | the regression bed of every test |
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
-| `demo-sample-rough` | `demo-sample`'s plate, on `FakeCore`'s copy of the demo devices with the Ti2-E's measured misbehaviours turned on at once (a Z move that unlocks the autofocus, a Z that lands off, a stale read, a STOP that is refused, a 40x sharp only near the plane, an offset constant that changes with the plate, a first lock that does not come, ...) | none: `FakeCore` opens no adapter | for walking a tool or the whole `plate-to-nis` recipe on a stand that is not polite, with no microscope; the misbehaviours are measured at the Ti2-E, the stand is not, see [`[rough]`](#rough-the-ti2-es-misbehaviours-on-demo-sample) |
+| `demo-sample-rough` | `demo-sample`'s plate, on `FakeCore`'s copy of the demo devices with the Ti2-E's measured misbehaviours turned on at once (a Z move that unlocks the autofocus, a Z that lands off, a stale read, a STOP that is refused, a 40x sharp only near the plane, an offset constant that changes with the plate, a first lock that does not come, ...) | none: `FakeCore` opens no adapter | for walking a tool or the whole `plate-to-nis` recipe on a stand that is not polite, with no microscope; the misbehaviours are measured at the Ti2-E, the stand is not, see [`[rough]`](#rough-the-misbehaviours-of-a-measured-stand-on-a-demo-stand) |
 | `demo-zeiss` | The Zeiss's Python devices (MTB, Definite Focus 2, Colibri) over a fake MTB, with the demo camera imaging a synthetic 24-well plate | `demo-zeiss.cfg`, the ten `#py` devices of `zeiss-observer7.cfg` | for trying a tool on a Zeiss-shaped stand, a one-shot autofocus and a one-LED light source, with no Zeiss software; the optics are not the Zeiss's and its pixel sizes are assumed, see [`[fake_mtb]`](#fake_mtb-the-fake-mtb-under-the-zeiss-devices) |
+| `demo-zeiss-rough` | `demo-zeiss`'s stand with the Zeiss's four measured behaviours on at once (rows toward +Y, an XY origin that restarted at the last power-on, a login that hangs every second open, a Z in a frame of its own) | `demo-zeiss.cfg`, as `demo-zeiss` | for walking a tool or the Zeiss recipe on a stand that is not polite, with no Zeiss software; the behaviours are measured at the stand, the stand is not, see [`[rough]`](#rough-the-misbehaviours-of-a-measured-stand-on-a-demo-stand) |
 | `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `replay-zeiss-2026-12-10` | The demo devices, with a camera that serves the 64 brightfield frames of Zeiss session 2's grid of well B4 (Fluar 5x/0.25 M27) | the one shipped with the adapters | for walking the page and a scan of B4 with no microscope; the recording is a survey, not a run, and private (`local/surveys/zeiss-observer7/session2/well1/`, 176 MB, not in git), and the camera (2.127 µm per pixel, -177.6 deg, mirrored) is **typed** from the stand's calibration and a refit on the grid's own overlaps (#1040), see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `nikon-ti2` | Nikon Ti2-E, Prime 95B on PVCAM | `nikon-ti2.cfg` | measured in session 0 (#126), with the owner's limits |
@@ -464,7 +465,11 @@ a `useq` well plate, with a number that is out of its bounds or is a TOML boolea
 when `cells_per_well` times the plate's wells is above 50 000. `smc doctor -p demo-sample`
 says what the sample is and what it is not; `Profile.demo()` and `demo.toml` have none.
 
-## `[rough]`: the Ti2-E's misbehaviours on `demo-sample`
+## `[rough]`: the misbehaviours of a measured stand on a demo stand
+
+Two stands have a catalogue (`like`): the Ti2-E on `demo-sample` (this section, up to
+[the Zeiss's four](#the-zeiss-observer7-catalogue-and-demo-zeiss-rough)), and the Zeiss on
+`demo-zeiss`.
 
 An optional table, on a stand with a `[sample]` and no other source of frames:
 `Microscope.open` then builds `FakeCore`'s copy of the demo devices (no adapter is
@@ -479,9 +484,9 @@ lock that does not come (#1070).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `like` | required | The stand whose misbehaviours are on: `"nikon-ti2"`, the one catalogue there is. |
-| `off` | `[]` | Misbehaviours of that catalogue to leave off, by name, none twice: for a walk that wants one of them out of the way. A name that is no entry of the catalogue is refused when the stand opens, with the names listed, so that a misspelling never leaves an entry on that a person thought off. Empty: all eleven are on. |
-| `plate` | `1` | Which of the catalogue's plates is on the stage, counting from 1, a whole number and no TOML boolean: the Ti2-E's offset law has one constant per plate (`offset-constant-per-plate`), and the catalogue knows two, the two extremes of the four plates of #1047: plate 1 is 2026-12-15 C3 (−66 µm) and plate 2 is 2026-12-10 B3 (+57 µm). A number beyond the catalogue's is refused when the stand opens, with the plates listed. The plate is per open: two plates are two opens (a second walk takes a copy of the profile with `plate = 2`), and `smc doctor` names the one on the stage. |
+| `like` | required | The stand whose misbehaviours are on: `"nikon-ti2"` or `"zeiss-observer7"`. |
+| `off` | `[]` | Misbehaviours of that catalogue to leave off, by name, none twice: for a walk that wants one of them out of the way. A name that is no entry of the catalogue is refused when the stand opens, with the names listed, so that a misspelling never leaves an entry on that a person thought off. Empty: every entry is on (all eleven of the Ti2-E's, all four of the Zeiss's). |
+| `plate` | `1` | Which of the catalogue's plates is on the stage, counting from 1, a whole number and no TOML boolean: the Ti2-E's offset law has one constant per plate (`offset-constant-per-plate`), and the catalogue knows two, the two extremes of the four plates of #1047: plate 1 is 2026-12-15 C3 (−66 µm) and plate 2 is 2026-12-10 B3 (+57 µm). A number beyond the catalogue's is refused when the stand opens, with the plates listed. The plate is per open: two plates are two opens (a second walk takes a copy of the profile with `plate = 2`), and `smc doctor` names the one on the stage. The Zeiss's catalogue has no plates: `plate = 2` is refused there. |
 
 The eleven misbehaviours of `nikon-ti2`, each with the session and issue that measured it
 (`smc doctor -p demo-sample-rough` prints each one with its source, and what in it is
@@ -501,8 +506,8 @@ assumed):
 | `offset-constant-per-plate` | The lock drives Z by a law of the autofocus offset whose constant is the kept one moved by the plate on the stage (`[rough] plate`): the layer's first lock is two locks, a probe under the focus and a second from the constant that probe reads, and it ends about 10 µm under the focus on either plate (#1047: the constant moved by −66 to +57 µm between four plates of the same objective). The law is the Ti2-E's moved into the demo's Z by −4200 µm, by construction, and the two plates are the extremes of the four reads. |
 | `lock-refused-once` | The first switch-on of the autofocus from off never reads locked and is switched off after `lock_timeout_s`, with Z where it was; the next one locks (session 10, #1045 F19). That it is the first one is assumed. |
 
-The table is refused with a `micromanager.config` other than `""`, with a `[fake_mtb]` or a
-`[replay]`, and without a `[sample]`. `demo-sample-rough` copies `demo-sample` and gives
+With `like = "nikon-ti2"` the table is refused with a `micromanager.config` other than `""`,
+with a `[fake_mtb]` or a `[replay]`, and without a `[sample]`. `demo-sample-rough` copies `demo-sample` and gives
 the Ti2-E's limits that a rough stand needs: `stop_refused_by`, `max_segment_um`,
 `max_z_segment_um`, `max_autofocus_offset_jog`, `autofocus_offset_soft_limits`,
 `max_engage_excursion_um`, `first_lock_max_rise_um` and `z_away_from_sample` under
@@ -514,6 +519,36 @@ camera's pixel size follows the turret as the demo's does (0.25, 1.0 and 0.5 µm
 10x and 20x). The stand is a simulation of the misbehaviours, not of the microscope: a turn
 that lands Z 47.5 µm under (#988), wells at their own planes (#926) and a 40x focus 12 µm
 from the 10x's (#1049) are not faked yet, and `smc doctor` says so.
+
+### The `zeiss-observer7` catalogue and `demo-zeiss-rough`
+
+`like = "zeiss-observer7"` goes with a `[fake_mtb]` and a `[sample]` and is refused without
+either, and beside a `[replay]`: `Microscope.open` builds the Zeiss's own Python devices
+over a fake MTB, as `demo-zeiss` does, and switches the stand's behaviours on in that
+session (`profiles/demo-zeiss-rough.toml`; design in `docs/design/m1-hardware-layer.md` §8,
+"The rough demo-zeiss stand"). The catalogue has four entries and no plates.
+
+| Name | What the stand does |
+| --- | --- |
+| `rows-toward-plus-y` | The plate's rows run toward +Y: A1 is at -Y of the plate's centre (`[holder] back = "-Y"`, `right = "+X"`), as the stand's do (session 3, #1036 F9, #1037). A key of the profile's file. |
+| `xy-restarts-at-power-on` | XY restarted at the stand's last power-on, so the plate lies (+8688.8, -4152.5) µm from where the holder's centre says: `[sample] a1_center_xy_um` is the centred A1 of the mirrored 24-well plate moved by that shift (session 3, #1036 F8, #1038). The shift's source, and that the holder's centre was written before the power-on, are assumed. A key of the profile's file. |
+| `login-hangs` | The login of every second open of a process waits for ever, as a server stuck in an earlier client's logout does: the open gives up after 60 s with `MTB STUCK` and the recovery block (2 hangs in 70 connections, sessions 2 and 3, #967, #1039). Every second open is assumed: a page that connects, disconnects and connects meets it once, and a command line, which opens once, never does. A knob of the fake MTB. |
+| `z-frame-in-doubt` | Z is in a frame of its own: an absolute Z move is refused ("the frame of Z is in doubt") until smc is started again after an objective turn made with nothing on the stage (sessions 2 and 3, #968). That the stand starts so at every open is assumed. A knob of the fake MTB. |
+
+`off` cannot name the two that are keys of the profile's file: the page reads its own
+profile's `[holder]` and `[sample]`, so `off` would switch them off for the facade and leave
+them on for the page. Naming one in `off` is refused when the stand opens, with the keys to
+remove from the file (a walk that wants the rows or the shift out of the way takes a copy of
+the profile without those keys). `smc doctor -p demo-zeiss-rough` reads the profile: an entry
+whose keys are not in it prints as off, with the keys it looks for. The last line it prints
+says what is not faked yet: the first XY read of (5.1, 26.8) µm and the cause of the restart
+(#1038), the cause of the hang and the logout that hangs (#967, #1039), and the absolute frame
+the next process reads after the first turn (#968).
+
+`demo-zeiss-rough` copies `demo-zeiss` and adds the `[rough]` table, a `[holder] measured`
+that is the centre as it was written down before the stand's last power-on, and the shifted
+`[sample] a1_center_xy_um` (`[-38811.2, -32652.5]`). The stand is a simulation of the behaviours, not of the Zeiss: the
+shift, the hang rate and the in-doubt start are assumed, and nothing here replaces a visit.
 
 ## `[fake_mtb]`: the fake MTB under the Zeiss devices
 

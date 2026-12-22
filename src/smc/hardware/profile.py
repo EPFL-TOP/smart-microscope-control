@@ -2077,18 +2077,26 @@ class ReplaySection(_Section):
 
 
 class RoughSection(_Section):
-    """The Ti2-E's misbehaviours that have a fake, on at once (m1 §8, "The rough demo-sample stand", #1066).
+    """A real stand's misbehaviours that have a fake, on at once (m1 §8, "The rough demo-sample stand", #1066, and "The rough demo-zeiss stand", #1069).
 
-    Present only on ``profiles/demo-sample-rough.toml``: ``Microscope.open`` then
-    builds the demo's copy over ``FakeCore`` with the catalogue's misbehaviours
-    switched on, in place of the demo adapters. Which entries a catalogue holds,
-    and where each was measured, is ``smc.testing.rough_stand``'s: this pure
-    module cannot import it, so a name in ``off`` is checked when the stand
-    opens, not when the profile loads.
+    Present only on the rough stands' profiles. ``like = "nikon-ti2"``
+    (``profiles/demo-sample-rough.toml``): ``Microscope.open`` builds the demo's
+    copy over ``FakeCore`` with the catalogue's misbehaviours switched on, in
+    place of the demo adapters. ``like = "zeiss-observer7"``
+    (``profiles/demo-zeiss-rough.toml``): the Zeiss-like demo stand, the ``.cfg``'s
+    Python devices over a ``FakeMTB`` that a counted open makes misbehave, and two
+    of the catalogue's entries are keys of the file (``[holder]``, ``[sample]``)
+    that ``off`` cannot name. Which entries a catalogue holds, and where each was
+    measured, is ``smc.testing.rough_stand``'s: this pure module cannot import it,
+    so a name in ``off`` is checked when the stand opens, not when the profile
+    loads. The Zeiss's catalogue has no plates: ``plate`` above 1 is refused at
+    open.
     """
 
-    #: The catalogue: the stand whose measured misbehaviours are switched on.
-    like: Literal["nikon-ti2"]
+    #: The catalogue: the real stand whose measured misbehaviours are switched on,
+    #: by the name of its microscope (the key ``scripts/dev/rehearse.py`` finds a
+    #: rough stand by, #1071).
+    like: Literal["nikon-ti2", "zeiss-observer7"]
     #: Entries of the catalogue left off, by name; each name at most once.
     off: tuple[str, ...] = ()
     #: Which of the catalogue's plates is on the stage, counted from 1 (m1 §8 D11): the
@@ -2492,13 +2500,42 @@ class Profile(_Section):
     def _rough_only_on_the_sample_stand(
         cls, value: RoughSection | None, info: ValidationInfo
     ) -> RoughSection | None:
-        # The rough stand is the demo's copy over `FakeCore` that misbehaves, so it
-        # needs the demo configuration (no `.cfg` to load) and the sample the camera
+        # The Ti2's rough stand is the demo's copy over `FakeCore` that misbehaves, so
+        # it needs the demo configuration (no `.cfg` to load) and the sample the camera
         # renders; a real stand's profile with `[rough]` would show a fake as it, and
-        # a replay or a Zeiss-like fake is another stand. A field validator, as
+        # a replay or a Zeiss-like fake is another stand. The Zeiss's is the Zeiss-like
+        # fake itself, and the rules below say so. A field validator, as
         # `_sample_only_on_the_demo`: the error is located at `rough`, and a section
         # that failed is absent from `info.data`, so that its own error stands alone.
         if value is None:
+            return value
+        if value.like == "zeiss-observer7":
+            # The Zeiss's catalogue is `FakeMTB`'s and the file's keys: it needs the
+            # Zeiss-like demo's three tables. The `.cfg` is `[fake_mtb]`'s own
+            # validator's (it refuses the demo configuration), so it is not checked
+            # twice here; a replay is named first, as it cannot load beside a
+            # `[fake_mtb]` (a replay needs the demo configuration) and would be the
+            # only one of the two a person wrote.
+            if info.data.get("replay") is not None:
+                raise ValueError(
+                    "[rough] cannot go with [replay]: the rough stand serves the "
+                    "sample's frames, and a replay serves recorded frames; remove "
+                    "[rough] or [replay]"
+                )
+            if "fake_mtb" in info.data and info.data["fake_mtb"] is None:
+                raise ValueError(
+                    "[rough] like = 'zeiss-observer7' needs [fake_mtb]: the "
+                    "catalogue's login and frame of Z are the Python devices' over "
+                    "a fake MTB; add [fake_mtb] (profiles/demo-zeiss.toml has "
+                    "one) or remove [rough]"
+                )
+            if "sample" in info.data and info.data["sample"] is None:
+                raise ValueError(
+                    "[rough] needs [sample]: the camera renders the plate the rough "
+                    "stand is walked on, and two of the catalogue's entries are "
+                    "its keys; add [sample] (profiles/demo-zeiss.toml has one) or "
+                    "remove [rough]"
+                )
             return value
         if info.data.get("fake_mtb") is not None:
             raise ValueError(
