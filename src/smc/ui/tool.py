@@ -54,6 +54,7 @@ __all__ = [
     "PLATE_STEPS",
     "STAND_STEP",
     "STILL_LINE",
+    "RailPart",
     "RequestCard",
     "ToolMode",
     "ToolScreen",
@@ -61,6 +62,8 @@ __all__ = [
     "folder_is_open",
     "lacks_card",
     "progress_words",
+    "rail_parts",
+    "rail_words",
     "request_card",
     "short_folder",
     "still_line",
@@ -375,6 +378,71 @@ def progress_words(progress: Progress | None, elapsed_s: float | None) -> str:
     )
     said = f"{counted}: {progress.message}" if progress.message else counted
     return f"{said} ({since})" if since else said
+
+
+#: One step of the rail (m5 §38 D2): a step done, the step the recipe is at, or a step not reached.
+RailPart = Literal["done", "now", "left"]
+
+
+def rail_words(
+    title: str, steps: int, step: int | None, step_title: str, *, done: bool
+) -> str:
+    """Where the recipe is, in words, for the header's rail on every screen (m5 §38 D2, #1072's F2).
+
+    ``step`` is ``RecipeLine.step`` (1-based), or ``None`` before the recipe's first stamp: the
+    words then name the recipe the select shows and how many steps it has, and nothing says it
+    has begun. While the recipe goes, waits or has stopped, the step and its title. On the done
+    screen (``done``): a recipe that ended at its last step says ``Done``, one that ended before
+    it, a dry run's end, says after which step, so that a dry run never reads as a finished
+    recipe. No time left is said: it needs a measured source the tool does not keep yet (#1143
+    adds it).
+
+    Raises:
+        ValueError: ``steps`` is below 1, ``step`` is outside ``1..steps``, or ``done`` is
+            asked before any step: a recipe has steps, and a line out of range is a bug, not
+            something to draw.
+    """
+    _check_rail(steps, step, done=done)
+    if step is None:
+        return f"{title}: {steps} steps"
+    if done:
+        if step == steps:
+            return f"Done: {steps} of {steps} steps"
+        return f"Ended after step {step} of {steps}"
+    head = f"Step {step} of {steps}"
+    return f"{head}: {step_title}" if step_title else head
+
+
+def rail_parts(steps: int, step: int | None, *, done: bool) -> tuple[RailPart, ...]:
+    """One part for each step of the recipe, for the rail's bar (m5 §38 D2).
+
+    Before the first stamp (``step`` ``None``) every part is ``left``. Else the parts before
+    ``step`` are ``done``, ``step`` is ``now``, and the parts after it are ``left``. On the done
+    screen the step it ended at is ``done`` too: a dry run's bar then stops where the run did,
+    its later steps ``left``.
+
+    Raises:
+        ValueError: As ``rail_words``.
+    """
+    _check_rail(steps, step, done=done)
+    parts: list[RailPart] = ["left"] * steps
+    if step is None:
+        return tuple(parts)
+    parts[: step - 1] = ["done"] * (step - 1)
+    parts[step - 1] = "done" if done else "now"
+    return tuple(parts)
+
+
+def _check_rail(steps: int, step: int | None, *, done: bool) -> None:
+    """The rail's arguments, refused when out of range (``ValueError``)."""
+    if steps < 1:
+        raise ValueError(f"a recipe has at least one step, not {steps}")
+    if step is None:
+        if done:
+            raise ValueError("a recipe is not done before its first step")
+        return
+    if not 1 <= step <= steps:
+        raise ValueError(f"step {step} is outside 1..{steps}")
 
 
 def _clock(seconds: float) -> str:
