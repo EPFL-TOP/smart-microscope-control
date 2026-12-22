@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 
 import smc.hardware.microscope as microscope_mod
+from log_lines import records_of, said
 from smc.hardware import Microscope, MicroscopeState
 from smc.hardware.capabilities import (
     XY,
@@ -830,14 +831,14 @@ def test_emergency_stop_sends_every_stop_before_any_log_line(
         m.require(ZStage)
         with caplog.at_level(logging.DEBUG, logger=LOGGER):
             caplog.clear()
-            spy.on_stop = lambda: counts.append(len(caplog.records))
+            spy.on_stop = lambda: counts.append(len(records_of(caplog, LOGGER)))
             m.stop()
     finally:
         m.close()
     # The autofocus switch-off, then the two stages, all before any line.
     assert counts == [0, 0, 0]
     assert spy.autofocus_offs == 1
-    assert caplog.messages[:4] == [
+    assert said(caplog, LOGGER)[:4] == [
         "microscope: halted",
         "autofocus: disengage",
         "xy_stage XY: stop",
@@ -982,7 +983,7 @@ def test_close_stops_the_stages_when_something_moves(
     spy.calls.clear()
     caplog.clear()
     logged_before_stop: list[int] = []
-    spy.on_stop = lambda: logged_before_stop.append(len(caplog.records))
+    spy.on_stop = lambda: logged_before_stop.append(len(records_of(caplog, LOGGER)))
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         m.close()
     assert spy.calls == ["stop XY", "stop Z", "unloadAllDevices"]

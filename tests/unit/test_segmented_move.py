@@ -23,6 +23,7 @@ from typing import cast
 import pytest
 from pymmcore_plus import CMMCorePlus, DeviceType
 
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, XYStage, ZStage
 from smc.hardware.errors import (
@@ -184,7 +185,7 @@ def test_a_move_without_the_key_sends_what_it_sent_before(
     # The readback alone: no read of the start (D1, "no extra read").
     assert reads == ["x"]
     assert "xy_stage: move_to (2500.0, 0.0) µm" in caplog.messages
-    assert _segment_lines(caplog.messages) == []
+    assert _segment_lines(said(caplog, "smc.hardware")) == []
 
 
 def test_a_long_xy_move_is_sent_in_segments_and_lands_on_its_target(
@@ -199,7 +200,7 @@ def test_a_long_xy_move_is_sent_in_segments_and_lands_on_its_target(
             "setXYPosition('XY', 2500.0, 0.0)",
         ]
     assert landed == XY(2500.0, 0.0)
-    assert _segment_lines(caplog.messages) == [
+    assert _segment_lines(said(caplog, "smc.hardware")) == [
         # The line is read at a console: hundredths of a µm, not 833.3333333333334 (#514).
         "xy_stage: move_to (2500.0, 0.0) µm, segment 1 of 3 to (833.33, 0.0) µm",
         "xy_stage: move_to (2500.0, 0.0) µm, segment 2 of 3 to (1666.67, 0.0) µm",
@@ -215,7 +216,7 @@ def test_a_move_of_one_segment_under_the_key_keeps_todays_line(
             microscope.require(XYStage).move_to_um(1000.0, 0.0)
         assert core.log == ["setXYPosition('XY', 1000.0, 0.0)"]
     assert "xy_stage: move_to (1000.0, 0.0) µm" in caplog.messages
-    assert _segment_lines(caplog.messages) == []
+    assert _segment_lines(said(caplog, "smc.hardware")) == []
 
 
 def test_move_by_cuts_from_the_position_read_inside_the_move() -> None:
@@ -760,7 +761,7 @@ def test_a_long_z_move_without_an_autofocus_is_sent_in_segments(
     assert landed == 250.0
     # A Z point is one number, not a 1-tuple, rounded to hundredths in the line (the
     # device was sent the full value, above).
-    assert _segment_lines(caplog.messages) == [
+    assert _segment_lines(said(caplog, "smc.hardware")) == [
         "z: move_to 250.0 µm, segment 1 of 3 to 83.33 µm",
         "z: move_to 250.0 µm, segment 2 of 3 to 166.67 µm",
         "z: move_to 250.0 µm, segment 3 of 3 to 250.0 µm",
@@ -776,10 +777,10 @@ def test_the_segment_lines_round_the_coordinates_to_hundredths_and_the_move_does
         with caplog.at_level(logging.INFO, logger=LOGGER):
             microscope.require(XYStage).move_to_um(-250.0, 0.0)
         assert _xy_sends(core)[0] == f"setXYPosition('XY', {-250.0 / 3!r}, 0.0)"
-    assert _segment_lines(caplog.messages)[0] == (
+    assert _segment_lines(said(caplog, "smc.hardware"))[0] == (
         "xy_stage: move_to (-250.0, 0.0) µm, segment 1 of 3 to (-83.33, 0.0) µm"
     )
-    assert "83.333333" not in "".join(_segment_lines(caplog.messages))
+    assert "83.333333" not in "".join(_segment_lines(said(caplog, "smc.hardware")))
     # A value that rounds to zero is not written with a minus sign, and no digits is as it was.
     assert _coords((-0.001, 4.0), 2) == "(0.0, 4.0)"
     assert _coords((-250.0 / 3,)) == repr(-250.0 / 3)

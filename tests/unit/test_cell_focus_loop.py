@@ -10,6 +10,7 @@ from typing import Any, cast
 import numpy.typing as npt
 import pytest
 
+from log_lines import records_of
 from smc.hardware.capabilities import Camera, ZStage
 from smc.hardware.microscope import Microscope
 from smc.plugins.api import StopRequested
@@ -208,7 +209,7 @@ def test_move_checked_waits_before_it_reads_again(
         "Z read 4.00 µm after a move to 5.00 µm, and 5.00 µm 0.3 s later: "
         "the first read was stale (FM-188)"
     ]
-    assert caplog.records[0].levelno == logging.INFO
+    assert records_of(caplog, "smc.plugins.cell_focus.loop")[0].levelno == logging.INFO
 
 
 def test_move_checked_reads_the_wait_at_the_call(

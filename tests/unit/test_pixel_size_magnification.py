@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from pymmcore_plus import DeviceType
 
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, ObjectiveTurret
 from smc.hardware.errors import HardwareError
@@ -110,7 +111,7 @@ def test_a_factor_that_is_not_a_positive_number_gives_unknown(
         assert microscope.require(Camera).pixel_size_um() == 0.0
         assert microscope.require(ObjectiveTurret).pixel_size_um() == 0.0
     # One warning per call, never de-duplicated, like a bad profile entry.
-    assert caplog.messages == [_unknown(bad)] * 2
+    assert said(caplog, "smc.hardware.backends.mm") == [_unknown(bad)] * 2
 
 
 def test_the_warning_names_the_objective_that_was_asked_about(
@@ -122,7 +123,7 @@ def test_the_warning_names_the_objective_that_was_asked_about(
     core.magnification[LEVER] = 0.0
     with caplog.at_level(logging.WARNING, logger="smc.hardware.backends.mm"):
         assert microscope.require(ObjectiveTurret).pixel_size_um(FORTY_X) == 0.0
-    assert caplog.messages == [_unknown(0.0, FORTY_X)]
+    assert said(caplog, "smc.hardware.backends.mm") == [_unknown(0.0, FORTY_X)]
 
 
 def test_a_core_pixel_size_that_is_not_finite_is_not_reported(
@@ -135,7 +136,7 @@ def test_a_core_pixel_size_that_is_not_finite_is_not_reported(
     core.pixel_size_um = math.inf
     with caplog.at_level(logging.WARNING, logger="smc.hardware.backends.mm"):
         assert camera.pixel_size_um() == 0.0
-    assert caplog.messages == [_unknown(0.0)]
+    assert said(caplog, "smc.hardware.backends.mm") == [_unknown(0.0)]
     # With a valid factor the profile's size stands in for it.
     core.magnification[LEVER] = 1.0
     assert camera.pixel_size_um() == 0.65
@@ -189,7 +190,7 @@ def test_a_bad_profile_entry_is_unknown_before_the_magnifier_is_read(
         "positive number; reporting 0.0 (unknown). Fix it under [camera] "
         "pixel_size_um in the profile."
     )
-    assert caplog.messages == [warning, warning]
+    assert said(caplog, "smc.hardware.backends.mm") == [warning, warning]
 
 
 def test_both_pixel_sizes_are_read_while_the_microscope_is_halted(

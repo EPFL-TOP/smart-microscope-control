@@ -25,6 +25,7 @@ import pytest
 import useq
 from pymmcore_plus import DeviceType
 
+from log_lines import records_of
 from smc.hardware.capabilities import Camera, ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import HardwareError, MicroscopeHaltedError, ProfileError
 from smc.hardware.microscope import Microscope
@@ -998,7 +999,7 @@ def test_the_stand_camera_does_not_warn_at_or_below_the_textures_tile(
     with caplog.at_level(logging.WARNING, logger="smc.testing.sample_stand"):
         camera.snap()
 
-    assert caplog.records == []
+    assert records_of(caplog, "smc.testing.sample_stand") == []
 
 
 def test_the_stand_camera_refuses_once_its_microscope_is_gone(

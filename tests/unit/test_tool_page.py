@@ -3142,8 +3142,9 @@ def test_the_server_serves_the_tool_at_the_root_and_the_bench_at_bench(
         def is_alive(self) -> bool:
             return self.alive
 
-        def join(self, timeout: float | None = None) -> None:
-            if not self.interrupted and timeout == 0.1:
+        def wait_a_slice(self) -> None:
+            # ``plate_page._wait_a_slice`` while this stub serves: the first wait is Ctrl-C.
+            if not self.interrupted:
                 self.interrupted = True
                 raise KeyboardInterrupt  # raised from the stub, never a signal (FM-44)
 
@@ -3151,13 +3152,15 @@ def test_the_server_serves_the_tool_at_the_root_and_the_bench_at_bench(
             self.alive = False
 
     built: dict[str, Any] = {}
+    thread = Thread()
 
     def fake_serve(apps: dict[str, Any], **kwargs: Any) -> Thread:
         # What a browser's request for each route does: calls its factory, over the page.
         built.update({route: factory() for route, factory in apps.items()})
-        return Thread()
+        return thread
 
     monkeypatch.setattr(pn, "serve", fake_serve)
+    monkeypatch.setattr(plate_page, "_wait_a_slice", thread.wait_a_slice)
     monkeypatch.setattr("smc.cli._say", lambda text: None)
     monkeypatch.setattr(pn.state, "add_periodic_callback", lambda *a, **k: None)
     plate_page.serve(page, port=5099)

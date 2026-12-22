@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 import smc.hardware.microscope as microscope_mod
+from log_lines import said
 from smc.hardware import Microscope, MicroscopeState
 from smc.hardware.capabilities import XYStage
 from smc.hardware.errors import CapabilityMissingError, HardwareError
@@ -139,7 +140,7 @@ def test_creating_an_offline_microscope_never_opens_a_core(
     with Microscope.offline(Profile.demo()) as microscope:
         assert microscope.is_offline
     # No role warning, no Z jog default warning: there is no stand to warn about.
-    assert [record.getMessage() for record in caplog.records] == []
+    assert said(caplog, "smc.hardware") == []
 
 
 def test_an_offline_microscope_holds_no_reference_cycle(

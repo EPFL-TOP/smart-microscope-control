@@ -44,6 +44,7 @@ from test_mm_autofocus import (
 )
 
 import smc.hardware.backends.mm as mm
+from log_lines import said
 from smc.drive import DriveResult, set_autofocus_offset
 from smc.hardware.capabilities import ObjectiveTurret, XYStage
 from smc.hardware.errors import (
@@ -534,7 +535,7 @@ def test_no_focus_drive_engages_without_a_guard_and_warns(
         with caplog.at_level(logging.WARNING):
             assert stand.af.engage() is True
         assert stand.core.log == [ON]
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             "autofocus PFS: no focus drive to read, so Z is not guarded while it "
             "engages (m2 §12)"
         ]

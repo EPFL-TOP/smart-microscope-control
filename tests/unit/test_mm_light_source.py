@@ -27,6 +27,7 @@ from test_mm_channels import (
 )
 
 import smc.hardware.backends.mm as mm
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import LightSource, PropertyInfo, Shutter, XYStage
 from smc.hardware.errors import HardwareError
@@ -106,7 +107,7 @@ def test_a_profile_property_the_device_lacks_falls_back_with_a_warning(
                 knob = microscope.require(LightSource).intensity_knob()
             assert knob is not None
             assert knob.name == "Intensity"
-            assert caplog.messages == [
+            assert said(caplog, "smc.hardware") == [
                 f"light_source 'DiaLamp' has no writable property {missing!r} "
                 f"([light_source] intensity_property in the profile); its writable "
                 f"properties are: Intensity, State. Searching by name instead"
@@ -164,7 +165,7 @@ def test_no_knob_is_reported_not_faked(caplog: pytest.LogCaptureFixture) -> None
         assert core.log == []
         assert microscope.state().light_intensity_native is None
         # Logged once: the knob's absence is kept like its name.
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             "light_source 'LED': no intensity property (searched for intensity, "
             "brightness, power, level, voltage); set [light_source] "
             "intensity_property if the device has one"
@@ -208,7 +209,9 @@ def test_the_setters_return_what_the_lamp_reads_not_what_was_asked(
             assert light.set_intensity_native(210.0) == 501.0
             assert light.set_on(True) is False
         del core.setProperty, core.setShutterOpen
-        assert caplog.messages == [STILL_READS.format(read=501, window=0.05, asked=210)]
+        assert said(caplog, "smc.hardware") == [
+            STILL_READS.format(read=501, window=0.05, asked=210)
+        ]
 
 
 # --- a read right after a set may be the previous value (m2 §8.11 D1, #330) -----

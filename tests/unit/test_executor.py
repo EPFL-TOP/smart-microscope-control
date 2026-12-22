@@ -14,6 +14,7 @@ from dataclasses import replace
 
 import pytest
 
+from log_lines import said
 from smc.hardware.errors import (
     DeviceTimeoutError,
     HardwareError,
@@ -396,7 +397,7 @@ def test_live_run_logs_sends_and_returns_the_readback(
             "z: move_to", _step("z: move_to 5.0 µm", lambda: sent.append(True), 4.9)
         )
     assert (result, sent) == (4.9, [True])
-    assert caplog.messages == ["z: move_to 5.0 µm"]
+    assert said(caplog, LOGGER.name) == ["z: move_to 5.0 µm"]
 
 
 def test_an_action_holds_the_lock_and_reads_and_waits_do_not_take_it() -> None:
@@ -2654,9 +2655,9 @@ def test_hold_log_writes_its_lines_when_the_stops_raise_and_holds_nothing_after(
     with caplog.at_level(logging.WARNING, logger=LOGGER.name):
         with pytest.raises(KeyboardInterrupt):
             executor.hold_log(interrupted)
-        assert caplog.messages == ["xy_stage XY: stop"]
+        assert said(caplog, LOGGER.name) == ["xy_stage XY: stop"]
         executor.stop(z.motion)
-        assert caplog.messages == ["xy_stage XY: stop", "xy_stage Z: stop"]
+        assert said(caplog, LOGGER.name) == ["xy_stage XY: stop", "xy_stage Z: stop"]
 
 
 def test_a_second_ctrl_c_while_the_held_lines_are_written_leaves_nothing_held(
@@ -2675,7 +2676,7 @@ def test_a_second_ctrl_c_while_the_held_lines_are_written_leaves_nothing_held(
         LOGGER.removeHandler(handler)
     with caplog.at_level(logging.WARNING, logger=LOGGER.name):
         executor.stop(z.motion)
-    assert caplog.messages == ["xy_stage Z: stop"]
+    assert said(caplog, LOGGER.name) == ["xy_stage Z: stop"]
     assert (xy.stops, z.stops) == (1, 1)
 
 
@@ -2689,13 +2690,13 @@ def test_a_nested_hold_log_leaves_the_writing_to_the_outer_one(
 
     def outer() -> None:
         executor.hold_log(lambda: executor.stop(xy.motion))
-        after_inner.extend(caplog.messages)
+        after_inner.extend(said(caplog, LOGGER.name))
         executor.stop(z.motion)
 
     with caplog.at_level(logging.WARNING, logger=LOGGER.name):
         executor.hold_log(outer)
     assert after_inner == []
-    assert caplog.messages == ["xy_stage XY: stop", "xy_stage Z: stop"]
+    assert said(caplog, LOGGER.name) == ["xy_stage XY: stop", "xy_stage Z: stop"]
 
 
 def test_hold_log_does_not_hold_another_threads_lines() -> None:
@@ -2990,7 +2991,7 @@ def test_compound_runs_in_dry_run_and_its_nested_actions_send_nothing(
 
     with caplog.at_level(logging.INFO, logger=LOGGER.name):
         assert executor.compound("z: move_to 12.0 µm", run) == ("dry", "dry")
-    assert caplog.messages == [
+    assert said(caplog, LOGGER.name) == [
         "[dry-run] af: suspend",
         "[dry-run] z: move_to 12.0 µm",
     ]

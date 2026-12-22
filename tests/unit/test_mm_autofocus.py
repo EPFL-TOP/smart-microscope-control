@@ -28,6 +28,7 @@ import pytest
 from pymmcore_plus import DeviceType
 
 import smc.hardware.backends.mm as mm
+from log_lines import records_of, said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     XY,
@@ -3780,11 +3781,11 @@ def test_emergency_stop_switches_pfs_off_before_the_stages(
         stop, switch = stand.core.stop, stand.core.enableContinuousFocus
 
         def counted_stop(label: str) -> None:
-            lines_before[label] = len(caplog.records)
+            lines_before[label] = len(records_of(caplog, "smc.hardware"))
             stop(label)
 
         def counted_switch(enable: bool) -> None:
-            lines_before["PFS"] = len(caplog.records)
+            lines_before["PFS"] = len(records_of(caplog, "smc.hardware"))
             switch(enable)
 
         monkeypatch.setattr(stand.core, "stop", counted_stop)
@@ -3800,7 +3801,7 @@ def test_emergency_stop_switches_pfs_off_before_the_stages(
         ]
         # Every call before any line (FM-62).
         assert lines_before == {"PFS": 0, "PFSOffset": 0, "XYStage": 0, "ZDrive": 0}
-        assert caplog.messages[:5] == [
+        assert said(caplog, "smc.hardware")[:5] == [
             "microscope: halted",
             "autofocus: disengage",
             "autofocus_offset PFSOffset: stop",

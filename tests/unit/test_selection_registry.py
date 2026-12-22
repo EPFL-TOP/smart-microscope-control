@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from log_lines import records_of
 from smc.selection import registry
 from smc.selection.api import (
     Choice,
@@ -263,7 +264,7 @@ def test_a_lookup_imports_only_the_entries_of_that_name(
         found = selector("good")
 
     assert found.name == "good"
-    assert caplog.records == []
+    assert records_of(caplog, "smc.selection") == []
 
 
 @pytest.mark.parametrize(
@@ -387,7 +388,7 @@ def test_an_orderer_that_breaks_a_rule_is_a_finding_like_a_selector(
         listed = orderers()
 
     assert list(listed) == ["good-orderer"]
-    assert len(caplog.records) == 2
+    assert len(records_of(caplog, "smc.selection")) == 2
     with pytest.raises(SelectionError, match="orderer 'no-order' lacks order"):
         orderer("no-order")
     with pytest.raises(
@@ -430,7 +431,7 @@ def test_an_editable_install_listing_one_entry_twice_is_one_entry(
         listed = selectors()
 
     assert list(listed) == ["good"]
-    assert caplog.records == []
+    assert records_of(caplog, "smc.selection") == []
     assert selector_names() == ("good",)
     assert selector("good").name == "good"
 
