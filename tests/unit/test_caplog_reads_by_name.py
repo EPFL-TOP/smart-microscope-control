@@ -9,8 +9,12 @@ a membership (``"x" in caplog.messages``), an iteration that filters
 (``[m for m in caplog.messages if m.startswith(...)]``), the relative order of two known
 lines (``caplog.messages.index(a) < caplog.messages.index(b)``) and an ``assert``'s message.
 
-The scan sees the direct reads, and not a comprehension that does not filter (``[r for r
-in caplog.records]``) nor an alias (``records = caplog.records``): FM-359's check says so.
+Two shapes are found: a **direct read** (``caplog.messages == [...]``, ``[0]``, ``len(...)``, an
+unpacking), and a **list comprehension that has no filter** and is used as a direct read is
+(``[r.getMessage() for r in caplog.records] == [...]``). The scan does not see an alias
+(``records = caplog.records``), nor a comprehension filtered by level only (``if r.levelno ==
+logging.WARNING``: a stray at that level in the window gets through; the sites are listed in
+FM-359): FM-359's check says so.
 """
 
 from __future__ import annotations
@@ -35,8 +39,25 @@ def _is_read(node: ast.AST) -> bool:
     )
 
 
+def _used_exactly(node: ast.AST, parent: ast.AST) -> bool:
+    """Whether a list is compared whole, indexed, counted, unpacked or tested for being empty."""
+    if isinstance(parent, ast.Compare):
+        return not all(isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops)
+    return (
+        (isinstance(parent, ast.Subscript) and parent.value is node)
+        or (
+            isinstance(parent, ast.Call)
+            and isinstance(parent.func, ast.Name)
+            and parent.func.id == "len"
+        )
+        or (isinstance(parent, ast.Assign) and isinstance(parent.targets[0], ast.List))
+        or (isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not))
+        or (isinstance(parent, ast.Assert) and parent.test is node)
+    )
+
+
 def unnamed_reads(source: str) -> list[tuple[int, str]]:
-    """The ``(line, source)`` of every direct read of ``caplog`` that a stray record can change."""
+    """The ``(line, source)`` of every read of ``caplog`` that a stray record can change."""
     tree = ast.parse(source)
     parents: dict[int, ast.AST] = {}
     for parent in ast.walk(tree):
@@ -44,10 +65,20 @@ def unnamed_reads(source: str) -> list[tuple[int, str]]:
             parents[id(child)] = parent
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
+        # A list comprehension over the records with no filter at all, used as a whole.
+        if (
+            isinstance(node, ast.ListComp)
+            and any(_is_read(g.iter) for g in node.generators)
+            and not any(g.ifs for g in node.generators)
+            and _used_exactly(node, parents[id(node)])
+        ):
+            found.append((node.lineno, ast.unparse(parents[id(node)])))
+            continue
         if not _is_read(node):
             continue
         parent = parents[id(node)]
-        # Iterated: the loop or the comprehension picks the lines it means.
+        # Iterated: the loop or the comprehension picks the lines it means (a comprehension
+        # without a filter is judged above).
         if isinstance(parent, (ast.comprehension, ast.For)) and parent.iter is node:
             continue
         # A membership: a stray line is not the one looked for.
@@ -67,6 +98,20 @@ def unnamed_reads(source: str) -> list[tuple[int, str]]:
     return sorted(found)
 
 
+def unnamed_in(root: Path, exempt: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The reads under ``root`` that nothing exempts (``path:line: source``), and the exemptions that match no read."""
+    unnamed: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(root.rglob("*.py")):
+        relative = path.relative_to(root).as_posix()
+        for line, text in unnamed_reads(path.read_text(encoding="utf-8")):
+            key = f"{relative}::{text}"
+            seen.add(key)
+            if key not in exempt:
+                unnamed.append(f"tests/{relative}:{line}: {text}")
+    return unnamed, sorted(set(exempt) - seen)
+
+
 def test_the_scan_finds_each_shape_it_claims_to() -> None:
     shapes = {
         "a whole comparison": "assert caplog.messages == ['a']",
@@ -75,10 +120,21 @@ def test_the_scan_finds_each_shape_it_claims_to() -> None:
         "the last line": "assert caplog.messages[-1] == 'a'",
         "a slice": "assert caplog.messages[:4] == ['a']",
         "a count": "assert len(caplog.records) == 2",
+        "a count of one line": "assert caplog.messages.count('a') == 1",
         "an unpacking": "[warning] = caplog.records",
         "a truth value": "assert not caplog.records",
+        "a bare assertion": "assert caplog.records",
         "the tuples": "assert caplog.record_tuples == []",
         "a list made of it": "lines = list(caplog.messages)",
+        "a comprehension with no filter, compared": (
+            "assert [r.getMessage() for r in caplog.records] == ['a']"
+        ),
+        "a comprehension with no filter, compared with nothing": (
+            "assert [r.levelname for r in caplog.records] == []"
+        ),
+        "a comprehension with no filter, indexed": "x = [r for r in caplog.records][0]",
+        "a comprehension with no filter, unpacked": "[one] = [r for r in caplog.records]",
+        "a comprehension with no filter, counted": "assert len([r for r in caplog.records]) == 1",
     }
     for name, source in shapes.items():
         assert len(unnamed_reads(source)) == 1, name
@@ -89,11 +145,22 @@ def test_the_scan_leaves_the_reads_that_a_stray_record_cannot_change() -> None:
         "a membership": "assert 'a' in caplog.messages",
         "a missing line": "assert 'a' not in caplog.messages",
         "a comprehension": "x = [m for m in caplog.messages if m.startswith('a')]",
+        "a comprehension filtered by name": (
+            "assert [r.getMessage() for r in caplog.records if r.name == 'x'] == ['a']"
+        ),
+        "a comprehension filtered by level": (
+            "assert [r for r in caplog.records if r.levelno == 30] == []"
+        ),
         "a generator": "assert any('a' in m for m in caplog.messages)",
         "a loop": "for record in caplog.records:\n    print(record)",
         "an order": "assert caplog.messages.index('a') < caplog.messages.index('b')",
         "an assert's message": "assert x, caplog.messages",
         "a read by name": "assert said(caplog, 'smc.hardware') == ['a']",
+        "a comprehension over a read by name": (
+            "assert [r.name for r in records_of(caplog, 'smc')] == ['a']"
+        ),
+        "a set of names": "assert {r.name for r in caplog.records} == {'a'}",
+        "a membership in a comprehension": "assert 'a' in [m for m in caplog.messages]",
         "another object": "assert other.messages == ['a']",
     }
     for name, source in left.items():
@@ -105,20 +172,43 @@ def test_the_scan_names_the_line_and_the_statement() -> None:
     assert unnamed_reads(source) == [(2, "caplog.messages[-1]")]
 
 
+def test_a_read_that_is_exempt_is_not_reported_and_a_stale_exemption_is(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "unit").mkdir()
+    (tmp_path / "unit" / "test_a.py").write_text(
+        "def test_a(caplog):\n    assert caplog.messages == ['a']\n", encoding="utf-8"
+    )
+    key = "unit/test_a.py::caplog.messages == ['a']"
+    assert unnamed_in(tmp_path, {}) == (
+        ["tests/unit/test_a.py:2: caplog.messages == ['a']"],
+        [],
+    )
+    assert unnamed_in(tmp_path, {key: "a reason"}) == ([], [])
+    assert unnamed_in(tmp_path, {key: "a reason", "unit/test_gone.py::x": "stale"}) == (
+        [],
+        ["unit/test_gone.py::x"],
+    )
+
+
+def test_the_directory_scan_reaches_the_subfolders_of_tests() -> None:
+    # Fifteen of the modules this scan protects are under tests/unit/: a scan of the top
+    # folder only would pass every time.
+    assert (TESTS / "unit" / "test_refused_stop.py").is_file()
+    unnamed, _ = unnamed_in(TESTS, EXEMPT)
+    assert all(
+        not line.startswith("tests/unit/test_refused_stop.py") for line in unnamed
+    )
+    sources = [p for p in TESTS.rglob("*.py") if p.parent.name == "unit"]
+    assert len(sources) > 100
+
+
 def test_no_test_reads_every_record_of_caplog_for_an_exact_or_positional_claim() -> (
     None
 ):
-    unnamed: list[str] = []
-    seen: set[str] = set()
-    for path in sorted(TESTS.rglob("*.py")):
-        relative = path.relative_to(TESTS).as_posix()
-        for line, text in unnamed_reads(path.read_text(encoding="utf-8")):
-            key = f"{relative}::{text}"
-            seen.add(key)
-            if key not in EXEMPT:
-                unnamed.append(f"tests/{relative}:{line}: {text}")
+    unnamed, stale = unnamed_in(TESTS, EXEMPT)
     assert unnamed == [], (
         "these read every record of every logger (FM-359): read the lines of the "
         "logger the claim is about, `said(caplog, name)` of tests/log_lines.py"
     )
-    assert sorted(set(EXEMPT) - seen) == [], "an exemption of a read that is gone"
+    assert stale == [], "an exemption of a read that is gone"

@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from log_lines import said
 from smc.hardware import Microscope
 from smc.plugins import PluginRunError, load, run_plugin
 from smc.plugins.density.plugin import DensityParams, DensityPlugin
@@ -858,7 +859,7 @@ def test_a_lone_surrogate_in_a_record_is_written_as_a_question_mark_and_warned(
 
     text = _page_of(tmp_path, record)  # strict UTF-8: the file is valid
     assert "<tr><th>Objective</th><td>Plan Apo 20x/0.75 ?m</td></tr>" in text
-    assert [r.getMessage() for r in caplog.records] == [
+    assert said(caplog, "smc.plugins.report") == [
         "a text in the records holds a lone surrogate (a Micro-Manager .cfg saved in "
         "an ANSI code page, not UTF-8); the report writes it as '?'"
     ]

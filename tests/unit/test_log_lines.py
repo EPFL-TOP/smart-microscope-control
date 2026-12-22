@@ -3,12 +3,29 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 
 import pytest
 
 from log_lines import STRAY_LOGGER, records_of, said, stray
 
 OWN = "smc.hardware.microscope"
+#: The loggers this module writes to: a level a test leaves on one stays for the rest of the
+#: process, and a CLI test that reads the level of ``smc`` records fails on it in another order.
+LOGGERS = (
+    OWN,
+    "smc.hardware",
+    "smc.hardware.backends.mm",
+    "smc.selection",
+    "smc.launcher",
+)
+
+
+@pytest.fixture(autouse=True)
+def levels_are_put_back() -> Iterator[None]:
+    before = {name: logging.getLogger(name).level for name in LOGGERS}
+    yield
+    assert {name: logging.getLogger(name).level for name in LOGGERS} == before
 
 
 def _write(name: str, level: int, text: str) -> None:
@@ -20,7 +37,7 @@ def test_said_ignores_every_other_logger_at_every_level(
 ) -> None:
     # The handler is at 0 before the window and WARNING inside it: a stray of every level
     # is written in both, as a server of another test would.
-    logging.getLogger(OWN).setLevel(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger=OWN)  # put back when the test ends
     stray(logging.DEBUG, "a server's stats line, before the window")
     stray(logging.INFO, "a library's note, before the window")
     with caplog.at_level(logging.WARNING, logger=OWN):

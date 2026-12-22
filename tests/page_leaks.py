@@ -14,17 +14,22 @@ Two checks run after every test (the autouse fixture below, loaded by ``conftest
   stopped, so that the next test does not inherit it, and is an error of the test that left it.
 * **No page callback runs in a test it did not start in.** ``PageCallbackWatch`` is a handler on
   Panel's ``PeriodicCallback`` logger. It records, for each ``(session, function)``, the test in
-  which its first run (``(1)``) was logged; a later run, in another test, is an error of the
-  test it ran in, naming the first. It covers what the thread check cannot see: a session that
-  goes on after its server thread ended.
+  which its first run was logged; a later run, in another test, is an error of the test it ran
+  in, naming the first. It covers what the thread check cannot see: a session that goes on after
+  its server thread ended.
 
 Measured (2026-12-22, Panel 1.12.0 with Bokeh 3.10.2 and Panel 1.9.6 with Bokeh 3.9.2): after
 ``stop()`` and ``join()`` no thread is alive and no callback ticks, so a clean test is never
 reported; ``pn.state._servers`` keeps the stopped server's entry on both and ``pn.state._periodic``
 keeps the stopped sessions on 1.9.6, so neither is a check. The watch relies on Panel's line
-(``Session <id> executing periodic callback '<name>' (<n>)``):
-``test_page_leaks.py::test_the_watch_reads_the_line_the_installed_panel_writes`` fails on a
-Panel that words it differently, rather than the guard going blind.
+(``Session <id> [finished ]executing periodic callback '<name>' (<n>)``), and on **where Panel
+counts**: 1.12 logs the run's number on both lines (``executing (1)``, ``finished (1)``), but 1.9.x
+logs the counter before it is incremented on the first (``executing (0)``, ``finished (1)``).
+The watch learns the difference from the first pair of lines it sees (``offset``), so a session
+begins at its first run on both (a first version that waited for ``(1)`` reported every real
+session of Panel 1.9.6, the floor, as a leak: the adversarial review of #1083 found it).
+``test_page_leaks.py::test_the_watch_reads_the_line_the_installed_panel_writes`` fails on a Panel
+that words the line differently, rather than the guard going blind.
 """
 
 from __future__ import annotations
@@ -70,6 +75,10 @@ class PageCallbackWatch(logging.Handler):
         self.running: str | None = None
         #: ``(session, function)`` to the test in which its first run was logged.
         self.owners: dict[tuple[int, str], str] = {}
+        #: What the ``executing`` line's number lacks of the ``finished`` line's for the same
+        #: run: 1 on Panel 1.9.x, 0 on 1.12. ``None`` until a pair has been seen.
+        self.offset: int | None = None
+        self._started: dict[tuple[int, str], int] = {}
         self._findings: dict[tuple[int, str, str, str], list[int]] = {}
         self._guard = threading.Lock()
 
@@ -78,14 +87,22 @@ class PageCallbackWatch(logging.Handler):
         if match is None:
             return
         session, function = int(match["session"]), match["function"]
-        run = int(match["run"])
+        logged = int(match["run"])
+        finished = match["finished"] is not None
         key = (session, function)
         with self._guard:
+            if finished:
+                run = logged
+                if self.offset is None and key in self._started:
+                    self.offset = logged - self._started[key]
+            else:
+                self._started[key] = logged
+                run = logged + (self.offset or 0)
             now = self.running or BETWEEN_TESTS
             owner = self.owners.get(key)
-            if run == 1 and match["finished"] is None:
+            if not finished and run <= 1:
                 # A callback's first run is where a session begins; a session's id can be
-                # reused by a later one once it is freed, which starts at (1) again.
+                # reused by a later one once it is freed, and that one begins again.
                 self.owners[key] = now
             elif owner != now:
                 self._findings.setdefault(
@@ -112,11 +129,15 @@ def _server_threads() -> list[threading.Thread]:
     ]
 
 
-def _stop(threads: list[threading.Thread]) -> None:
+def _stop(threads: list[threading.Thread]) -> list[threading.Thread]:
     """Stop what a test left running so the next test does not inherit it; bounded, never raises.
 
-    ``StoppableThread.stop`` ends with a join that has no limit: it runs on a thread of its
-    own, so that a server that will not stop costs ``CLEANUP_S`` and a finding, not the suite.
+    Returns the threads that are still alive when the budget (``CLEANUP_S``) is spent.
+    ``StoppableThread.stop`` ends with a join that has no limit on Panel 1.12, and only
+    schedules the end on 1.9.x (measured: the thread was alive for about a millisecond after
+    ``stop()`` returned there): the cleanup runs on a thread of its own, so that a server
+    that will not stop costs ``CLEANUP_S`` and a finding, not the suite, and each thread is
+    then waited for, so that "stopped" is what the caller read and not what it hoped.
     """
 
     def stop() -> None:
@@ -130,9 +151,13 @@ def _stop(threads: list[threading.Thread]) -> None:
                 with contextlib.suppress(Exception):
                     stopper()
 
+    deadline = time.monotonic() + CLEANUP_S
     cleaner = threading.Thread(target=stop, name="smc-leak-cleanup", daemon=True)
     cleaner.start()
     cleaner.join(CLEANUP_S)
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return [thread for thread in threads if thread.is_alive()]
 
 
 _WATCH = pytest.StashKey[PageCallbackWatch]()
@@ -174,10 +199,11 @@ def no_page_session_outlives_its_test(request: pytest.FixtureRequest) -> Iterato
     leaked = [thread for thread in leaked if thread.is_alive()]
     problems = []
     if leaked:
-        _stop(leaked)
+        survivors = _stop(leaked)
         problems = [
             f"a Panel server thread ({thread.name}) was still running when "
-            f"{request.node.nodeid} ended; it was stopped"
+            f"{request.node.nodeid} ended; "
+            + ("it would not stop" if thread in survivors else "it was stopped")
             for thread in leaked
         ]
     problems += watch.drain()

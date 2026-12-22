@@ -18,6 +18,7 @@ from typing import cast
 
 import pytest
 
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Camera, Limits, XYStage, ZStage
 from smc.hardware.errors import HardwareError
@@ -524,7 +525,7 @@ def test_a_check_sweep_beyond_the_jog_limit_is_skipped_and_says_it_in_its_own_wo
     assert stepped.sweep is None
     assert state.checks_skipped == 1
     assert z.moves == 1  # the target's move, and no plane
-    assert [r.getMessage() for r in caplog.records] == [
+    assert said(caplog, "smc.plugins.scan") == [
         "A1_0000: the map's Z was not checked (the check sweep around 0.00 µm would "
         "reach -10.00 µm, 10.00 µm from the Z the scan starts at, beyond the Z jog "
         "limit of 5 µm)"

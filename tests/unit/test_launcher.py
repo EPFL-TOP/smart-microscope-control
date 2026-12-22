@@ -949,7 +949,7 @@ def test_quick_edit_is_left_alone_when_the_mode_cannot_be_read(
         assert off is False
     assert [call[0] for call in fake.calls] == ["GetStdHandle", "GetConsoleMode"]
     assert fake.mode == CONSOLE_MODE
-    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert [r.levelname for r in records_of(caplog, "smc.launcher")] == ["WARNING"]
 
 
 def test_quick_edit_is_left_as_it_is_when_the_clear_is_refused(
@@ -964,7 +964,7 @@ def test_quick_edit_is_left_as_it_is_when_the_clear_is_refused(
     # One attempt, and no "restore" of a mode that was never changed.
     assert [call[0] for call in fake.calls].count("SetConsoleMode") == 1
     assert fake.mode == CONSOLE_MODE
-    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert [r.levelname for r in records_of(caplog, "smc.launcher")] == ["WARNING"]
 
 
 def test_a_restore_that_fails_is_a_warning_not_a_crash_of_the_command(
@@ -976,7 +976,7 @@ def test_a_restore_that_fails_is_a_warning_not_a_crash_of_the_command(
         quick_edit_off(kernel32=fake) as off,
     ):
         assert off is True
-    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert [r.levelname for r in records_of(caplog, "smc.launcher")] == ["WARNING"]
 
 
 def test_a_kernel32_that_raises_is_not_a_crash(
@@ -988,7 +988,7 @@ def test_a_kernel32_that_raises_is_not_a_crash(
         quick_edit_off(kernel32=fake) as off,
     ):
         assert off is False
-    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert [r.levelname for r in records_of(caplog, "smc.launcher")] == ["WARNING"]
     assert "OSError" in caplog.text
 
 
