@@ -545,7 +545,7 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
+def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
     snap,
 ) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
@@ -568,7 +568,9 @@ def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
     # `tool-choice-band` on the same server, the second at the stand's height.
     # timelapse §4.3 D44 (#1067): `tool-mark-driven` after `tool-marks`, on the same server: a
     # click on a mark with Drive armed, which sends the stage there. §4.4 D54 (#1068):
-    # `tool-mark-visited` between them: the proposals ticked and *Next* pressed.
+    # `tool-mark-visited` between them: the proposals ticked and *Next* pressed. m5 §36 D15
+    # (#1074): the field editor's three after the shift's, on the same server: their edits
+    # change no state before.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-ask-plane",
@@ -579,9 +581,13 @@ def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
         "tool-choice-band",
         "tool-shift",
         "tool-shift-620",
+        "tool-edit",
+        "tool-edit-moved",
+        "tool-edit-620",
     )
     assert snap.TOOL_CHOICE_STATES == ("tool-choice", "tool-choice-band")
     assert snap.TOOL_SHIFT_STATES == ("tool-shift", "tool-shift-620")
+    assert snap.TOOL_EDIT_STATES == ("tool-edit", "tool-edit-moved", "tool-edit-620")
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
@@ -605,9 +611,9 @@ def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-23:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-24] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 40
+    assert snap.STATE_NAMES[-26:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-27] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 43
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
@@ -615,6 +621,7 @@ def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
     assert snap.TOOL_SHORT_STATES == (
         "tool-ask-plane",
         "tool-shift-620",
+        "tool-edit-620",
         "tool-closed-short",
         "tool-focus-short",
         "tool-focus-condenser",
@@ -638,6 +645,9 @@ def test_the_tool_states_are_the_twenty_two_in_the_order_of_their_servers(
         "tool-choice-band": "tool-choice",
         "tool-shift": "tool-choice",
         "tool-shift-620": "tool-choice",
+        "tool-edit": "tool-choice",
+        "tool-edit-moved": "tool-edit",
+        "tool-edit-620": "tool-edit",
         "tool-folder-refused": "tool-wells",
         "tool-folder-used": "tool-wells",
         "tool-focus": "tool-wells",
@@ -656,7 +666,7 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
     # every other tool state is reached.
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-23:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-26:]] == [
         (
             name,
             name != "tool-lacks",
@@ -672,8 +682,8 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-23:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-23:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-26:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-26:]
         ]
 
 
@@ -694,6 +704,9 @@ def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop
         "tool-choice-band",
         "tool-shift",
         "tool-shift-620",
+        "tool-edit",
+        "tool-edit-moved",
+        "tool-edit-620",
     )
     assert stop_states == snap.TOOL_STOP_STATES
     assert {"demo-sample-rough"} == snap.INSTANT_XY_STANDS
@@ -791,7 +804,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-23:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-26:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -801,6 +814,9 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-shift", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-shift-620", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-edit", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-edit-moved", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-edit-620", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", False, snap.LACKS_AT_THE_START),
         ("tool-closed-short", False, snap.LACKS_AT_THE_START),
         ("tool-recipe", False, snap.LACKS_AT_THE_START),
@@ -817,8 +833,8 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-mark-driven", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-23:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-23:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-26:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-26:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -836,7 +852,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its three states, `tool-marks`
     # and the visit and the drive to a mark that go on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-23:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-26:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
         ("tool-going-scan", False, snap.NEEDS_REFUSED),
@@ -846,6 +862,9 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-choice-band", False, snap.NEEDS_REFUSED),
         ("tool-shift", False, snap.NEEDS_REFUSED),
         ("tool-shift-620", False, snap.NEEDS_REFUSED),
+        ("tool-edit", False, snap.NEEDS_REFUSED),
+        ("tool-edit-moved", False, snap.NEEDS_REFUSED),
+        ("tool-edit-620", False, snap.NEEDS_REFUSED),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
         ("tool-recipe", True, None),
@@ -1407,6 +1426,11 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # (m5 §37 D9, #1056).
         "tool-shift",
         "tool-shift-620",
+        # The field editor at the 40x: opened, edited, and at the stand's height (m5 §36 D15,
+        # #1074).
+        "tool-edit",
+        "tool-edit-moved",
+        "tool-edit-620",
         "tool-closed",
         "tool-closed-short",
         # The closed plate screen with the second recipe chosen in its select (timelapse D36).
@@ -1462,8 +1486,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's nine scan states register the plate through the recipe: `demo-sample` only (the
-    # two of the choice, m5 §34 D13, and the two of its second view, §37 D9, among them, and the
+    # The tool's twelve scan states register the plate through the recipe: `demo-sample` only (the
+    # two of the choice, m5 §34 D13, the two of its second view, §37 D9, and the editor's three,
+    # §36 D15, among them, and the
     # plane question and the fields' going screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
     # and the one with the second recipe chosen (timelapse D36) need no sample and no objectives,
     # so a stand whose profile lacks nothing reaches them; `tool-lacks` (§35 D9, #868) is the
@@ -1472,16 +1497,16 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # Connect (the condenser's among them, #745, and the two folder states, #950) need a recipe
     # that is not refused, `demo-sample` only; the time-lapse's marks screen and the drive to a
     # mark, on their own server, need the sample to register too.
-    failed_seed = [*[True] * 13, False, *[True] * 10]
+    failed_seed = [*[True] * 16, False, *[True] * 10]
     failed_seed_demo = [
         *[True],
-        *[False] * 9,
+        *[False] * 12,
         *[False] * 3,
         *[True],
         *[False] * 7,
         *[False] * 3,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 24
+    assert len(failed_seed) == len(failed_seed_demo) == 27
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -1522,7 +1547,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
     assert [p.reason for p in skipped[12:]] == [
-        *[None] * 17,
+        *[None] * 20,
         snap.NOTHING_LACKS,
         *[None] * 10,
     ]
@@ -4133,6 +4158,10 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
         # The shift view's two go on from the choice, each by itself (m5 §37 D9).
         ("tool-shift", False, "needs tool-choice"),
         ("tool-shift-620", False, "needs tool-choice"),
+        # The editor goes on from the choice, and its two others from the editor (m5 §36 D15).
+        ("tool-edit", False, "needs tool-choice"),
+        ("tool-edit-moved", False, "needs tool-edit"),
+        ("tool-edit-620", False, "needs tool-edit"),
     ]
 
 
@@ -4311,6 +4340,9 @@ class _ToolPage:
             f"select:{control}={label}"
         )
         return found
+
+    def get_by_text(self, text: str, *, exact: bool = False) -> MagicMock:
+        return MagicMock()
 
     def locator(self, selector: str) -> MagicMock:
         found = MagicMock()
@@ -6752,9 +6784,11 @@ def test_the_choice_states_say_the_names_and_the_lines_the_page_does(snap) -> No
     assert 0 < snap.TOOL_BAND_UM <= tool_page.MAX_BAND_UM
     assert snap.TOOL_BAND_UM != tool_page.WALL_MARGIN_UM
     # The choice states follow the mosaic on the scan server's, each goes on from the one before,
-    # and the shift view's two (m5 §37 D9) come after them, each from the choice.
-    assert snap.TOOL_SCAN_STATES[-4:-2] == snap.TOOL_CHOICE_STATES
-    assert snap.TOOL_SCAN_STATES[-2:] == snap.TOOL_SHIFT_STATES
+    # and the shift view's two (m5 §37 D9) come after them, each from the choice, then the
+    # editor's three (m5 §36 D15).
+    assert snap.TOOL_SCAN_STATES[-7:-5] == snap.TOOL_CHOICE_STATES
+    assert snap.TOOL_SCAN_STATES[-5:-3] == snap.TOOL_SHIFT_STATES
+    assert snap.TOOL_SCAN_STATES[-3:] == snap.TOOL_EDIT_STATES
     assert snap.TOOL_NEEDS["tool-choice"] == "tool-well-mosaic"
     assert snap.TOOL_NEEDS["tool-choice-band"] == "tool-choice"
 
@@ -6822,6 +6856,319 @@ def test_the_shift_states_say_the_names_and_the_lines_the_page_does(snap) -> Non
     assert snap.TOOL_AFTER_ACTIONS["tool-shift-620"] is snap._after_tool_shift_620
     assert snap.TOOL_NEEDS["tool-shift"] == "tool-choice"
     assert snap.TOOL_NEEDS["tool-shift-620"] == "tool-choice"
+
+
+def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
+    # The script imports nothing of smc at import: its copies of the editor's labels, class names
+    # and lines are pinned here (m5 §36 D1, D9, D10, D15, #1074).
+    from smc.ui import field_editor, tool_page
+
+    assert snap.TOOL_WALK == field_editor.WALK_LABEL
+    assert snap.TOOL_EDIT_BACK == field_editor.BACK_LABEL
+    assert snap.TOOL_SAVE_LIST == field_editor.SAVE_LABEL
+    assert snap.TOOL_EDIT_CLASS == tool_page.EDIT_NAME
+    assert snap.TOOL_EDIT_MAP_NAME == tool_page.EDIT_MAP_NAME
+    assert snap.TOOL_EDIT_MAP_NAME != snap.IMAGE_FIGURE_NAME
+    assert snap.TOOL_EDIT_STEP == field_editor.STEP_LABEL
+    assert snap.TOOL_EDIT_BUTTONS == (
+        field_editor.NEXT_LABEL,
+        field_editor.PREVIOUS_LABEL,
+        field_editor.DELETE_LABEL,
+        field_editor.ADD_LABEL,
+        field_editor.UNDO_LABEL,
+        field_editor.REDO_LABEL,
+        field_editor.RETAKE_LABEL,
+        field_editor.LIVE_LABEL,
+    )
+    # The frame's title names the field, its place, the well and its state; Live's adds a word.
+    proposed = field_editor.FIELD_TITLE.format(
+        name="B2_r003", k=4, n=14, well="B2", state=field_editor.STATE_PROPOSED
+    )
+    found = snap.TOOL_EDIT_TITLE.search(proposed)
+    assert found is not None
+    assert found.groups() == ("B2_r003", "4", "14", "B2")
+    moved = field_editor.FIELD_TITLE.format(
+        name="B2_r003",
+        k=4,
+        n=14,
+        well="B2",
+        state=field_editor.STATE_MOVED.format(dx=3.5, dy=0.0),
+    )
+    assert snap.TOOL_EDIT_MOVED in moved
+    assert snap.TOOL_EDIT_MOVED not in proposed
+    added = field_editor.FIELD_TITLE.format(
+        name="B2_a001", k=5, n=15, well="B2", state=field_editor.STATE_ADDED
+    )
+    assert snap.TOOL_EDIT_ADDED in added
+    assert snap.TOOL_EDIT_ADDED not in proposed
+    # The choice's own picture and an empty frame are not a field's frame.
+    assert snap.TOOL_EDIT_TITLE.search(field_editor.TIME_TARGET) is None
+    assert snap.TOOL_EDIT_TITLE.search(f"B2: {field_editor.STATE_NOT_A_FIELD}") is None
+    # The lines under the buttons, each by what it begins with, and none taken for another.
+    lines = {
+        "field": field_editor.FIELD_LINE.format(name="B2_r003", k=4, n=14, well="B2"),
+        "problems": field_editor.NO_PROBLEM,
+        "problems left": field_editor.PROBLEMS_LEFT.format(
+            overlaps=1, outside=0, names="B2_r004 and B2_a001"
+        ),
+        "time": field_editor.TIME_TARGET,
+        "light": field_editor.LIGHT_LINE.format(channel="BF"),
+        "focus": field_editor.FOCUS_LINE,
+    }
+    patterns = {
+        "field": snap.TOOL_EDIT_FIELD_LINE,
+        "problems": snap.TOOL_EDIT_PROBLEMS,
+        "problems left": snap.TOOL_EDIT_PROBLEMS,
+        "time": snap.TOOL_EDIT_TIME,
+        "light": snap.TOOL_EDIT_LIGHT,
+        "focus": snap.TOOL_EDIT_FOCUS,
+    }
+    for name, line in lines.items():
+        for other, pattern in patterns.items():
+            matched = pattern.search(line) is not None
+            assert matched == (pattern is patterns[name]), (name, other, line)
+    # The three are read by the editor's parts, the third at the stand's height.
+    parts = snap._tool_parts(_ToolPage(), "tool-edit")
+    assert [name for name, _ in parts] == [
+        "STOP",
+        "well picture",
+        *snap.TOOL_EDIT_BUTTONS,
+        snap.TOOL_SAVE_LIST,
+        snap.TOOL_EDIT_BACK,
+        "step select's label",
+        "problems line",
+        "time line",
+        "light line",
+        "40x frame",
+    ]
+    assert snap.TOOL_SHORT_STATES.count("tool-edit-620") == 1
+    assert snap.TOOL_ACTIONS["tool-edit"] is snap._act_tool_edit
+    assert snap.TOOL_ACTIONS["tool-edit-moved"] is snap._act_tool_edit_moved
+    assert snap.TOOL_ACTIONS["tool-edit-620"] is snap._act_tool_edit_620
+    assert snap.TOOL_AFTER_ACTIONS["tool-edit-620"] is snap._after_tool_shift_620
+
+
+def test_key_to_image_says_the_first_press_cold_and_the_median_of_the_others_warm(
+    snap,
+) -> None:
+    # m5 §36 D15: the first press of N (cold), then the median of five more (warm).
+    assert snap.key_to_image_text([]) == "none"
+    assert snap.key_to_image_text([1.5]) == "first 1.50 s (cold)"
+    assert snap.key_to_image_text([1.5, 0.9, 0.5, 0.7, 2.0, 0.6]) == (
+        "first 1.50 s (cold), then a median of 0.70 s over 5 (warm)"
+    )
+    # An even count takes the mean of the two middle ones; the cold press is never in it.
+    assert snap.key_to_image_text([9.0, 0.4, 0.8]) == (
+        "first 9.00 s (cold), then a median of 0.60 s over 2 (warm)"
+    )
+
+
+class _EditorPage:
+    """The tool's editor as ``tool-edit``'s walk sees it: a frame title that follows the keys.
+
+    Field ``k`` of ``n`` is shown; ``n`` and ``p`` change it, ``d`` deletes the field shown (the
+    next one is shown, the list one shorter), ``a`` adds one after it, and a click moves it.
+    ``lag`` is how many rests a key's frame takes to reach the title (a browser's is never at
+    once), and ``extent`` the frame's ``(dw, dh, sent_width)`` as BokehJS reads them.
+    """
+
+    def __init__(
+        self,
+        *,
+        n: int = 14,
+        lag: int = 0,
+        extent: tuple[float, float, float] = (512.0, 512.0, 512.0),
+    ) -> None:
+        self.k = 0
+        self.n = n
+        self.lag = lag
+        self.extent = extent
+        self.state = "as proposed"
+        self.order: list[str] = []
+        self.rests = 0
+        self.due: tuple[int, Any] | None = None
+        self.viewport_size = {"width": 1280, "height": 800}
+        self.keyboard = SimpleNamespace(press=self._press)
+        self.mouse = SimpleNamespace(
+            move=lambda x, y: None,
+            click=lambda x, y: self._tap(x, y),
+        )
+
+    def _title(self) -> str:
+        if self.k == 0:
+            return "B2: 14 fields"
+        name = "B2_a001" if self.state == "added" else f"B2_r{self.k - 1:03d}"
+        return f"{name}, field {self.k} of {self.n} in B2: {self.state}"
+
+    def _press(self, key: str) -> None:
+        self.order.append(f"key:{key}")
+        if self.lag:
+            self.due = (self.rests + self.lag, lambda: self._apply(key))
+        else:
+            self._apply(key)
+
+    def _apply(self, key: str) -> None:
+        self.state = "as proposed"
+        if key == "n":
+            self.k += 1
+        elif key == "p":
+            self.k -= 1
+        elif key == "d":
+            self.n -= 1
+        elif key == "a":
+            self.k += 1
+            self.n += 1
+            self.state = "added"
+
+    def _tap(self, x: float, y: float) -> None:
+        self.order.append(f"tap:{x:g},{y:g}")
+        self.state = "moved by (+70.0, +0.0) um"
+
+    def get_by_role(self, role: str, *, name: str, exact: bool = False) -> MagicMock:
+        button = MagicMock()
+
+        def click(**kw: Any) -> None:
+            self.order.append(f"click:{name}")
+            self.k = 1
+
+        button.click.side_effect = click
+        return button
+
+    def locator(self, selector: str) -> MagicMock:
+        found = MagicMock()
+        found.all_inner_texts.return_value = ["B2_r000: field 1 of 14, B2"]
+        group = MagicMock()
+        group.count.return_value = 0
+        found.get_by_role.return_value = group
+        return found
+
+    def evaluate(self, script: str, arg: list[Any]) -> Any:
+        # ``_IMAGE_POINT_JS`` takes the figure's name and a point in its units.
+        if len(arg) == 3:
+            self.order.append(f"point:{arg[1]:g},{arg[2]:g}")
+            return [700.0, 400.0]
+        dw, dh, sent = self.extent
+        return {"title": self._title(), "dw": dw, "dh": dh, "sent_width": sent}
+
+    def wait_for_timeout(self, milliseconds: float) -> None:
+        self.rests += 1
+        if self.due is not None and self.rests >= self.due[0]:
+            apply = self.due[1]
+            self.due = None
+            apply()
+
+    def set_viewport_size(self, size: dict[str, int]) -> None:
+        self.order.append(f"viewport:{size['width']}x{size['height']}")
+
+
+def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_warm(
+    snap,
+) -> None:
+    page = _EditorPage(n=4)
+    readings = dict(snap._act_tool_edit(page, _fake_stand()))
+    # One press of the walk's button, then six keys that each change the field: N up to the
+    # list's last field, P from there (a press at the last field would show nothing new).
+    assert page.order == [
+        f"click:{snap.TOOL_WALK}",
+        "key:n",
+        "key:n",
+        "key:n",
+        "key:p",
+        "key:n",
+        "key:p",
+    ]
+    assert readings["first field"].startswith(
+        "B2_r000, field 1 of 4 in B2: as proposed"
+    )
+    assert readings["key to image in the browser"].startswith("first ")
+    assert "over 5 (warm)" in readings["key to image in the browser"]
+    assert readings["field line"] == "B2_r000: field 1 of 14, B2"
+
+
+def test_the_edit_state_presses_the_fields_first_when_the_shift_view_is_up(
+    snap,
+) -> None:
+    # `tool-shift-620` leaves the second view up: the walk's button is the choice's, so the
+    # fields' view comes back first.
+    page = _EditorPage(n=4)
+    plain = page.locator
+
+    def locator(selector: str) -> MagicMock:
+        found = plain(selector)
+        group = MagicMock()
+        group.count.return_value = 1
+        group.first.is_visible.return_value = True
+        group.first.click.side_effect = lambda **kw: page.order.append(
+            f"click:{selector}"
+        )
+        found.get_by_role.return_value = group
+        return found
+
+    page.locator = locator  # type: ignore[method-assign]
+    snap._act_tool_edit(page, _fake_stand())
+    assert page.order[:2] == [
+        f"click:.{snap.TOOL_SHIFT_SWITCH_CLASS}",
+        f"click:{snap.TOOL_WALK}",
+    ]
+
+
+def test_a_key_is_timed_to_the_title_that_names_the_next_field_not_to_the_press(
+    snap,
+) -> None:
+    # A browser draws the frame some rests after the press: the wait is for the new title.
+    page = _EditorPage(n=4, lag=3)
+    page.k = 1
+    title, _took = snap._edit_press(page, "n")
+    assert title.startswith("B2_r001, field 2 of 4")
+    # A title that never changes is a failure said with the title, never a 0 s figure.
+    stuck = _EditorPage(n=4, lag=10**9)
+    stuck.k = 1
+    clock = iter(range(0, 10**6, 5))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(snap.time, "monotonic", lambda: float(next(clock)))
+        with pytest.raises(snap.ChainFailedError, match="field 1 of 4"):
+            snap._edit_press(stuck, "n")
+
+
+def test_the_edit_620_state_reads_the_editor_at_the_stands_height_and_puts_the_viewport_back_on_failure(
+    snap,
+) -> None:
+    page = _EditorPage(n=4)
+    page.k = 1
+    readings = dict(snap._act_tool_edit_620(page, _fake_stand()))
+    assert page.order == ["viewport:1280x620"]
+    assert readings["frame title"].startswith("B2_r000, field 1 of 4")
+    assert snap.TOOL_AFTER_ACTIONS["tool-edit-620"](page, _fake_stand()) == []
+    assert page.order[-1] == "viewport:1280x800"
+
+    failing = _EditorPage(n=4)
+
+    def boom(page: Any) -> list[tuple[str, str]]:
+        raise snap.ChainFailedError("the panes could not be read")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(snap, "_edit_readings", boom)
+        with pytest.raises(snap.ChainFailedError):
+            snap._act_tool_edit_620(failing, _fake_stand())
+    assert failing.order == ["viewport:1280x620", "viewport:1280x800"]
+
+
+def test_the_edit_moved_state_clicks_right_of_the_centre_deletes_adds_and_walks_back_to_the_first(
+    snap,
+) -> None:
+    # A frame 128 um wide and 96 um high, sent 512 px wide: a camera pixel is 0.25 um, so 60 px
+    # right of the centre is x = 64 + 15 and the centre's height is y = 48.
+    page = _EditorPage(n=6, extent=(128.0, 96.0, 512.0))
+    page.k = 1
+    readings = snap._act_tool_edit_moved(page, _fake_stand())
+    assert page.order[:3] == ["key:n", "point:79,48", "tap:700,400"]
+    assert page.order[3:5] == ["key:d", "key:a"]
+    # Back to field 1 by P, one press per field: the added one was field 3.
+    assert page.order[5:] == ["key:p", "key:p"]
+    steps = dict(readings)
+    assert snap.TOOL_EDIT_MOVED in steps["click"]
+    assert snap.TOOL_EDIT_ADDED in steps["A"]
+    assert ", field 1 of " in steps["P to the first"]
 
 
 def _group_page(snap: Any, **groups: Any) -> Any:

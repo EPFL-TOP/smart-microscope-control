@@ -477,6 +477,8 @@ CASES: dict[str, list[dict[str, Any]]] = {
         },
     ],
     "density": [{"area_grid_um": 12.5}],
+    # No parameter of its own (m5 §36.2 D4): the edits are in the run document.
+    "fields-edit": [{}],
     "focus-on-cells": [
         {
             "range_um": 2.5,

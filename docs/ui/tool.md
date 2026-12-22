@@ -249,6 +249,43 @@ is drawn in the map objective's frame, over the cells each field holds. Only the
 here: the detector, the selector and its parameters are the recipe's, as before. A dry run takes
 no frame and never reaches this screen.
 
+### Looking at the fields at the 40x
+
+**Look at the fields at the 40x**, on the choice screen, opens the editor (m5 §36): the stage goes
+to the first field of the well the select names, at the stop plus the shift the list adds, and
+its 40x frame is drawn large on the right. The left column shows the well's picture with every
+field (the one visited in white, a field that overlaps another in red, one that reaches into the
+band in the band's colour) and where the stage is, then the field's line, the buttons and Save.
+
+| Key | Button | What it does |
+|---|---|---|
+| `N`, `PageDown` | *Next (N)* | the next field in the list's order |
+| `P`, `PageUp` | *Previous (P)* | the previous field |
+| `D`, `Delete` | *Delete (D)* | delete this field, go to the next |
+| `A` | *Add here (A)* | add a field where the stage is |
+| arrows, `Shift` + arrow | the step select | move this field toward that side of the image, by the step or five |
+| `Z`, `Y` | *Undo (Z)*, *Redo (Y)* | undo or redo the last edit |
+| `T` | *Take again (T)* | take the frame again, after focusing with the stand's knob |
+| `L` | *Live (L)* | Live on or off: the newest frame is drawn, with the fields' layers and `Live` in its title, while you turn the focus knob |
+| `Escape` | *Back to the band* | back to the choice screen, nothing lost |
+
+Under Live nothing moves and nothing is edited: end it with **L**, then **T** takes the field's
+frame, and a click edits on that frame only (a click on Live's last frame says so).
+A click in the 40x frame makes that point the field's centre; a click on the well's picture
+visits the field clicked, or takes the stage to a point off every field, where **A** adds one.
+A key or a click while the stage still goes to a field is dropped and the time line says so: a
+held arrow never piles up moves. The editor moves no Z, selects no channel and switches no light:
+the frame is the stand's own snap, and the light line says which channel the stand is set to.
+Every relative move keeps the jog limit; an edit is written only when the stage reached its
+target, so a STOP or a refused move leaves the list as it was.
+
+The edits are kept in the run document apart from the selector's proposal (`field_edits`); a
+page opened again shows the edited list, and *Save* writes it (`fields-edit`, then
+`nis-export`). Overlaps and fields outside the allowed area are counted and named over Save and
+never block it. *Choose again* with edits asks first: a second press within 10 s throws them
+away. The time line says how long a field took from the key to its image on the server, the
+first (cold) and the median of the others (warm); the target is 2 s a field.
+
 ### Looking at the shift between the objectives
 
 The list *adds* a shift to every field: the one measured between the two objectives, so that the
@@ -742,15 +779,19 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   class attribute `offline = True`, which `StandSession.offline_tools()` reads. Tested without a
   browser in `tests/unit/test_tool_mode.py` and `tests/unit/test_tool_page.py` (the last section),
   and walked on the demo stand in `tests/test_tool_demo.py`.
-- `/ui-check` photographs eighteen states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
+- `/ui-check` photographs twenty-five states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
   (B3's plane question as a request card at 1280 x 620, before it is answered), `tool-going-scan`,
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
   well on the right half, a click on a field, *Back to the well*), `tool-going-offline` (the going
   screen of the fields' step: the still line, the bar and the words), `tool-choice` (the recipe goes
   on by itself to the question of the fields: the counts, the band in use, the layers, the picture's
   drawn size against its frame's inner height, the shift's line) and `tool-choice-band` (1500 um
-  typed with no Enter and *Choose again* pressed with the mouse, as a hand does) on a server of the
-  demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13). That server serves
+  typed with no Enter and *Choose again* pressed with the mouse, as a hand does), then the
+  shift's two views and the field editor's three: `tool-edit` (*Look at the fields at the 40x*,
+  the first field's frame, and the key to image in the browser, `N` timed once cold and five times
+  warm), `tool-edit-moved` (`N`, a click 60 camera pixels right of the frame's centre, `D`, `A`,
+  back to the first field) and `tool-edit-620` (the editor at 1280 x 620), on a server of the
+  demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13, §36 D15). That server serves
   `scripts/dev/ui_snap_dark.py`, which gives the demo's cells the dark look the survey reads
   (`[sample] cell_intensity = -2500` and `cell_radius_um = 6` in a copy of the profile, over a
   smoother glass for the 10x's frames, and the demo's own for the 40x's, #1025) and keeps a camera

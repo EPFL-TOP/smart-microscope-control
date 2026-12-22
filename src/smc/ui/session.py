@@ -62,6 +62,7 @@ from smc.drive import DriveResult
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
+    Channels,
     Condenser,
     LightSource,
     ObjectiveTurret,
@@ -102,7 +103,15 @@ from smc.plugins.camera_calibration.plugin import (
 )
 from smc.plugins.cells.live import LiveCells, LiveSnapshot
 from smc.plugins.cells.plugin import CellsParams
+from smc.plugins.fields_edit.algorithm import added_name, edited_route
+from smc.plugins.fields_edit.plugin import (
+    EDITS_OF_ANOTHER_CHOICE,
+    FieldsEditPlugin,
+    edits_belong_to,
+    wells_geometry,
+)
 from smc.plugins.kept import KeptError, read_kept, stand_data_root
+from smc.plugins.nis_export.plugin import offset_for
 from smc.plugins.objectives import turn_ceiling
 from smc.plugins.presets import (
     PresetCheck,
@@ -114,13 +123,18 @@ from smc.plugins.scan_plan.plugin import ScanPlanParams
 from smc.plugins.slots import (
     CameraCalibration,
     Cell,
+    CellsResult,
     FocusMapUse,
+    ObjectiveShiftResult,
     PlateResult,
+    RoutePosition,
+    RouteResult,
     ScanFrame,
     ScanPlanResult,
     ScanResult,
     WellGeometry,
     WellObjectsResult,
+    load_cells,
 )
 from smc.plugins.slots.plate import (
     PlateOrientation,
@@ -158,6 +172,8 @@ from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.recipes.shape import CHOICE_ASK
 from smc.run import (
     AskText,
+    FieldEdit,
+    FieldEdits,
     Mark,
     MosaicField,
     RecipeEvent,
@@ -168,14 +184,34 @@ from smc.run import (
     StageStatus,
     WellMosaicRecord,
     append_recipe_event,
+    write_field_edits,
     write_marks,
     write_proposed_marks,
 )
-from smc.run.document import RecipeEventKind
+from smc.run.document import ReadRecord, RecipeEventKind
 from smc.run.files import (
     AtomicWriteError,
     retry_on_permission_error,
     write_atomically,
+)
+from smc.ui.field_editor import (
+    DRY_RUN_NO_WALK,
+    EDITS_WOULD_BE_LOST,
+    END_LIVE_FIRST,
+    FIELD_ACTIVITY,
+    FIELD_CHANGED,
+    FRAME_CHANGED,
+    NO_FIELD_LEFT,
+    NOT_AT_THE_FIELDS,
+    NOT_IN_THE_LIST,
+    NOT_IN_THE_WELL,
+    NOT_REACHED,
+    NOT_THERE,
+    NOTHING_TO_REDO,
+    NOTHING_TO_UNDO,
+    REACHED_TOLERANCE_UM,
+    WALK_LABEL,
+    FieldVisit,
 )
 from smc.ui.frames import Frame
 from smc.ui.guide import (
@@ -1370,6 +1406,82 @@ def _cut(text: str, limit: int = _CARD_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+@dataclass(frozen=True, slots=True)
+class _FieldWalk:
+    """What a field's activity reads on the server before it starts (m5 §36.2 D5, FM-169).
+
+    ``route`` is the list as the editor shows it: ``edited_route`` of the proposal and the
+    edits made on it, the function ``fields-edit`` writes. ``edits`` is the document's,
+    ``None`` when it holds none; ``ours`` whether they were made on this proposal.
+    """
+
+    proposal: RouteResult
+    proposal_read: ReadRecord
+    edits: FieldEdits | None
+    ours: bool
+    route: RouteResult
+    shift_um: tuple[float, float] | None
+    geometry: Mapping[str, WellGeometry]
+
+
+@dataclass(frozen=True, slots=True)
+class _FieldGo:
+    """One field's activity, as the server decided it before the worker starts (m5 §36.2 D5, D6).
+
+    ``at_um`` is the point to go to in the stops' frame (the shift is added on the worker),
+    ``None`` for none; ``by_um`` makes the move a relative one (recentre, nudge).
+    ``write_first`` is written before anything moves (delete, undo, redo);
+    ``write_if_reached`` only after the move reached its target (recentre). ``add`` reads
+    the stage's position and adds a field there; ``retake`` takes a frame where the stage
+    is. ``line`` is the outcome when nothing went wrong.
+    """
+
+    name: str | None
+    well: str
+    at_um: tuple[float, float] | None
+    asked_s: float
+    line: str
+    by_um: tuple[float, float] | None = None
+    write_first: FieldEdits | None = None
+    write_if_reached: FieldEdits | None = None
+    add: bool = False
+    retake: bool = False
+    target_um: tuple[float, float] | None = None
+
+
+def _stop_named(route: RouteResult, name: str | None) -> RoutePosition | None:
+    """The stop of ``route`` called ``name``, or ``None``."""
+    return next((p for p in route.positions if p.name == name), None)
+
+
+def _shifted(
+    point: tuple[float, float], shift_um: tuple[float, float] | None, sign: float = 1.0
+) -> tuple[float, float]:
+    """``point`` plus (``sign`` 1) or less (``sign`` -1) the shift; itself with none."""
+    if shift_um is None:
+        return point
+    return (point[0] + sign * shift_um[0], point[1] + sign * shift_um[1])
+
+
+def _with_edit(
+    walk: _FieldWalk, edit: FieldEdit, given: Mapping[str, int] | None = None
+) -> FieldEdits:
+    """The document's edits with ``edit`` made last: ``undone`` emptied (D6), the numbers given kept.
+
+    Edits of another proposal (all of them undone: the walk refused any other) are not
+    carried over; the numbers they gave stay given, as a mark's (§36.2 D2).
+    """
+    edits = walk.edits
+    done = edits.done if edits is not None and walk.ours else ()
+    kept = dict(edits.added_given) if edits is not None else {}
+    return FieldEdits(
+        proposal=walk.proposal_read,
+        done=(*done, edit),
+        undone=(),
+        added_given=dict(given) if given is not None else kept,
+    )
+
+
 def _file_path(value: str, run_dir: PurePath | None) -> str:
     """Where a result's ``file`` is: an absolute path as written, a relative one under the run folder.
 
@@ -2019,6 +2131,13 @@ class StandSession:
         # across a device call, and ``stop()`` never takes it (FM-70).
         self._lock = threading.Lock()
         self._current_run: tuple[str, threading.Event] | None = None
+        # The editor's latest visit of a field at the 40x, under ``_lock`` (m5 §36.2 D5),
+        # and the cells the edited list is held with, by the cells record they were read
+        # for: one read a choice, not one a key (FM-145).
+        self._field_visit: FieldVisit | None = None
+        self._field_cells_read: tuple[tuple[str, str, str], tuple[Cell, ...]] | None = (
+            None
+        )
         # The stand as the latest read saw it, what ``status()`` serves while an
         # activity goes (m3 §15.4): the newest read by ``began_s``, the start
         # (``time.monotonic()``) of the one read in flight off the loop, or ``None``,
@@ -3147,7 +3266,10 @@ class StandSession:
                 self._ended += 1
             if failed is not None:
                 log.warning("%s", failed)
-            log.info("%s", outcome)
+            # A field of the editor is one key: a walk of a hundred keys would be a hundred
+            # lines on a console that may block the worker (FM-62, m5 §36.2 D5).
+            if name != FIELD_ACTIVITY:
+                log.info("%s", outcome)
 
     def _goto_end(self, outcome: str) -> GotoAnswer | None:
         """What the drive that just ended says on its row; the caller holds ``_lock``.
@@ -4094,9 +4216,17 @@ class StandSession:
             return f"snap: {taken}"
         return f"snap: {taken.summary}"
 
-    def _take_frame(self, series: int | None = None) -> Frame | str:
+    def _take_frame(
+        self,
+        series: int | None = None,
+        *,
+        xy_um: tuple[float, float] | None = None,
+    ) -> Frame | str:
         """One frame, kept as ``frame()`` and returned; or the failure as text, with no prefix.
 
+        ``xy_um`` is a position the caller has just read back (the field editor's move, m5
+        §36.2 D5): then no ``Microscope.state()`` is read, which reads every device (133 to
+        464 ms at the Ti2-E), and the pixel size is the camera's own ``pixel_size_um()``.
         The step a snap and a live view share; ``series`` is the live's (m5 §24.4)
         and ``None`` for a snap. Read as ``smc snap`` reads: the
         exposure, the frame, then the stand's position and pixel size. The camera's
@@ -4121,7 +4251,13 @@ class StandSession:
                     f"{image.shape}; the page shows 2-D uint8 or uint16 frames"
                 )
             bit_depth = camera.bit_depth()
-            state = microscope.state()
+            if xy_um is None:
+                state = microscope.state()
+                pixel_size_um = state.pixel_size_um
+                at_um = None if state.xy is None else (state.xy.x_um, state.xy.y_um)
+            else:
+                pixel_size_um = camera.pixel_size_um()
+                at_um = xy_um
             kept = np.array(image)
             kept.flags.writeable = False
             height, width = kept.shape
@@ -4130,7 +4266,6 @@ class StandSession:
                 f"min {int(kept.min())}, max {int(kept.max())}"
             )
             taken_utc = datetime.now(timezone.utc)
-            xy_um = None if state.xy is None else (state.xy.x_um, state.xy.y_um)
             with self._lock:
                 previous = self._frame
                 taken = Frame(
@@ -4139,8 +4274,8 @@ class StandSession:
                     bit_depth=bit_depth,
                     exposure_ms=exposure_ms,
                     # 0.0 is the camera (or a failed read) saying "unknown".
-                    pixel_size_um=state.pixel_size_um or 0.0,
-                    xy_um=xy_um,
+                    pixel_size_um=pixel_size_um or 0.0,
+                    xy_um=at_um,
                     taken_utc=taken_utc,
                     summary=summary,
                     series=series,
@@ -5248,6 +5383,8 @@ class StandSession:
             self._mosaics = None
             self._restored = None
             self._recipe_line = None
+            # The last plate's field is not this one's (m5 §36.2 D5).
+            self._field_visit = None
         log.info("new plate: the run document is now %s", run_doc)
 
     def run_recipe(
@@ -5323,7 +5460,13 @@ class StandSession:
             return
         self.run_recipe(recipe, preset=preset, page=page, again=True)
 
-    def choose_again(self, wall_margin_um: float, *, page: PageHooks = NO_PAGE) -> None:
+    def choose_again(
+        self,
+        wall_margin_um: float,
+        *,
+        page: PageHooks = NO_PAGE,
+        drop_edits: bool = False,
+    ) -> None:
         """*Choose again* at the recipe's question of the fields: ``route`` again, alone, with the band the operator typed (m5 §34 D4, #947).
 
         The state is read here, on the server, and never taken from what a tab drew (FM-169): a
@@ -5341,6 +5484,12 @@ class StandSession:
         records already there. Nothing is scanned and no object is detected again, and the
         recipe's timeline is not touched: the question stays asked, and the next press of the
         recipe saves what the latest ``route`` record holds, which is what the screen shows.
+
+        The edits of the fields at the 40x belong to the choice they were made on (m5 §36.2
+        D14): with edits in the document, read here, a choice made again is refused
+        (``EDITS_WOULD_BE_LOST``) unless ``drop_edits``, the tool's second press; then, as
+        whenever the document holds edits (all of them undone included), ``field_edits`` is
+        written ``None`` before ``route`` runs, so that no redo reaches the new choice.
 
         Raises:
             RuntimeError: An activity goes (``<name> is running``), or the page is closed.
@@ -5364,6 +5513,11 @@ class StandSession:
         ):
             self.say(NOT_AT_THE_CHOICE)
             return
+        edits = doc.field_edits
+        made = 0 if edits is None else len(edits.done)
+        if made and not drop_edits:
+            self.say(EDITS_WOULD_BE_LOST.format(n=made))
+            return
         facts = self._recipe_facts(page)
         if isinstance(facts, str):
             self.say(f"{CHOOSE_AGAIN_TITLE}: run document: {_flat(facts)}")
@@ -5372,7 +5526,707 @@ class StandSession:
         if isinstance(pairs, str):
             self.say(f"{CHOOSE_AGAIN_TITLE}: {pairs}")
             return
+        if edits is not None:
+            # Asked again just before the write: a busy page drops nothing.
+            self.refuse_if_busy()
+            failed: str | None = None
+            try:
+                write_field_edits(self._run_doc, None)
+            except RunDocumentError as exc:
+                failed = _flat(exc.reason)
+            if failed is not None:
+                self.say(f"{CHOOSE_AGAIN_TITLE}: the edits were not dropped: {failed}")
+                return
         self.run("route", pairs, page=page)
+
+    # -- The fields at the 40x: the editor's visits and edits (m5 §36) ---------------------
+
+    def field_edits(self) -> tuple[FieldEdits | None, str | None]:
+        """The run document's edits of the fields, read now, and why it could not be read (m5 §36.3)."""
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            return None, unreadable
+        return doc.field_edits, None
+
+    def field_visit(self) -> FieldVisit | None:
+        """The editor's latest visit of a field, ``None`` before the first on this plate (m5 §36.2 D5)."""
+        with self._lock:
+            return self._field_visit
+
+    def field_list(self, doc: RunDocument) -> tuple[RouteResult | None, str | None]:
+        """The list of the fields as the tool draws it and ``fields-edit`` writes it, from ``doc``; one of the two is ``None`` (m5 §36.2 D3, D14).
+
+        The proposal is the latest ``route`` record other than ``fields-edit``'s, judged as
+        ``fields-edit`` reads it; the edits are applied by ``edited_route``, so the list shown
+        is the list saved. Edits of another choice, or edits ``edited_route`` refuses, are the
+        problem in words: what blocks *Save*, as the plugin would refuse it.
+        """
+        reason = self.unusable(doc, "route", reader=FieldsEditPlugin.name)
+        record = doc.provider("route", excluding=FieldsEditPlugin.name)
+        if reason is not None or record is None:
+            return None, reason or "the route record is missing"
+        problem = ""
+        try:
+            proposal = RouteResult.model_validate(record.result)
+        except ValidationError as exc:
+            problem = f"route: result does not validate: {_first_problem(exc)}"
+        if problem:
+            return None, problem
+        edits = doc.field_edits
+        if edits is None or not edits.done:
+            return proposal, None
+        if not edits_belong_to(edits, doc):
+            return None, EDITS_OF_ANOTHER_CHOICE
+        listed = self._field_list(proposal, edits.done, doc)
+        if isinstance(listed, str):
+            return None, listed
+        return listed, None
+
+    def visit_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None:
+        """Go to the field ``name`` of the list at the 40x and take its frame (m5 §36.2 D5).
+
+        One activity, ``FIELD_ACTIVITY``: an engaged autofocus switched off and read back,
+        one absolute move to the stop plus the list's shift, one frame. Nothing is written.
+
+        Raises:
+            RuntimeError: Live goes (``END_LIVE_FIRST``), another activity goes, or the page
+                is closed. The other refusals are said (``say``), nothing started.
+        """
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        stop = _stop_named(walk.route, name)
+        if stop is None:
+            self.say(NOT_IN_THE_LIST.format(name=name))
+            return
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=name,
+                well=stop.well,
+                at_um=(stop.x_um, stop.y_um),
+                asked_s=asked_s,
+                line=f"{name}: shown",
+            ),
+            page,
+        )
+
+    def visit_point(
+        self, well: str, x_um: float, y_um: float, *, page: PageHooks = NO_PAGE
+    ) -> None:
+        """Go to a point of ``well`` off every field, in the stops' frame, and take its frame (D8).
+
+        Refused outside the well (``NOT_IN_THE_WELL``, margin 0); otherwise as ``visit_field``.
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        geometry = walk.geometry.get(well)
+        if (
+            geometry is None
+            or not (math.isfinite(x_um) and math.isfinite(y_um))
+            or not geometry.contains(x_um, y_um)
+        ):
+            self.say(NOT_IN_THE_WELL)
+            return
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=None,
+                well=well,
+                at_um=(x_um, y_um),
+                asked_s=asked_s,
+                line=f"{well}: a point off the fields shown",
+            ),
+            page,
+        )
+
+    def recentre_field(
+        self,
+        name: str,
+        dx_um: float,
+        dy_um: float,
+        *,
+        frame_number: int | None,
+        page: PageHooks = NO_PAGE,
+    ) -> None:
+        """Move the field ``name`` by ``(dx_um, dy_um)`` at the stage: a click in its frame or an arrow (D6).
+
+        One relative move with no ``force``, so the jog limit holds; a frame; and the edit
+        ``move`` from the stop to the stop plus the commanded offset, written only when the
+        move reached its target. ``frame_number`` is the frame the click was on (``None`` for
+        an arrow): another one is ``FRAME_CHANGED``. A field the view no longer shows
+        (``FIELD_CHANGED``), or one the stage is not at (``NOT_THERE``), is refused.
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        visit = self.field_visit()
+        if visit is None or visit.name != name:
+            self.say(FIELD_CHANGED)
+            return
+        if frame_number is not None and frame_number != visit.frame_number:
+            self.say(FRAME_CHANGED)
+            return
+        stop = _stop_named(walk.route, name)
+        if stop is None:
+            self.say(NOT_IN_THE_LIST.format(name=name))
+            return
+        there = _shifted((stop.x_um, stop.y_um), walk.shift_um)
+        if (
+            visit.reached_um is None
+            or math.dist(visit.reached_um, there) > REACHED_TOLERANCE_UM
+        ):
+            self.say(NOT_THERE.format(name=name))
+            return
+        if not (math.isfinite(dx_um) and math.isfinite(dy_um)):
+            self.say(f"{name}: the move ({dx_um}, {dy_um}) um is not a number of um")
+            return
+        to_um = (stop.x_um + dx_um, stop.y_um + dy_um)
+        edit = FieldEdit(
+            kind="move",
+            name=name,
+            well=stop.well,
+            utc=datetime.now(timezone.utc),
+            from_um=(stop.x_um, stop.y_um),
+            to_um=to_um,
+        )
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=name,
+                well=stop.well,
+                at_um=to_um,
+                asked_s=asked_s,
+                line=f"{name}: moved by ({dx_um:+.1f}, {dy_um:+.1f}) um",
+                by_um=(dx_um, dy_um),
+                write_if_reached=_with_edit(walk, edit),
+            ),
+            page,
+        )
+
+    def delete_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None:
+        """Delete the field ``name`` and visit the one that followed it, the one before for the last (D6).
+
+        The only field left is ``NO_FIELD_LEFT``: nothing written, nothing moved.
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        visit = self.field_visit()
+        if visit is None or visit.name != name:
+            self.say(FIELD_CHANGED)
+            return
+        positions = walk.route.positions
+        index = next((k for k, p in enumerate(positions) if p.name == name), None)
+        if index is None:
+            self.say(NOT_IN_THE_LIST.format(name=name))
+            return
+        if len(positions) == 1:
+            self.say(NO_FIELD_LEFT)
+            return
+        stop = positions[index]
+        # A visit that failed (a STOP, the jog limit) keeps the name it was going to: the
+        # operator never saw that field, so it is not theirs to delete yet.
+        reached = visit.reached_um
+        there = _shifted((stop.x_um, stop.y_um), walk.shift_um)
+        if reached is None or math.dist(reached, there) > REACHED_TOLERANCE_UM:
+            self.say(NOT_THERE.format(name=name))
+            return
+        following = positions[index + 1 if index + 1 < len(positions) else index - 1]
+        edit = FieldEdit(
+            kind="delete",
+            name=name,
+            well=stop.well,
+            utc=datetime.now(timezone.utc),
+            from_um=(stop.x_um, stop.y_um),
+        )
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=following.name,
+                well=following.well,
+                at_um=(following.x_um, following.y_um),
+                asked_s=asked_s,
+                line=f"{name}: deleted; {following.name} shown",
+                write_first=_with_edit(walk, edit),
+            ),
+            page,
+        )
+
+    def add_field_here(self, *, page: PageHooks = NO_PAGE) -> None:
+        """Add a field where the stage is: its position less the shift, in the well that holds it (D6).
+
+        ``after`` is the visited field when it is of that well, else that well's last field
+        in the list, else ``None``. The position is read on the worker; outside every well
+        is ``NOT_IN_THE_WELL`` and nothing is written.
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        visit = self.field_visit()
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=None if visit is None else visit.name,
+                well="" if visit is None else visit.well,
+                at_um=None,
+                asked_s=asked_s,
+                line="added",
+                add=True,
+            ),
+            page,
+        )
+
+    def undo_field_edit(self, *, page: PageHooks = NO_PAGE) -> None:
+        """Undo the last edit, then visit the field it names, or its ``after``, or none (D6).
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        self._field_undo_redo(undo=True, page=page)
+
+    def redo_field_edit(self, *, page: PageHooks = NO_PAGE) -> None:
+        """Make the last edit undone again, then visit the field it names, or its ``after``, or none (D6).
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        self._field_undo_redo(undo=False, page=page)
+
+    def retake_field(self, *, page: PageHooks = NO_PAGE) -> None:
+        """Take the frame again where the stage is, after the operator focused with the stand's knob (D11).
+
+        Raises:
+            RuntimeError: As ``visit_field``.
+        """
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        visit = self.field_visit()
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=None if visit is None else visit.name,
+                well="" if visit is None else visit.well,
+                at_um=None,
+                asked_s=asked_s,
+                line="the frame taken again",
+                retake=True,
+                target_um=None if visit is None else visit.target_um,
+            ),
+            page,
+        )
+
+    def _field_undo_redo(self, *, undo: bool, page: PageHooks) -> None:
+        """``undo_field_edit`` and ``redo_field_edit``: one edit between ``done`` and ``undone``."""
+        asked_s = time.monotonic()
+        walk = self._field_walk()
+        if walk is None:
+            return
+        edits = walk.edits
+        source = (
+            ()
+            if edits is None or not walk.ours
+            else (edits.done if undo else edits.undone)
+        )
+        if edits is None or not source:
+            self.say(NOTHING_TO_UNDO if undo else NOTHING_TO_REDO)
+            return
+        edit = source[-1]
+        if undo:
+            changed = edits.model_copy(
+                update={"done": edits.done[:-1], "undone": (*edits.undone, edit)}
+            )
+        else:
+            changed = edits.model_copy(
+                update={"done": (*edits.done, edit), "undone": edits.undone[:-1]}
+            )
+        route = self._field_list(walk.proposal, changed.done)
+        if isinstance(route, str):
+            self.say(route)
+            return
+        stop = _stop_named(route, edit.name) or _stop_named(route, edit.after)
+        verb = "undone" if undo else "done again"
+        self._field_start(
+            walk,
+            _FieldGo(
+                name=None if stop is None else stop.name,
+                well=edit.well if stop is None else stop.well,
+                at_um=None if stop is None else (stop.x_um, stop.y_um),
+                asked_s=asked_s,
+                line=f"the {edit.kind} of {edit.name} {verb}",
+                write_first=changed,
+            ),
+            page,
+        )
+
+    def _field_walk(self) -> _FieldWalk | None:
+        """D5's refusals and what a field's activity reads, on the server (FM-169); ``None`` once said.
+
+        Raises:
+            RuntimeError: Live goes (``END_LIVE_FIRST``), another activity goes, or the page
+                is closed.
+        """
+        if self.is_live:
+            raise RuntimeError(END_LIVE_FIRST)
+        self.refuse_if_busy()
+        if self._dry_run:
+            self.say(DRY_RUN_NO_WALK)
+            return None
+        # Before any edit is decided: a delete, an undo or a redo is written before its move,
+        # and a stand that cannot move would leave edits of fields nobody saw (D11). STOP's
+        # note is the halt's own flag, read with no device call (``stop()`` sets it, ``resume()``
+        # clears it): ``halted()`` reads every device.
+        if self._microscope is None:
+            self.say(NOT_CONNECTED)
+            return None
+        if self._stop_note is not None:
+            self.say(SCAN_HALTED)
+            return None
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            self.say(f"{WALK_LABEL}: run document: {_flat(unreadable)}")
+            return None
+        timeline = doc.recipe
+        asked = pending_ask(PLATE_TO_NIS, timeline)
+        if (
+            timeline is None
+            or (timeline.recipe, timeline.version)
+            != (PLATE_TO_NIS.name, PLATE_TO_NIS.version)
+            or asked is None
+            or asked.key != CHOICE_ASK
+        ):
+            self.say(NOT_AT_THE_FIELDS)
+            return None
+        reason = self.unusable(doc, "route", reader=FieldsEditPlugin.name)
+        record = doc.provider("route", excluding=FieldsEditPlugin.name)
+        if reason is not None or record is None:
+            self.say(f"{WALK_LABEL}: route: {_flat(reason or 'not run')}")
+            return None
+        problem = ""
+        try:
+            proposal = RouteResult.model_validate(record.result)
+        except ValidationError as exc:
+            problem = (
+                f"{WALK_LABEL}: route: result does not validate: {_first_problem(exc)}"
+            )
+        if problem:
+            self.say(problem)
+            return None
+        edits = doc.field_edits
+        ours = edits is not None and edits_belong_to(edits, doc)
+        if edits is not None and edits.done and not ours:
+            self.say(EDITS_OF_ANOTHER_CHOICE)
+            return None
+        route = proposal
+        if edits is not None and ours and edits.done:
+            listed = self._field_list(proposal, edits.done, doc)
+            if isinstance(listed, str):
+                self.say(listed)
+                return None
+            route = listed
+        problems: list[str] = []
+        shift_um, _line = offset_for(
+            proposal,
+            self.slot(doc, "scan", ScanResult, problems),
+            self.slot(doc, "objective-shift", ObjectiveShiftResult, problems),
+        )
+        plan = self.slot(doc, "scan-plan", ScanPlanResult, problems)
+        wells = (
+            *(p.well for p in proposal.positions),
+            *proposal.uncovered,
+            *(p.well for p in route.positions),
+        )
+        return _FieldWalk(
+            proposal=proposal,
+            proposal_read=ReadRecord(plugin=record.plugin, attempt=record.attempt),
+            edits=edits,
+            ours=ours,
+            route=route,
+            shift_um=shift_um,
+            geometry=wells_geometry(plan, wells),
+        )
+
+    def _field_list(
+        self,
+        proposal: RouteResult,
+        done: Sequence[FieldEdit],
+        doc: RunDocument | None = None,
+    ) -> RouteResult | str:
+        """``edited_route`` of ``proposal`` and ``done``, or the problem in words (D3)."""
+        if not done:
+            return proposal
+        if doc is None:
+            doc, unreadable = self.document()
+            if unreadable is not None:
+                return f"{WALK_LABEL}: run document: {_flat(unreadable)}"
+        cells = self._field_cells(doc)
+        if isinstance(cells, str):
+            return cells
+        problem = ""
+        try:
+            return edited_route(proposal, done, cells=cells)
+        except ValueError as exc:
+            problem = f"{WALK_LABEL}: {_flat(str(exc))}"
+        return problem
+
+    def _field_cells(self, doc: RunDocument) -> tuple[Cell, ...] | str:
+        """The cells the edited list is held with, read once a cells record (FM-145); or why not."""
+        reason = self.unusable(doc, "cells")
+        record = doc.provider("cells")
+        if reason is not None or record is None:
+            return f"{WALK_LABEL}: cells: {_flat(reason or 'not run')}"
+        key = (str(self._run_doc), record.attempt, record.started_utc.isoformat())
+        kept = self._field_cells_read
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        problem = ""
+        cells: tuple[Cell, ...] = ()
+        try:
+            result = CellsResult.model_validate(record.result)
+            cells = load_cells(self._run_doc.parent, result)
+        except (ValueError, OSError) as exc:
+            problem = f"{WALK_LABEL}: cells: {_flat(str(exc))}"
+        if problem:
+            return problem
+        self._field_cells_read = (key, cells)
+        return cells
+
+    def _field_start(self, walk: _FieldWalk, go: _FieldGo, page: PageHooks) -> None:
+        """Start ``go`` as the activity ``FIELD_ACTIVITY`` on the worker."""
+        self._start_activity(
+            FIELD_ACTIVITY, lambda _event: self._field_body(walk, go), page
+        )
+
+    def _field_body(self, walk: _FieldWalk, go: _FieldGo) -> str:
+        """The worker of a field's activity: the write, the move, the frame and the visit, in that order (D5, D6).
+
+        No lock is held across a device call (FM-70) and nothing is logged (FM-62); every
+        failure is text built inside its handler and returned after it (FM-98). An edit that
+        waits for its move (a recentre) is written only when the readback is within
+        ``REACHED_TOLERANCE_UM`` of the target, so a STOP, the jog limit or a stage that
+        stopped short leaves the list as it was. The STOP itself is ``Microscope.stop()``'s,
+        which ends the move with ``MotionStoppedError``.
+        """
+        # The stand first: a stand closed while the worker waited would otherwise leave a
+        # delete written for a field the stage never left for.
+        stand = self._stand()
+        if go.write_first is not None:
+            failed = self._write_field_edits(go.write_first)
+            if failed:
+                return self._field_said(failed)
+        if go.add:
+            return self._field_add(stand, walk, go)
+        problem = ""
+        target: tuple[float, float] | None
+        reached: tuple[float, float] | None
+        move_s = 0.0
+        if go.at_um is not None:
+            target = _shifted(go.at_um, walk.shift_um)
+            started = time.monotonic()
+            reached, problem = self._field_move(stand, target, go.by_um)
+            move_s = time.monotonic() - started
+            if reached is not None and not problem:
+                miss = math.dist(reached, target)
+                if miss > REACHED_TOLERANCE_UM:
+                    problem = NOT_REACHED.format(miss=miss)
+                elif go.write_if_reached is not None:
+                    problem = self._write_field_edits(go.write_if_reached)
+        elif go.retake:
+            reached, problem = self._field_position(stand)
+            target = go.target_um if go.target_um is not None else reached
+        else:
+            # An undo or a redo whose field is in the list no more: the write alone.
+            return go.line
+        return self._field_seen(
+            stand, go, go.name, go.well, target, reached, move_s, problem
+        )
+
+    def _field_add(self, stand: Microscope, walk: _FieldWalk, go: _FieldGo) -> str:
+        """``add_field_here``'s worker: the position read, the field added in its well, the frame (D6)."""
+        position, problem = self._field_position(stand)
+        if position is None:
+            return self._field_said(problem)
+        point = _shifted(position, walk.shift_um, -1.0)
+        well = next(
+            (w for w, g in walk.geometry.items() if g.contains(point[0], point[1])),
+            None,
+        )
+        if well is None:
+            return self._field_said(NOT_IN_THE_WELL)
+        given = dict(walk.edits.added_given) if walk.edits is not None else {}
+        name = added_name(well, given)
+        given[well] = given.get(well, 0) + 1
+        names = [p.name for p in walk.route.positions if p.well == well]
+        after = go.name if go.name in names else (names[-1] if names else None)
+        edit = FieldEdit(
+            kind="add",
+            name=name,
+            well=well,
+            utc=datetime.now(timezone.utc),
+            to_um=point,
+            after=after,
+        )
+        failed = self._write_field_edits(_with_edit(walk, edit, given))
+        if failed:
+            return self._field_said(failed)
+        line = f"{name}: added in {well}"
+        return self._field_seen(
+            stand, replace(go, line=line), name, well, position, position, 0.0, ""
+        )
+
+    def _field_seen(
+        self,
+        stand: Microscope,
+        go: _FieldGo,
+        name: str | None,
+        well: str,
+        target: tuple[float, float] | None,
+        reached: tuple[float, float] | None,
+        move_s: float,
+        problem: str,
+    ) -> str:
+        """The frame where the stage is, the channel, and the visit kept; the outcome."""
+        number: int | None = None
+        frame_s = 0.0
+        if reached is not None:
+            started = time.monotonic()
+            taken = self._take_frame(xy_um=reached)
+            frame_s = time.monotonic() - started
+            if isinstance(taken, Frame):
+                number = taken.number
+            else:
+                problem = problem or f"the frame: {taken}"
+        channel: str | None = None
+        channels = stand.get(Channels)
+        if channels is not None:
+            try:
+                channel = channels.current()
+            except Exception:
+                # The line then says the stand named none; the frame is the point.
+                channel = None
+        visit = FieldVisit(
+            name=name,
+            well=well,
+            target_um=target if target is not None else (math.nan, math.nan),
+            reached_um=reached,
+            frame_number=number,
+            asked_s=go.asked_s,
+            move_s=move_s,
+            frame_s=frame_s,
+            channel=channel,
+            problem=problem,
+        )
+        with self._lock:
+            self._field_visit = visit
+        return f"{go.line}: {problem}" if problem else go.line
+
+    def _field_said(self, problem: str) -> str:
+        """A refusal on the worker: the visit keeps its field and says why; the outcome."""
+        with self._lock:
+            if self._field_visit is not None:
+                self._field_visit = replace(self._field_visit, problem=problem)
+        return problem
+
+    def _field_move(
+        self,
+        stand: Microscope,
+        target: tuple[float, float],
+        by_um: tuple[float, float] | None,
+    ) -> tuple[tuple[float, float] | None, str]:
+        """One move to ``target`` (``by_um``: a relative one), the autofocus off first; the readback or why not (D5, D11).
+
+        An engaged autofocus is switched off and read back as ``_jog_xy_across_walls`` does:
+        the editor never lets PFS drive Z. A switch-off that fails or does not hold moves
+        nothing. A relative move starts only from where the field was shown: a stage moved
+        since (the drive pad, the stand's joystick) would put the edit somewhere else.
+        """
+        af = stand.get(Autofocus)
+        cause = ""
+        if af is not None and not stand.dry_run:
+            try:
+                if af.is_engaged():
+                    af.disengage()
+                    if af.is_engaged():
+                        cause = "it still reads on after it was switched off"
+            except HardwareError as exc:
+                cause = f"{type(exc).__name__}: {_one_line(exc)}"
+        if cause:
+            return None, (
+                f"the autofocus could not be switched off before the move ({cause}): "
+                "the stage did not move: switch it off at the stand"
+            )
+        failed = ""
+        landed: tuple[float, float] | None = None
+        try:
+            xy = stand.require(XYStage)
+            if by_um is None:
+                at = xy.move_to_um(target[0], target[1])
+                landed = (at.x_um, at.y_um)
+            else:
+                before = xy.position_um()
+                start = (target[0] - by_um[0], target[1] - by_um[1])
+                if math.dist((before.x_um, before.y_um), start) > REACHED_TOLERANCE_UM:
+                    failed = (
+                        "the stage was moved since the field was shown: nothing moved, "
+                        "and no edit was written"
+                    )
+                else:
+                    at = xy.move_by_um(by_um[0], by_um[1])
+                    landed = (at.x_um, at.y_um)
+        except MotionStoppedError:
+            failed = (
+                "stopped: the stage did not reach the field, and no edit was written"
+            )
+        except HardwareError as exc:
+            failed = f"{type(exc).__name__}: {_one_line(exc)}"
+        if failed:
+            return None, failed
+        return landed, ""
+
+    def _field_position(
+        self, stand: Microscope
+    ) -> tuple[tuple[float, float] | None, str]:
+        """The stage's position, or why it could not be read."""
+        failed = ""
+        at: tuple[float, float] | None = None
+        try:
+            read = stand.require(XYStage).position_um()
+            at = (read.x_um, read.y_um)
+        except HardwareError as exc:
+            failed = (
+                f"the stage's position could not be read: {type(exc).__name__}: "
+                f"{_one_line(exc)}"
+            )
+        return at, failed
+
+    def _write_field_edits(self, edits: FieldEdits) -> str:
+        """Write ``edits`` into the run document, read fresh (D2); ``""``, or why not."""
+        failed = ""
+        try:
+            write_field_edits(self._run_doc, edits)
+        except RunDocumentError as exc:
+            failed = f"the edit was not written: {_flat(exc.reason)}"
+        return failed
 
     def _run_recipe(
         self,

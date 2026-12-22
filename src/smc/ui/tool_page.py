@@ -62,10 +62,11 @@ import html
 import io
 import logging
 import math
+import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 import numpy as np
 import panel as pn
@@ -74,7 +75,9 @@ from PIL import Image
 from pydantic import ValidationError
 
 from smc.data import Scan, load_scan
-from smc.data.draw import UNPLACED_GREY, canvas_of
+from smc.data.draw import UNPLACED_GREY, canvas_of, outline_of
+from smc.plugins.fields_edit.algorithm import FieldProblem, field_problems
+from smc.plugins.fields_edit.plugin import FieldsEditPlugin, proposal_bounds
 from smc.plugins.geometry import Matrix2
 from smc.plugins.nis_export.plugin import offset_for
 from smc.plugins.slots import (
@@ -93,6 +96,54 @@ from smc.recipes.plate_to_timelapse import (
 from smc.run import Mark, RunDocument, StageRecord, StageStatus, ordered_marks
 from smc.run.document import AskText, RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
+from smc.ui.field_editor import (
+    ADD_LABEL,
+    BACK_LABEL,
+    BUSY,
+    CHOOSE_AGAIN_DROPS,
+    CONFIRM_S,
+    DEFAULT_NUDGE_UM,
+    DELETE_LABEL,
+    EDIT_KEYS,
+    EDIT_MAP_PX,
+    END_LIVE_FIRST,
+    FIELD_ACTIVITY,
+    FIELD_LINE,
+    FIELD_TITLE,
+    FOCUS_LINE,
+    LIVE_ENDED_TITLE,
+    LIVE_FRAME_CLICK,
+    LIVE_LABEL,
+    LIVE_TITLE,
+    NOT_AT_THE_FIELDS,
+    NUDGE_STEPS_UM,
+    OFF_FIELD,
+    REDO_LABEL,
+    RETAKE_LABEL,
+    SAVE_LABEL,
+    SHAPE_DIFFERS,
+    SHIFT_STEPS,
+    STATE_ADDED,
+    STATE_MOVED,
+    STATE_NOT_A_FIELD,
+    STATE_PROPOSED,
+    STEP_LABEL,
+    TIME_TARGET,
+    UNDO_LABEL,
+    WALK_LABEL,
+    FieldVisit,
+    Side,
+    click_delta,
+    field_at,
+    frame_layers,
+    light_line,
+    map_layers,
+    nudge_delta,
+    problems_line,
+    time_line,
+)
+from smc.ui.field_editor import NEXT_LABEL as EDIT_NEXT_LABEL
+from smc.ui.field_editor import PREVIOUS_LABEL as EDIT_PREVIOUS_LABEL
 from smc.ui.frames import Frame, Spot
 from smc.ui.guide import (
     CONDENSER_TITLE,
@@ -112,6 +163,7 @@ from smc.ui.image_view import (
     ImageView,
     Overlay,
 )
+from smc.ui.keys import KeyListener, KeyPress
 from smc.ui.marks import MARK_RADIUS_PX, THUMB_PX, mark_near, neighbour, thumbnail
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
@@ -209,6 +261,8 @@ __all__ = [
     "CHOOSE_AGAIN_NAME",
     "DRIVE_LABEL",
     "DRIVE_ON",
+    "EDIT_MAP_NAME",
+    "EDIT_NAME",
     "FIRST_MARK",
     "FOCUS_AGAIN_LABEL",
     "FOCUS_AGAIN_NAME",
@@ -224,6 +278,7 @@ __all__ = [
     "RIGHT_VIEWS",
     "SHEET_NAME",
     "TICKED_LINE",
+    "WALK_BUTTON_NAME",
     "ToolView",
     "build",
     "shows_focus_again",
@@ -457,6 +512,15 @@ BAND_INPUT_NAME = "smc-tool-band"
 CHOOSE_AGAIN_NAME = "smc-tool-choose-again"
 CHOICE_WELL_NAME = "smc-tool-choice-well"
 CHOICE_LAYERS_NAME = "smc-tool-choice-layers"
+#: The field editor's classes (m5 §36): *Look at the fields at the 40x* and its buttons.
+WALK_BUTTON_NAME = "smc-tool-walk"
+EDIT_NAME = "smc-tool-edit"
+#: The editor's well picture is an ``ImageView`` too, whose figure is named ``IMAGE_FIGURE_NAME``
+#: by default: two models of one name make BokehJS's ``get_model_by_name`` throw, and
+#: ``/ui-check`` reads the image by that name on every screen of the tool. It gets its own.
+EDIT_MAP_NAME = "smc-tool-edit-map"
+#: The plugin whose ``route`` record is the list made of the proposal (m5 §36.2 D2).
+FIELDS_EDIT = FieldsEditPlugin.name
 #: The texts, ASCII (FM-20), ``um`` for micrometres as the folder's lines write them.
 BAND_LABEL = "Band left out along the wall (um)"
 CHOOSE_AGAIN_LABEL = "Choose again"
@@ -906,20 +970,58 @@ class _RouteRecord:
     finished_utc: datetime | None
     band_um: float
     result: RouteResult | None
+    #: The edits of the fields at the 40x the result holds (m5 §36.2 D14): their count and the
+    #: last one's ``utc``, so that a list edited since a tab drew is another key.
+    edits: tuple[int, datetime | None] = (0, None)
 
     @property
-    def key(self) -> tuple[StageStatus, datetime, datetime | None]:
-        return (self.status, self.started_utc, self.finished_utc)
+    def key(self) -> tuple[Any, ...]:
+        return (self.status, self.started_utc, self.finished_utc, self.edits)
 
     @classmethod
-    def of(cls, record: StageRecord, result: RouteResult | None) -> _RouteRecord:
+    def of(
+        cls, record: StageRecord, result: RouteResult | None, doc: RunDocument
+    ) -> _RouteRecord:
         return cls(
             status=record.status,
             started_utc=record.started_utc,
             finished_utc=record.finished_utc,
             band_um=band_of(record.params),
             result=result,
+            edits=_edits_key(doc),
         )
+
+
+def _neighbour(
+    route: RouteResult, visit: FieldVisit | None, *, forward: bool
+) -> str | None:
+    """The field after (``forward``) or before the visited one in the list's order (D9); ``None`` past an end.
+
+    From a point off every field, or a field the list no longer holds, it is the first field
+    of the visit's well, or of the list.
+    """
+    names = [p.name for p in route.positions]
+    if not names:
+        return None
+    if visit is None or visit.name not in names:
+        well = None if visit is None else visit.well
+        in_well = [p.name for p in route.positions if p.well == well]
+        return (in_well or names)[0]
+    k = names.index(visit.name) + (1 if forward else -1)
+    return names[k] if 0 <= k < len(names) else None
+
+
+def _edits_key(doc: RunDocument) -> tuple[int, datetime | None]:
+    """The edits of the fields as the choice's key holds them: how many are made, and the last one's ``utc``."""
+    edits = doc.field_edits
+    if edits is None or not edits.done:
+        return (0, None)
+    return (len(edits.done), edits.done[-1].utc)
+
+
+def _route_record(doc: RunDocument) -> StageRecord | None:
+    """The latest ``route`` record that is the selector's proposal: ``fields-edit``'s is the list made of it (m5 §36.2 D2)."""
+    return doc.provider("route", excluding=FIELDS_EDIT)
 
 
 def _count(n: int, noun: str) -> str:
@@ -1449,10 +1551,19 @@ class ToolView:
         self.band_line = _prose()
         self.choice_line = _prose()
         self.shift_line = _prose()
+        # The field editor at the 40x (m5 §36): a mode of the choice screen, its own column shown in
+        # place of the choice's, the 40x frame on the right half and the well's picture on top.
+        self.walk_button = pn.widgets.Button(
+            label=WALK_LABEL,
+            sizing_mode="stretch_width",
+            css_classes=[WALK_BUTTON_NAME],
+        )
+        self._build_the_editor()
         self.choice_column = pn.Column(
             self.choice_panel.panel,
             self.choice_button,
             self.choice_note,
+            self.walk_button,
             self.band_input,
             self.choose_again_button,
             self.band_line,
@@ -1546,7 +1657,8 @@ class ToolView:
             self._guarded(lambda event: self._on_folder_typed(event)), "value_input"
         )
         self.live_button.on_click(self._guarded(lambda event: self.on_live()))
-        self.image_view.on_tap(self._guarded(self.on_mosaic_tap))
+        # One tap on the image, two meanings: the editor's frame (m5 §36.2 D8) or the well's mosaic.
+        self.image_view.on_tap(self._guarded(self._on_image_tap))
         self.right_view.param.watch(
             self._guarded(lambda event: self.on_right_view(event.new)), "value"
         )
@@ -1710,9 +1822,12 @@ class ToolView:
                 sizing_mode="stretch_width",
             ),
             self.message,
+            # Hidden: the keys' listener on the page's document (m5 §36.2 D9).
+            self.keys,
             pn.Row(
                 self.left,
                 self.choice_column,
+                self.edit_column,
                 self.right,
                 sizing_mode="stretch_width",
             ),
@@ -1829,15 +1944,9 @@ class ToolView:
         problem of a result this smc does not read (FM-125): what the recipe's own check of the
         step ``choice`` refuses on (``unusable("route")``), so the button and the recipe agree.
         """
-        session = self.page.session
-        reason = session.unusable(doc, "route")
-        if reason is not None:
-            return None, reason
-        problems: list[str] = []
-        result = session.slot(doc, "route", RouteResult, problems)
-        if result is None:
-            return None, problems[0] if problems else "the route record has no result"
-        return result, None
+        # The proposal with the edits of the fields at the 40x applied (m5 §36.2 D3, D14): the
+        # list shown is the list ``fields-edit`` saves, and an edit it would refuse blocks Save.
+        return self.page.session.field_list(doc)
 
     def on_button(self) -> None:
         """The one button: the recipe's own *Run*, after the things a press may need first.
@@ -2681,15 +2790,600 @@ class ToolView:
         view = self._view
         return () if view is None else view.marks
 
+    # --- the field editor at the 40x (m5 §36) -------------------------------------------
+
+    def _build_the_editor(self) -> None:
+        """The editor's widgets, its state and its handlers (m5 §36.2 D1, D9): one of each per view (FM-151, FM-174)."""
+        self._editing = False
+        self._edit_bounds: tuple[float, float] = (0.0, 0.0)
+        #: The frame drawn in the editor, the walk's times ``(key to image, move, frame)``, the
+        #: map's key and what it was drawn with (for its clicks), and *Choose again* armed.
+        self._edit_frame: Frame | None = None
+        self._edit_frame_is_live = False
+        self._edit_live_ended = False
+        #: The list's key (``_RouteRecord.key``) the frame shown was drawn with.
+        self._edit_drawn_key: tuple[Any, ...] | None = None
+        #: Live's title and layers, kept for the visit and the list they were made for.
+        self._edit_live_of: (
+            tuple[FieldVisit, RouteResult | None, str, list[Overlay]] | None
+        ) = None
+        self._edit_times: list[tuple[float, float, float]] = []
+        self._edit_timed: int | None = None
+        self._edit_map_key: tuple[Any, ...] | None = None
+        self._edit_map_of: tuple[Any, MapFlips, str] | None = None
+        self._choose_again_armed_s: float | None = None
+        self._monotonic: Callable[[], float] = time.monotonic
+        self.edit_map = ImageView(height_px=EDIT_MAP_PX, range_padding=0.0)
+        self.edit_map.figure.name = EDIT_MAP_NAME
+        self.edit_map.clear(TIME_TARGET)
+        self.field_line = _prose()
+        self.edit_problems_line = _prose()
+        self.time_line = _prose()
+        self.light_line = _prose()
+        self.edit_focus_line = _prose()
+        _say(self.edit_focus_line, FOCUS_LINE)
+
+        def button(label: str, action: str) -> Any:
+            made = pn.widgets.Button(
+                label=label, sizing_mode="stretch_width", css_classes=[EDIT_NAME]
+            )
+            made.on_click(
+                self._guarded(lambda event: self.on_action(action, shift=False))
+            )
+            return made
+
+        self.edit_buttons = {
+            "previous": button(EDIT_PREVIOUS_LABEL, "previous"),
+            "next": button(EDIT_NEXT_LABEL, "next"),
+            "delete": button(DELETE_LABEL, "delete"),
+            "add": button(ADD_LABEL, "add"),
+            "undo": button(UNDO_LABEL, "undo"),
+            "redo": button(REDO_LABEL, "redo"),
+            "retake": button(RETAKE_LABEL, "retake"),
+            "live": button(LIVE_LABEL, "live"),
+        }
+        self.nudge_step = pn.widgets.Select(
+            label=STEP_LABEL,
+            options={f"{step:g} um": step for step in NUDGE_STEPS_UM},
+            value=DEFAULT_NUDGE_UM,
+            sizing_mode="stretch_width",
+        )
+        self.edit_save_button = pn.widgets.Button(
+            label=SAVE_LABEL,
+            color="primary",
+            sizing_mode="stretch_width",
+            height=48,
+        )
+        self.back_button = pn.widgets.Button(
+            label=BACK_LABEL, sizing_mode="stretch_width", css_classes=[EDIT_NAME]
+        )
+        b = self.edit_buttons
+        self.edit_column = pn.Column(
+            self.edit_map.panel(),
+            self.field_line,
+            pn.Row(b["previous"], b["next"], sizing_mode="stretch_width"),
+            pn.Row(b["delete"], b["add"], sizing_mode="stretch_width"),
+            pn.Row(b["undo"], b["redo"], sizing_mode="stretch_width"),
+            pn.Row(b["retake"], b["live"], sizing_mode="stretch_width"),
+            self.nudge_step,
+            self.edit_problems_line,
+            self.time_line,
+            self.light_line,
+            self.edit_focus_line,
+            self.edit_save_button,
+            self.back_button,
+            width=CHOICE_LEFT_PX,
+            visible=False,
+        )
+        self.keys = KeyListener(keys=list(EDIT_KEYS))
+        self.keys.on_key(self._guarded(self.on_key))
+        self.walk_button.on_click(self._guarded(lambda event: self.on_walk()))
+        self.back_button.on_click(self._guarded(lambda event: self.on_back()))
+        self.edit_save_button.on_click(self._guarded(lambda event: self.on_button()))
+        self.edit_map.on_tap(self._guarded(self.on_map_tap))
+
+    def _edit_route(self) -> RouteResult | None:
+        """The list the editor walks: the proposal with the edits, as the last refresh read it (D3)."""
+        good = self._route_good
+        return None if good is None else good.result
+
+    def on_walk(self) -> None:
+        """*Look at the fields at the 40x*: the editor, and a visit of the first field of the well the select names (D1).
+
+        Read again on the server (FM-169): off the question, or with no usable list, nothing
+        opens. The session refuses the rest (a dry run, Live, an activity) in its words.
+        """
+        _status, _timeline, state = self._read()
+        self.refresh()
+        route = self._edit_route()
+        if state.screen != "choice" or route is None or not route.positions:
+            self._warn(NOT_AT_THE_FIELDS)
+            return
+        well = self._choice_well
+        first = next((p for p in route.positions if p.well == well), route.positions[0])
+        self._editing = True
+        self._edit_frame = None
+        self._edit_live_of = None
+        self._edit_times = []
+        self._edit_timed = None
+        self._edit_map_key = None
+        self.image_view.clear(TIME_TARGET)
+        self._ask(lambda: self.page.visit_field(first.name))
+        self.tick()
+
+    def on_back(self) -> None:
+        """*Back to the band* (``Escape``): the choice's column and picture again, nothing lost (D1)."""
+        self._leave_the_editor()
+        self.tick()
+
+    def _leave_the_editor(self) -> None:
+        self._editing = False
+        self._edit_frame = None
+        self._edit_live_of = None
+        self._edit_map_key = None
+        self._choice_drawn = None
+        self.edit_column.visible = False
+
+    def _ask(self, call: Callable[[], None]) -> None:
+        """Make one of the session's calls; a refusal it said on the strip, with nothing started, is said on the warning line too."""
+        ended = self.page.activities_ended
+        call()
+        status = self.page.status()
+        if (
+            status.running is None
+            and self.page.activities_ended == ended
+            and status.outcome
+        ):
+            self._warn(status.outcome)
+
+    def on_key(self, press: KeyPress) -> None:
+        """A key of D9's table: its action, in the editor only (D9)."""
+        action = EDIT_KEYS.get(press.key)
+        if action is None or not (self._editing and self._shown == "choice"):
+            return
+        self.on_action(action, shift=press.shift)
+
+    def on_action(self, action: str, *, shift: bool) -> None:
+        """One action of the table, from a key or a button: dropped while a field goes (D9)."""
+        if not self._editing:
+            return
+        if action == "back":
+            self.on_back()
+            return
+        status = self.page.status()
+        if status.running == FIELD_ACTIVITY:
+            visit = self.page.field_visit()
+            going = (visit.name if visit is not None else None) or "the field"
+            self._warn(BUSY.format(name=going))
+            return
+        if action == "live":
+            self.page.live(not self.page.is_live)
+            return
+        route = self._edit_route()
+        visit = self.page.field_visit()
+        if route is None:
+            self._warn(NOT_AT_THE_FIELDS)
+            return
+        name = None if visit is None else visit.name
+        if action in ("next", "previous"):
+            target = _neighbour(route, visit, forward=action == "next")
+            if target is not None:
+                self._ask(lambda: self.page.visit_field(target))
+        elif action == "delete":
+            if name is None:
+                self._warn(OFF_FIELD)
+                return
+            self._ask(lambda: self.page.delete_field(name))
+        elif action == "add":
+            self._ask(self.page.add_field_here)
+        elif action in ("left", "right", "up", "down"):
+            if name is None:
+                self._warn(OFF_FIELD)
+                return
+            step = float(self.nudge_step.value) * (SHIFT_STEPS if shift else 1)
+            dx, dy = nudge_delta(
+                cast("Side", action), step, matrix=route.matrix_um_per_px
+            )
+            self._ask(lambda: self.page.recentre_field(name, dx, dy, frame_number=None))
+        elif action == "undo":
+            self._ask(self.page.undo_field_edit)
+        elif action == "redo":
+            self._ask(self.page.redo_field_edit)
+        elif action == "retake":
+            self._ask(self.page.retake_field)
+        self.tick()
+
+    def _on_image_tap(self, x: float, y: float) -> None:
+        """The image's tap: the editor's frame in the editor, the well's mosaic elsewhere (D8)."""
+        if self._editing and self._shown == "choice":
+            self.on_frame_tap(x, y)
+        else:
+            self.on_mosaic_tap(x, y)
+
+    def on_frame_tap(self, x: float, y: float) -> None:
+        """A click in the 40x frame: that point becomes the field's centre (D8).
+
+        One matrix for the editor's geometry, the proposal's: a frame of another shape is shown,
+        and its clicks are refused (``SHAPE_DIFFERS``). The frame's number goes with the click,
+        so a click on a frame the stage has left is refused by the session (``FRAME_CHANGED``).
+        """
+        route = self._edit_route()
+        frame = self._edit_frame
+        visit = self.page.field_visit()
+        if route is None or frame is None or visit is None:
+            return
+        if self.page.status().running == FIELD_ACTIVITY:
+            self._warn(BUSY.format(name=visit.name or "the field"))
+            return
+        # A Live frame is drawn in the editor (D11) but an edit is made on the visit's frame
+        # only: say so in the editor's words rather than the session's FRAME_CHANGED, whose
+        # "click on the new one" points at a frame that is not there.
+        if self.page.is_live:
+            self._warn(END_LIVE_FIRST)
+            return
+        if self._edit_frame_is_live:
+            self._warn(LIVE_FRAME_CLICK)
+            return
+        height, width = frame.image.shape
+        if (height, width) != route.image_shape_px:
+            self._warn(
+                SHAPE_DIFFERS.format(
+                    h=height,
+                    w=width,
+                    H=route.image_shape_px[0],
+                    W=route.image_shape_px[1],
+                )
+            )
+            return
+        name = visit.name
+        if name is None:
+            self._warn(OFF_FIELD)
+            return
+        scale = frame.pixel_size_um if frame.pixel_size_um > 0 else 1.0
+        # The view draws pixel ``c`` over ``[c, c + 1)``: its centre is ``c + 0.5``.
+        dx, dy = click_delta(
+            x / scale - 0.5,
+            y / scale - 0.5,
+            matrix=route.matrix_um_per_px,
+            image_shape_px=route.image_shape_px,
+        )
+        number = frame.number
+        self._ask(lambda: self.page.recentre_field(name, dx, dy, frame_number=number))
+        self.tick()
+
+    def on_map_tap(self, x: float, y: float) -> None:
+        """A click on the well's picture: a field visits it; off every field the stage goes there (D8)."""
+        drawn = self._edit_map_of
+        route = self._edit_route()
+        if not self._editing or drawn is None or route is None:
+            return
+        if self.page.status().running == FIELD_ACTIVITY:
+            visit = self.page.field_visit()
+            self._warn(BUSY.format(name=(visit.name if visit else None) or "the field"))
+            return
+        canvas, flips, well = drawn
+        stage_x, stage_y = picture_point(canvas, flips, x, y)
+        name = field_at(route, well, stage_x, stage_y)
+        if name is not None:
+            self._ask(lambda: self.page.visit_field(name))
+        else:
+            self._ask(lambda: self.page.visit_point(well, stage_x, stage_y))
+        self.tick()
+
+    def _edit_frame_tick(self) -> None:
+        """The frame tick in the editor: the visit's frame drawn when its number changes, and only then (D10, FM-145).
+
+        While Live goes, the newest frame is drawn instead, with the visit's layers: the
+        operator turns the stand's focus knob under it (D11), and on the rough stand the 40x
+        is sharp only near the plane (#1070), so a pane held on the visit's frame would be a
+        stale picture that nothing names as such. Once Live has ended, its last frame stays,
+        titled so (``LIVE_ENDED_TITLE``), until T takes the field's frame again.
+
+        Live's last frame is often one that no tick drew: Live's thread takes frames faster
+        than the tick, so one lands between the last tick and the end of Live. It is drawn
+        as Live's last frame all the same; otherwise the pane kept the Live title, with
+        Live ended, until T (#1135, met on Windows' CI).
+        """
+        visit = self.page.field_visit()
+        frame = self.page.frame()
+        if visit is None or frame is None:
+            return
+        drawn = self._edit_frame
+        if self.page.is_live:
+            if drawn is None or drawn.number != frame.number:
+                self._draw_edit_frame(visit, frame, live=True)
+            return
+        if (
+            drawn is not None
+            and self._edit_frame_is_live
+            and frame.number != visit.frame_number
+        ):
+            if not self._edit_live_ended or drawn.number != frame.number:
+                self._draw_edit_frame(visit, frame, live=True, ended=True)
+            return
+        # A frame drawn as Live's last one that turns out to be the visit's (T's frame, read
+        # before the visit named it) is drawn again as the field's.
+        if (
+            drawn is not None
+            and drawn.number == frame.number
+            and not self._edit_frame_is_live
+        ):
+            return
+        if visit.frame_number is None or frame.number != visit.frame_number:
+            return
+        self._draw_edit_frame(visit, frame)
+
+    def _draw_edit_frame(
+        self,
+        visit: FieldVisit,
+        frame: Frame,
+        *,
+        live: bool = False,
+        ended: bool = False,
+    ) -> None:
+        """The 40x frame with *Others* and *Allowed*, titled with the field and its state (D10), and the time (D13).
+
+        The title and the layers are the list's as the last refresh read it, which the frame
+        tick can run before: ``_draw_editor`` draws the frame again when the list changed since
+        (``_edit_drawn_key``), so that a field just moved does not stay *as proposed*.
+
+        A Live frame (``live``) is drawn with the same layers, its title says Live (``ended``:
+        that Live has ended), and it adds no key-to-image time: no key asked for it. Live keeps
+        its stride unless the view is enlarged, as on the focus screen (D15). Its title and
+        layers are made once per visit and list, not at each frame: the title reads the
+        document (``_proposal_positions``), which the frame tick must not do ten times a second
+        (FM-145).
+        """
+        self._edit_frame = frame
+        self._edit_frame_is_live = live
+        route = self._edit_route()
+        good = self._route_good
+        self._edit_drawn_key = None if good is None else good.key
+        if live:
+            self._edit_live_ended = ended
+            kept = self._edit_live_of
+            if kept is None or kept[0] is not visit or kept[1] is not route:
+                kept = (
+                    visit,
+                    route,
+                    self._field_title(route, visit),
+                    self._edit_layers(route, visit, frame),
+                )
+                self._edit_live_of = kept
+            words = LIVE_ENDED_TITLE if ended else LIVE_TITLE
+            self.image_view.show(
+                frame.image,
+                bit_depth=frame.bit_depth,
+                pixel_size_um=frame.pixel_size_um,
+                title=words.format(title=kept[2]),
+                max_side_px=STILL_MAX_SIDE_PX
+                if self.image_view.enlarge_toggle.value
+                else LIVE_MAX_SIDE_PX,
+                overlays=kept[3],
+            )
+            self._last_frame = frame
+            return
+        if self._edit_timed != frame.number:
+            self._edit_timed = frame.number
+            self._edit_times.append(
+                (self._monotonic() - visit.asked_s, visit.move_s, visit.frame_s)
+            )
+        overlays = self._edit_layers(route, visit, frame)
+        self.image_view.show(
+            frame.image,
+            bit_depth=frame.bit_depth,
+            pixel_size_um=frame.pixel_size_um,
+            title=self._field_title(route, visit),
+            max_side_px=STILL_MAX_SIDE_PX,
+            overlays=overlays,
+        )
+        self.image_view.set_overlays_visible({o.name for o in overlays})
+        self._last_frame = frame
+        _say(self.time_line, time_line(self._edit_times))
+
+    def _edit_layers(
+        self, route: RouteResult | None, visit: FieldVisit, frame: Frame
+    ) -> list[Overlay]:
+        """*Others* and *Allowed* in ``frame``'s pixels, around the visit (D10); none without a list."""
+        if route is None:
+            return []
+        scan = self._choice_scan_of()
+        geometry = None if scan is None else scan.geometry.get(visit.well)
+        good = self._route_good
+        edge = (
+            outline_of(geometry, margin_um=good.band_um)
+            if geometry is not None and good is not None
+            else []
+        )
+        shift = None if scan is None else self._list_offset(scan, route)[0]
+        return list(
+            frame_layers(
+                route,
+                visit,
+                shift,
+                edge,
+                pixel_size_um=frame.pixel_size_um,
+            )
+        )
+
+    def _field_title(self, route: RouteResult | None, visit: FieldVisit) -> str:
+        """D10's title: the field, its place in the list and its state."""
+        if route is None or visit.name is None:
+            return f"{visit.well}: {STATE_NOT_A_FIELD}"
+        names = [p.name for p in route.positions]
+        if visit.name not in names:
+            return f"{visit.name}: {STATE_NOT_A_FIELD}"
+        stop = route.positions[names.index(visit.name)]
+        proposal = {p.name: p for p in self._proposal_positions()}
+        before = proposal.get(visit.name)
+        if before is None:
+            state = STATE_ADDED
+        elif (before.x_um, before.y_um) != (stop.x_um, stop.y_um):
+            state = STATE_MOVED.format(
+                dx=stop.x_um - before.x_um, dy=stop.y_um - before.y_um
+            )
+        else:
+            state = STATE_PROPOSED
+        return FIELD_TITLE.format(
+            name=visit.name,
+            k=names.index(visit.name) + 1,
+            n=len(names),
+            well=visit.well,
+            state=state,
+        )
+
+    def _proposal_positions(self) -> tuple[Any, ...]:
+        """The selector's own stops, as the document holds them now (D2): what *moved* and *added* are told from."""
+        doc, _unreadable = self.page.session.document()
+        record = _route_record(doc)
+        if record is None:
+            return ()
+        try:
+            return RouteResult.model_validate(record.result).positions
+        except ValidationError:
+            return ()
+
+    def _draw_editor(
+        self,
+        status: PageStatus,
+        scan: Scan | None,
+        good: _RouteRecord | None,
+        flips: MapFlips,
+    ) -> None:
+        """The editor's column: the well's picture, the field's line and the lines under the buttons (D7, D10, D12)."""
+        route = None if good is None else good.result
+        visit = self.page.field_visit()
+        running = status.running == FIELD_ACTIVITY
+        for widget in (*self.edit_buttons.values(), self.back_button):
+            widget.disabled = False
+        self.edit_save_button.disabled = running or self._route_problem is not None
+        if route is None or scan is None:
+            _say(self.field_line, self._route_problem or "")
+            return
+        problems = field_problems(
+            route,
+            {w: g for w, g in scan.geometry.items()},
+            band_um=good.band_um if good is not None else 0.0,
+            exclude_centre_um=self._edit_bounds[1],
+        )
+        _say(self.edit_problems_line, problems_line(problems))
+        if visit is None:
+            _say(self.field_line, "")
+        elif visit.name is None:
+            _say(self.field_line, OFF_FIELD)
+        else:
+            names = [p.name for p in route.positions]
+            _say(
+                self.field_line,
+                FIELD_LINE.format(
+                    name=visit.name,
+                    k=names.index(visit.name) + 1 if visit.name in names else 0,
+                    n=len(names),
+                    well=visit.well,
+                )
+                + (f"; {visit.problem}" if visit.problem else ""),
+            )
+        if visit is not None:
+            _say(
+                self.light_line,
+                light_line(visit.channel, self.page.session.status().auto_shutter),
+            )
+        if not self._edit_times:
+            _say(self.time_line, TIME_TARGET)
+        # The frame tick may have drawn the visit's frame before this refresh read the list its
+        # visit changed (a move, a delete, an add): its title and layers are drawn again with it.
+        shown = self._edit_frame
+        if (
+            shown is not None
+            and visit is not None
+            and not self._edit_frame_is_live
+            and shown.number == visit.frame_number
+            and good is not None
+            and good.key != self._edit_drawn_key
+        ):
+            self._draw_edit_frame(visit, shown)
+        self._draw_edit_map(scan, route, problems, visit, flips, good)
+
+    def _draw_edit_map(
+        self,
+        scan: Scan,
+        route: RouteResult,
+        problems: tuple[FieldProblem, ...],
+        visit: FieldVisit | None,
+        flips: MapFlips,
+        good: _RouteRecord | None,
+    ) -> None:
+        """The well's picture with *Band*, *Fields* and *Stage*, drawn again when the list, the visit or the well changed, and only then (D10, FM-145)."""
+        well = visit.well if visit is not None and visit.well else self._choice_well
+        geometry = None if well is None else scan.geometry.get(well)
+        if well is None or geometry is None or good is None:
+            return
+        key = (
+            good.key,
+            well,
+            None if visit is None else (visit.name, visit.reached_um),
+            (flips.x, flips.y),
+        )
+        if key == self._edit_map_key:
+            return
+        self._edit_map_key = key
+        mosaics = self.page.mosaics()
+        shown = None if mosaics is None else mosaics.picture(well)
+        canvas = (
+            shown.canvas if shown is not None else canvas_of(geometry, EDIT_MAP_PX * 2)
+        )
+        grey = (
+            drawn_grey(shown, flips)
+            if shown is not None
+            else np.full(
+                (canvas.height_px, canvas.width_px), UNPLACED_GREY, dtype=np.uint8
+            )
+        )
+        stage = None
+        if visit is not None and visit.reached_um is not None:
+            shift = self._list_offset(scan, route)[0]
+            stage = (
+                visit.reached_um
+                if shift is None
+                else (visit.reached_um[0] - shift[0], visit.reached_um[1] - shift[1])
+            )
+        overlays = map_layers(
+            canvas,
+            flips,
+            geometry,
+            route,
+            problems,
+            well=well,
+            band_um=good.band_um,
+            current=None if visit is None else visit.name,
+            stage_um=stage,
+        )
+        self.edit_map.show(
+            grey,
+            bit_depth=8,
+            pixel_size_um=canvas.um_per_px,
+            title=well,
+            max_side_px=STILL_MAX_SIDE_PX,
+            stretch=False,
+            overlays=overlays,
+        )
+        self.edit_map.set_overlays_visible({o.name for o in overlays})
+        self._edit_map_of = (canvas, flips, well)
+
     # --- the choice screen (m5 §34) ----------------------------------------------------
 
     def _route_key_now(self) -> tuple[Any, ...] | None:
         """The key of the latest ``route`` record as the document holds it now, read on the server: what a press of *Save* compares with the choice the screen was drawn from (FM-169)."""
         doc, _unreadable = self.page.session.document()
-        record = doc.provider("route")
+        record = _route_record(doc)
         if record is None:
             return None
-        return (record.status, record.started_utc, record.finished_utc)
+        return (
+            record.status,
+            record.started_utc,
+            record.finished_utc,
+            _edits_key(doc),
+        )
 
     def on_choose_again(self) -> None:
         """*Choose again*: ``route`` again with the band typed, at the choice's question only (m5 §34 D4).
@@ -2719,8 +3413,26 @@ class ToolView:
         if typed == self._band_in_use() and self._route_problem is None:
             self._warn(BAND_SAME)
             return
+        # Edits of the fields go with the choice they were made on (m5 §36.2 D14): the first
+        # press says so and starts nothing, a second within ``CONFIRM_S`` throws them away. The
+        # count is read on the server; the session refuses again if edits came meanwhile.
+        edits, _unreadable = self.page.field_edits()
+        made = 0 if edits is None else len(edits.done)
+        drop = False
+        if made:
+            now = self._monotonic()
+            armed = self._choose_again_armed_s
+            if armed is None or now - armed > CONFIRM_S:
+                self._choose_again_armed_s = now
+                self._warn(CHOOSE_AGAIN_DROPS.format(n=made))
+                return
+            drop = True
+        self._choose_again_armed_s = None
         ended = self.page.activities_ended
-        self.page.choose_again(float(typed))
+        if drop:
+            self.page.choose_again(float(typed), drop_edits=True)
+        else:
+            self.page.choose_again(float(typed))
         status = self.page.status()
         if (
             status.running is None
@@ -2961,6 +3673,24 @@ class ToolView:
             self.choice_layers.visible = False
         if screen == "choice":
             self._draw_band(status, counts)
+        if screen == "choice" and self._editing:
+            # The editor's right half is the 40x frame (m5 §36.2 D1): no select, no toggle of the
+            # choice's picture, and the picture is drawn again on the way back.
+            for widget in (
+                self.choice_well,
+                self.choice_layers,
+                self.shift_switch,
+                self.shift_edge,
+                self.shift_applied,
+            ):
+                widget.visible = False
+            # The choice picture's legend and zoom hint name its colours and its pixels, none of
+            # which the 40x frame has (found by /ui-check's `tool-edit`); drawn again on the way back.
+            for line in (self.legend_line, self.zoom_hint, self.shift_words):
+                _say(line, "")
+            self._choice_drawn = None
+            self._draw_editor(status, scan, good, flips)
+            return
         if picture and shift_view:
             self._draw_shift_picture(scan, good, flips)
         elif picture:
@@ -3589,12 +4319,13 @@ class ToolView:
         self._route_problem = problem
         cells = doc.provider("cells")
         self._cells_stamp = None if cells is None else cells.finished_utc
-        record = doc.provider("route")
+        self._edit_bounds = proposal_bounds(doc)
+        record = _route_record(doc)
         if record is None:
             self._route = None
             self._route_good = None
             return
-        read = _RouteRecord.of(record, result)
+        read = _RouteRecord.of(record, result, doc)
         self._route = read
         if result is not None:
             self._route_good = read
@@ -3751,8 +4482,12 @@ class ToolView:
         picture = self._choice_picture_shown(screen, status)
         # The choice screen's column is shown in place of the screens' own (D9): a visibility
         # switch, never a width changed on a live column (§30.8.1).
+        if screen != "choice" and self._editing:
+            # The question was answered (Save, another tab) or left: the editor goes with it.
+            self._leave_the_editor()
         self.left.visible = screen != "choice"
-        self.choice_column.visible = screen == "choice"
+        self.choice_column.visible = screen == "choice" and not self._editing
+        self.edit_column.visible = screen == "choice" and self._editing
         self.plate_screen.visible = screen == "plate"
         self.ended_screen.visible = screen == "ended"
         self.done_screen.visible = screen == "done"
@@ -4457,6 +5192,9 @@ class ToolView:
         (or a field's frame) it returns before it reads one and leaves the number seen alone:
         coming back to *Frames* draws a frame taken meanwhile, by the same rule (D46).
         """
+        if self._editing and self._shown == "choice":
+            self._edit_frame_tick()
+            return
         if self._shown not in ("focus", "going", "marks") or self._right != "frames":
             return
         frame = self.page.frame()

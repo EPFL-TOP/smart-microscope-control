@@ -52,6 +52,8 @@ __all__ = [
     "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
     "AskText",
+    "FieldEdit",
+    "FieldEdits",
     "Mark",
     "MosaicField",
     "ReadRecord",
@@ -64,6 +66,7 @@ __all__ = [
     "WellMosaicRecord",
     "append_recipe_event",
     "mark_number",
+    "write_field_edits",
     "write_marks",
     "write_mosaic",
     "write_stage",
@@ -392,6 +395,72 @@ def mark_number(mark: Mark) -> int:
     return int(digits)
 
 
+#: The kinds of a hand edit of the fields (m5 §36.2 D2).
+FieldEditKind = Literal["delete", "move", "add"]
+
+
+class FieldEdit(BaseModel):
+    """One hand edit of the 40x fields the selector proposed (m5 §36.2 D2).
+
+    Every point is in **the stops' frame**, the 10x scan's stage frame in which the
+    selector placed the fields: the list adds the shift to them once, at the export
+    (FM-207). A ``delete`` keeps where the field was (``from_um``), a ``move`` both ends,
+    an ``add`` where it is and the field it follows (``after``, ``None`` for the end of
+    the list), so the difference between the proposal and the list can be read later.
+    A shape the kind does not have is refused: a reader that sees ``to_um`` on a delete
+    could not tell which point the field is at.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    kind: FieldEditKind
+    name: str = Field(min_length=1)
+    well: str = Field(min_length=1)
+    utc: AwareDatetime
+    from_um: tuple[float, float] | None = None
+    to_um: tuple[float, float] | None = None
+    after: str | None = None
+
+    @model_validator(mode="after")
+    def _the_shape_of_its_kind(self) -> FieldEdit:
+        wants = {
+            "delete": (True, False),
+            "move": (True, True),
+            "add": (False, True),
+        }[self.kind]
+        has = (self.from_um is not None, self.to_um is not None)
+        if has != wants:
+            raise ValueError(
+                f"a {self.kind} edit has "
+                f"{'a' if wants[0] else 'no'} from_um and {'a' if wants[1] else 'no'} "
+                f"to_um, got from_um={self.from_um!r}, to_um={self.to_um!r}"
+            )
+        if self.after is not None and self.kind != "add":
+            raise ValueError(
+                f"only an add edit names the field it follows, not a {self.kind}"
+            )
+        return self
+
+
+class FieldEdits(BaseModel):
+    """The user's edits of one proposal of the fields, kept apart from it (m5 §36.2 D2).
+
+    ``proposal`` names the ``route`` record the edits were made on, so that edits of
+    another choice of the fields are never applied to this one (``fields-edit`` refuses
+    them). ``done`` holds the edits in the order made, ``undone`` the ones undone, the
+    next to redo last. ``added_given`` is the largest number given to an added field
+    per well: an undone add leaves its number taken, so a name never designates two
+    places in one document.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    proposal: ReadRecord
+    done: tuple[FieldEdit, ...] = ()
+    undone: tuple[FieldEdit, ...] = ()
+    added_given: dict[str, int] = {}
+
+
 def _well_sort_key(well: str) -> tuple[int, str, int, str]:
     # The row's letters (a longer row name, AA, comes after Z), then the column's number as an
     # integer, so A2 comes before A10; a name that is not letters and digits keeps a stable
@@ -469,6 +538,9 @@ class RunDocument(BaseModel):
     #: The largest number each well's marks were ever given (D23), so that a removed mark's
     #: name is never given again: ``write_marks`` keeps it.
     marks_given: dict[str, int] = {}
+    #: The user's edits of the 40x fields the selector proposed (m5 §36.2 D2), written only
+    #: by ``write_field_edits``; ``None`` for a document whose fields were never edited.
+    field_edits: FieldEdits | None = None
     #: The ``well-objects`` attempt whose objects were written as marks (§4.4 D47), written
     #: only by ``write_proposed_marks``; ``None`` until a proposal was adopted.
     marks_proposed_from: str | None = None
@@ -491,6 +563,8 @@ class RunDocument(BaseModel):
             data.pop("marks", None)
         if not self.marks_given:
             data.pop("marks_given", None)
+        if self.field_edits is None:
+            data.pop("field_edits", None)
         if self.marks_proposed_from is None:
             data.pop("marks_proposed_from", None)
         return data
@@ -805,6 +879,28 @@ def _write_marks(
     if proposed_from is not None:
         update["marks_proposed_from"] = proposed_from
     written = current.model_copy(update=update)
+    _write_document(path, written)
+    return written
+
+
+def write_field_edits(path: Path, edits: FieldEdits | None) -> RunDocument:
+    """Make ``edits`` the document's field edits and replace the file atomically (m5 §36.2 D2).
+
+    Read fresh and written as ``write_marks`` writes (FM-38), so the stages, the timeline
+    and the marks another writer added meanwhile survive: the session writes an edit while
+    the recipe waits at its question and stamps its timeline. ``None`` removes the edits
+    (*Choose again* that throws them away, D14), and the file is then written as before
+    any edit (FM-107).
+
+    Returns:
+        The document that was written.
+
+    Raises:
+        RunDocumentError: The document cannot be read (it is left as it is, and never
+            replaced) or the file cannot be written.
+    """
+    current = RunDocument.load_or_new(path)
+    written = current.model_copy(update={"field_edits": edits})
     _write_document(path, written)
     return written
 

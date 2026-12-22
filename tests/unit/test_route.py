@@ -1518,3 +1518,57 @@ def test_first_overlap_in_blocks_of_one_row_equals_one_block(
 
     assert whole is not None
     assert algorithm.first_overlap(centres, **kwargs) == whole  # type: ignore[arg-type]
+
+
+def test_overlapping_pairs_names_every_pair_and_first_overlap_is_its_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Three fields in a row, 0.6 frame apart along the width: 0-1 and 1-2
+    # overlap, 0-2 are 1.2 frames apart and do not. Two pairs, not one.
+    row = [(0.0, 0.0), (60.0, 0.0), (120.0, 0.0)]
+    assert algorithm.overlapping_pairs(row, matrix=UPRIGHT, image_shape_px=FRAME) == (
+        (0, 1),
+        (1, 2),
+    )
+    # Pairs by `i` then `j`, as `first_overlap` reads them.
+    centres = [(0.0, 0.0), (0.0, 1000.0), (0.0, 1050.0), (50.0, 0.0)]
+    assert algorithm.overlapping_pairs(
+        centres, matrix=UPRIGHT, image_shape_px=FRAME
+    ) == ((0, 3), (1, 2))
+    assert algorithm.overlapping_pairs([], matrix=UPRIGHT, image_shape_px=FRAME) == ()
+
+    generator = random.Random(7)
+    kwargs: dict[str, object] = {
+        "matrix": _matrix(1.1, 23.0, True),
+        "image_shape_px": (60, 80),
+    }
+    lists = [
+        [
+            (generator.uniform(-800.0, 800.0), generator.uniform(-800.0, 800.0))
+            for _ in range(generator.randint(0, 30))
+        ]
+        for _ in range(200)
+    ]
+    for points in lists:
+        pairs = algorithm.overlapping_pairs(points, **kwargs)  # type: ignore[arg-type]
+        first = algorithm.first_overlap(points, **kwargs)  # type: ignore[arg-type]
+        assert (pairs[0] if pairs else None) == first
+        assert list(pairs) == sorted(pairs)
+    # The same pairs in blocks of one row as in one block.
+    whole = [algorithm.overlapping_pairs(p, **kwargs) for p in lists]  # type: ignore[arg-type]
+    monkeypatch.setattr(algorithm, "_OVERLAP_BLOCK", 1)
+    assert [algorithm.overlapping_pairs(p, **kwargs) for p in lists] == whole  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("matrix", "shape"), CAMERAS)
+def test_fields_a_frame_apart_touch_and_do_not_overlap(
+    matrix: Matrix2, shape: tuple[int, int]
+) -> None:
+    width = float(shape[1])
+    origin: Point = (10.0, 20.0)
+    touching = _at_pixel_offset(matrix, shape, origin, width, 0.0)
+    overlapping = _at_pixel_offset(matrix, shape, origin, width - 0.01, 0.0)
+    kwargs: dict[str, object] = {"matrix": matrix, "image_shape_px": shape}
+
+    assert algorithm.overlapping_pairs([origin, touching], **kwargs) == ()  # type: ignore[arg-type]
+    assert algorithm.overlapping_pairs([origin, overlapping], **kwargs) == ((0, 1),)  # type: ignore[arg-type]

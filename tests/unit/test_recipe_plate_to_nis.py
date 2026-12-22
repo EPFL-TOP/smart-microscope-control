@@ -199,8 +199,9 @@ def test_version_10_measures_each_wells_plane_before_the_map() -> None:
     # version 8 stops between the fields and the list for the operator to check them (§34 D1);
     # version 9 asks for the focus at the scan objective before its check and the shift
     # (§30.14 D71): the turn lands Z away from the 40x's plane of cells; version 10 takes
-    # each well's plane as an offset before the map's scan (§30.13 D69).
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 10)
+    # each well's plane as an offset before the map's scan (§30.13 D69); version 11 runs
+    # fields-edit before nis-export, so the list carries the edits made at the 40x (§36 D4).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 11)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
@@ -253,7 +254,7 @@ def test_version_10_measures_each_wells_plane_before_the_map() -> None:
         ("cells",),
         ("route",),
         ("Ask",),
-        ("nis-export",),
+        ("fields-edit", "nis-export"),
     ]
     turns = [
         a for step in PLATE_TO_NIS.steps for a in step.actions if isinstance(a, Turn)
@@ -412,6 +413,31 @@ def test_fields_runs_low_mag_survey_at_the_scan_objective_with_the_wall_margin_a
     # Closed on a usable route record.
     assert step.closed(_facts()) is not None
     assert step.closed(_facts(document=_document(_record("route")))) is None
+
+
+def test_export_runs_fields_edit_then_nis_export() -> None:
+    # m5 §36 D4: the list nis-export writes is the latest provider of `route`, which
+    # fields-edit makes of the proposal and the edits; with no edit, the proposal.
+    step = _step("export")
+    assert [a.plugin for a in step.actions if isinstance(a, Run)] == [
+        "fields-edit",
+        "nis-export",
+    ]
+    assert all(isinstance(a, Run) for a in step.actions)
+    assert PLATE_TO_NIS.version == 11
+
+
+def test_a_failed_fields_edit_reopens_neither_the_fields_nor_the_choice() -> None:
+    # The steps close on the proposal: a fields-edit that failed at `export` (edits made on
+    # another choice) must not run `route` again over the operator's edits.
+    failed = _record(
+        "fields-edit", minute=5, status=StageStatus.failed, provides="route"
+    )
+    document = _document(_record("route", minute=1), failed)
+    assert _facts(document=document).unusable("route") is not None
+    for key in ("fields", "choice"):
+        assert _step(key).closed(_facts(document=document)) is None
+        assert _step(key).closed(_facts(document=_document(failed))) is not None
 
 
 def test_the_choice_step_asks_between_fields_and_export() -> None:
@@ -861,7 +887,7 @@ def test_plate_to_nis_declares_both_objectives_the_holder_and_an_autofocus_that_
         HOLDER_CENTRE,
         AUTOFOCUS_HOLDS,
     )
-    assert PLATE_TO_NIS.version == 10
+    assert PLATE_TO_NIS.version == 11
 
 
 SCAN_STEPS = ("scan-objective", "focus-scan", "calibrate-scan")

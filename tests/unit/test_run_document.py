@@ -23,6 +23,8 @@ from smc.run import (
     RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
     AskText,
+    FieldEdit,
+    FieldEdits,
     Mark,
     MosaicField,
     ReadRecord,
@@ -34,6 +36,7 @@ from smc.run import (
     WellMosaicRecord,
     append_recipe_event,
     ordered_marks,
+    write_field_edits,
     write_marks,
     write_mosaic,
     write_proposed_marks,
@@ -1561,6 +1564,111 @@ def test_two_marks_of_one_name_are_refused_and_nothing_is_written(
     with pytest.raises(RunDocumentError, match="two marks are named B2_1"):
         write_marks(path, [_mark("B2_1"), _mark("B2_1")])
     assert path.read_bytes() == before
+
+
+# --- the field edits (m5 §36.2 D2) ---------------------------------------------------------
+
+
+def _edits(*done: FieldEdit, given: dict[str, int] | None = None) -> FieldEdits:
+    return FieldEdits(
+        proposal=ReadRecord(plugin="route", attempt="r1"),
+        done=done,
+        added_given=given or {},
+    )
+
+
+def _delete(name: str = "B2_0001") -> FieldEdit:
+    return FieldEdit(kind="delete", name=name, well="B2", utc=T0, from_um=(1.0, 2.0))
+
+
+def test_a_document_with_no_field_edits_is_written_as_before(tmp_path: Path) -> None:
+    # An older smc refuses a key it does not know (FM-107): a document whose fields were
+    # never edited, or whose edits were thrown away, has no key `field_edits`.
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    write_marks(path, [_mark("B2_1")])
+    before = path.read_bytes()
+    assert "field_edits" not in json.loads(before)
+
+    write_field_edits(path, _edits(_delete()))
+    stored = json.loads(path.read_text(encoding="ascii"))
+    assert stored["field_edits"]["done"][0]["kind"] == "delete"
+    assert stored["schema_version"] == SCHEMA_VERSION == 1
+
+    write_field_edits(path, None)
+    assert path.read_bytes() == before
+
+
+def test_write_field_edits_keeps_the_stages_the_timeline_and_the_marks_written_meanwhile(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    write_field_edits(path, _edits(_delete()))
+    # Other writers, after the edits: the edits survive their writes...
+    write_stage(path, _record("b", minute=1))
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+    write_mosaic(path, _mosaic("B2"))
+    write_marks(path, [_mark("B2_1")])
+    loaded = RunDocument.load(path)
+    assert loaded.field_edits == _edits(_delete())
+    # ... and theirs survive the edits'.
+    moved = FieldEdit(
+        kind="move",
+        name="B2_0002",
+        well="B2",
+        utc=T0,
+        from_um=(0.0, 0.0),
+        to_um=(5.0, -5.0),
+    )
+    written = write_field_edits(path, _edits(_delete(), moved, given={"B2": 2}))
+    loaded = RunDocument.load(path)
+    assert loaded == written
+    assert set(loaded.stages) == {"a", "b"}
+    assert loaded.recipe is not None
+    assert [m.well for m in loaded.mosaics] == ["B2"]
+    assert [m.name for m in loaded.marks] == ["B2_1"]
+    assert loaded.field_edits is not None
+    assert loaded.field_edits.done[1].to_um == (5.0, -5.0)
+    assert loaded.field_edits.added_given == {"B2": 2}
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {"kind": "delete"},
+        {"kind": "delete", "from_um": (0.0, 0.0), "to_um": (1.0, 1.0)},
+        {"kind": "delete", "from_um": (0.0, 0.0), "after": "B2_0001"},
+        {"kind": "move", "from_um": (0.0, 0.0)},
+        {"kind": "move", "to_um": (0.0, 0.0)},
+        {"kind": "move", "from_um": (0.0, 0.0), "to_um": (1.0, 1.0), "after": "x"},
+        {"kind": "add", "from_um": (0.0, 0.0), "to_um": (1.0, 1.0)},
+        {"kind": "add"},
+        {"kind": "add", "to_um": (float("nan"), 0.0)},
+        {"kind": "copy", "to_um": (0.0, 0.0)},
+    ],
+)
+def test_a_field_edit_of_a_shape_its_kind_does_not_have_is_refused(
+    shape: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError):
+        FieldEdit(name="B2_0001", well="B2", utc=T0, **shape)
+
+
+def test_a_field_edit_of_each_kind_in_its_shape_is_accepted() -> None:
+    FieldEdit(kind="delete", name="B2_0001", well="B2", utc=T0, from_um=(0.0, 0.0))
+    FieldEdit(
+        kind="move",
+        name="B2_0001",
+        well="B2",
+        utc=T0,
+        from_um=(0.0, 0.0),
+        to_um=(1.0, 0.0),
+    )
+    FieldEdit(kind="add", name="B2_a001", well="B2", utc=T0, to_um=(1.0, 0.0))
+    FieldEdit(
+        kind="add", name="B2_a002", well="B2", utc=T0, to_um=(1.0, 0.0), after="B2_0001"
+    )
 
 
 # --- the marks of version 3: ticked, proposed, ordered (timelapse §4.4 D47, D48, D51) --------

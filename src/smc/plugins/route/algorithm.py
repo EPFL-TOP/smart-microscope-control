@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -49,6 +49,7 @@ __all__ = [
     "first_overlap",
     "held_counts",
     "order_route",
+    "overlapping_pairs",
     "path_length_um",
 ]
 
@@ -358,6 +359,45 @@ def first_overlap(
     Raises:
         ValueError: The matrix cannot be inverted (``pixel_of_stage``' refusal).
     """
+    for pairs in _overlap_blocks(centres, matrix=matrix, image_shape_px=image_shape_px):
+        if pairs:
+            return pairs[0]
+    return None
+
+
+def overlapping_pairs(
+    centres: Sequence[Point],
+    *,
+    matrix: Matrix2,
+    image_shape_px: tuple[int, int],
+) -> tuple[tuple[int, int], ...]:
+    """Every pair ``(i, j)``, ``i < j``, of fields that overlap, ordered by ``i`` then ``j``; touching is no overlap.
+
+    The field editor (m5 §36 D7) names every overlap a hand edit left, not the
+    first: three fields in a row 0.6 frame apart are two pairs. The comparison
+    is ``first_overlap``'s, block for block, so the first pair here is always
+    the one ``first_overlap`` returns.
+
+    Raises:
+        ValueError: The matrix cannot be inverted (``pixel_of_stage``' refusal).
+    """
+    found: list[tuple[int, int]] = []
+    for pairs in _overlap_blocks(centres, matrix=matrix, image_shape_px=image_shape_px):
+        found.extend(pairs)
+    return tuple(found)
+
+
+def _overlap_blocks(
+    centres: Sequence[Point],
+    *,
+    matrix: Matrix2,
+    image_shape_px: tuple[int, int],
+) -> Iterator[list[tuple[int, int]]]:
+    """The overlapping pairs block of rows by block of rows, each block's pairs in ``(i, j)`` order.
+
+    A generator, so that ``first_overlap`` stops at the first block that holds a
+    pair and never compares the rest.
+    """
     inverse = _inverse_of(matrix)
     height, width = image_shape_px
     xy = np.array(centres, dtype=np.float64).reshape(-1, 2)
@@ -376,10 +416,12 @@ def first_overlap(
             & (np.abs(d_row) < height - _TOUCH_PX)
             & (columns[None, :] > rows[:, None])
         )
-        if close.any():
-            i, j = np.unravel_index(int(close.argmax()), close.shape)
-            return (int(rows[i]), int(j))
-    return None
+        # `nonzero` walks the array in C order: rows (i) first, then columns (j).
+        ii, jj = np.nonzero(close)
+        yield [
+            (int(rows[i]), int(j))
+            for i, j in zip(ii.tolist(), jj.tolist(), strict=True)
+        ]
 
 
 def order_route(points: Sequence[Point], *, start: int) -> list[int]:

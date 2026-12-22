@@ -278,6 +278,7 @@ def test_the_six_plugins_that_never_drive_the_stand_are_the_offline_ones() -> No
     assert offline == [
         "cells",
         "density",
+        "fields-edit",
         "nis-export",
         "report",
         "route",

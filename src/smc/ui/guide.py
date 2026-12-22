@@ -3352,6 +3352,7 @@ TOOL_TITLES: Mapping[str, str] = {
     "plate-check": "Plate check",
     "well-planes": "Focus each well",
     "timelapse": "Time-lapse",
+    "fields-edit": "The fields edited at the 40x",
     # timelapse §4.4 D45 (#1068): the proposal of the objects of each well.
     "well-objects": "Find the objects",
 }
