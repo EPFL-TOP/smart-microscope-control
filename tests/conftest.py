@@ -16,7 +16,10 @@ Two kinds of test exist here (ADR-0005):
   default. They run only at a microscope: ``pytest -m hardware --profile X``.
 
 ``pytest_plugins`` is only allowed in this top-level conftest; ``pytester``
-runs the plugin's own tests (``test_testing_fixtures.py``).
+runs the plugin's own tests (``test_testing_fixtures.py``). ``page_leaks``
+(``tests/page_leaks.py``) is the guard that no Panel server or page session
+outlives its test (#1083, FM-359); it is a module of ``tests/`` that a test of its own
+loads into an inner pytest run (``test_page_leaks.py``).
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ if TYPE_CHECKING:
     from smc.plugins.geometry import Matrix2
     from smc.plugins.slots import CameraCalibration
 
-pytest_plugins = ["smc.testing.fixtures", "pytester"]
+pytest_plugins = ["smc.testing.fixtures", "pytester", "page_leaks"]
 
 #: The Ti2-E at 10x, a camera at 180 degrees that is not mirrored (m3 §17.1, §19.1):
 #: the image's left is the stage's +X and its bottom the stage's +Y.
