@@ -402,6 +402,9 @@ DONE_FALLBACK = "The recipe is done."
 RECIPE_LABEL: Final = "Recipe"
 RECIPE_LINE: Final = "Recipe: {title}"
 RECIPE_SELECT_NAME = "smc-tool-recipe"
+#: The width of the recipe select, and of the line that takes its place once the first stamp
+#: fixes the recipe (m5 §38 D3.2).
+RECIPE_SELECT_PX = 300
 #: The done screen's link to the time-lapse's root companion (timelapse D33).
 COMPANION_LABEL: Final = "Time-lapse companion (for Fiji)"
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
@@ -670,9 +673,9 @@ def _prose(text: str = "", **kwargs: Any) -> TextPane:
     ``<pre>`` of Panel's ``Str`` is monospace by the browser's default.
     """
     styles = {**_WRAP_STYLES, **kwargs.pop("styles", {})}
+    kwargs.setdefault("sizing_mode", "stretch_width")
     return TextPane(
         text,
-        sizing_mode="stretch_width",
         styles=styles,
         stylesheets=[_PROSE_SHEET],
         **kwargs,
@@ -1409,10 +1412,14 @@ class ToolView:
             label=RECIPE_LABEL,
             options={recipe.title: recipe.name for recipe in RECIPES},
             value=page.recipe().name,
-            width=300,
+            width=RECIPE_SELECT_PX,
             css_classes=[RECIPE_SELECT_NAME],
         )
-        self.recipe_line = _prose(align="end")
+        # The select's own width, so that *Plate* and *Clear the wells* keep their places when the
+        # line takes the select's (m5 §38 D3.2, F3): a stretched line pushed them to the right edge.
+        self.recipe_line = _prose(
+            align="end", width=RECIPE_SELECT_PX, sizing_mode="fixed"
+        )
         self.recipe_line.visible = False
         # The page's plate is a placeholder until something names it: the list says so, and
         # choosing the plate it already shows is a change from the placeholder entry.

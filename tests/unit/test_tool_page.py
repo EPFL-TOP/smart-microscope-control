@@ -9107,6 +9107,32 @@ def test_the_going_screen_and_a_stand_that_lacks_something_have_no_primary_butto
     assert primary_buttons(lacking) == []
 
 
+def test_the_plate_row_keeps_its_widths_after_the_first_stamp(page: PlatePage) -> None:
+    # m5 §38 D3.2 (#1072, F3): the recipe select gives way to a line of its own width, so *Plate*
+    # and *Clear the wells* stay where the operator found them (a stretched line pushed them to
+    # the window's right edge, and *Clear the wells* was cut there).
+    view = shown(page)
+    row = view.plate_screen.objects[2]
+    assert isinstance(row, pn.Row)
+    order = [view.recipe_select, view.recipe_line, view.plate_select, view.clear_button]
+    assert list(row.objects) == order
+    assert view.recipe_select.visible
+    assert not view.recipe_line.visible
+    widths = [item.width for item in order]
+    assert widths == [tool_page.RECIPE_SELECT_PX, tool_page.RECIPE_SELECT_PX, 200, 140]
+
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    update(view)
+
+    assert not view.recipe_select.visible
+    assert view.recipe_line.visible
+    assert list(row.objects) == order
+    assert [item.width for item in order] == widths
+    # A fixed width, never a stretch: the stretch is what pushed the two buttons away.
+    assert view.recipe_line.sizing_mode == "fixed"
+
+
 def test_the_strip_of_the_tool_has_no_position_and_is_the_pages_small_quiet_sans_serif(
     page: PlatePage,
 ) -> None:
