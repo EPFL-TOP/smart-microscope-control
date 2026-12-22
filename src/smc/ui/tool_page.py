@@ -63,7 +63,7 @@ import io
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal, cast
@@ -86,7 +86,7 @@ from smc.plugins.slots import (
     RouteResult,
     WallSide,
 )
-from smc.recipes import RECIPES, lacks_line, timeline_summary
+from smc.recipes import RECIPES, Recipe, lacks_line, timeline_summary
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
 from smc.recipes.plate_to_timelapse import (
     PLATE_TO_TIMELAPSE,
@@ -170,6 +170,8 @@ from smc.ui.look import (
     MODE_LOOK,
     NEUTRAL,
     QUIET,
+    RAIL_LEFT,
+    RAIL_PX,
     SMALL_EM,
     STEP_EM,
     TRANSITION,
@@ -222,12 +224,15 @@ from smc.ui.tool import (
     LIVE_ACTIVITY,
     MODE_WORDS,
     OPEN_THE_BENCH,
+    RailPart,
     RequestCard,
     ToolMode,
     ToolScreen,
     ToolState,
     lacks_card,
     progress_words,
+    rail_parts,
+    rail_words,
     request_card,
     short_folder,
     still_line,
@@ -685,8 +690,39 @@ def _say(pane: TextPane, text: str) -> None:
 MODE_CHIP_NAME = "smc-tool-mode"
 MODE_CHIP_PX = 210
 STATE_PANEL_NAME = "smc-tool-state-panel"
+#: The rail's CSS name (m5 §38 D2), and the class of the element inside it that holds its words,
+#: which ``/ui-check`` reads as ``rail:`` (a host's own text is empty: the words are in its shadow root).
+RAIL_NAME = "smc-tool-rail"
+RAIL_WORDS_NAME = "smc-tool-rail-words"
 #: The margin of each line of the card and of the working panel, ``(vertical, horizontal)`` px.
 CARD_LINE_MARGIN = (2, 10)
+
+
+def _rail_styles() -> dict[str, str]:
+    """The rail's whole ``styles`` dict: the same keys at every draw (FM-161)."""
+    return {"overflow": "hidden", "color": NEUTRAL}
+
+
+def _rail_html(words: str, parts: Sequence[RailPart], current: str) -> str:
+    """The rail's markup: its words on one line, whole in the element's ``title`` where the ellipsis cuts them, and under them one segment for each step (m5 §38 D2).
+
+    A done step is drawn in the done colour, the current one in ``current`` (the chip's colour),
+    and a step not reached in ``RAIL_LEFT``. The words are escaped, never markup (FM-139): a
+    recipe's step title is a recipe author's text. Every style is written out at every draw, so
+    that a segment that goes from ``now`` to ``done`` changes its colour with ``TRANSITION``.
+    """
+    colours = {"done": MODE_LOOK["done"][0], "now": current, "left": RAIL_LEFT}
+    segments = "".join(
+        '<span style="flex: 1 1 0; height: 6px; border-radius: 2px; '
+        f'background-color: {colours[part]}; transition: {TRANSITION};"></span>'
+        for part in parts
+    )
+    return (
+        f'<div class="{RAIL_WORDS_NAME}" title="{html.escape(words)}" '
+        f'style="font-size: {LEAD_EM}; white-space: nowrap; overflow: hidden; '
+        f'text-overflow: ellipsis;">{html.escape(words)}</div>'
+        f'<div style="display: flex; gap: 2px; margin-top: 3px;">{segments}</div>'
+    )
 
 
 def _chip_styles(mode: ToolMode) -> dict[str, str]:
@@ -843,6 +879,16 @@ class _StatePanel:
 def _unreadable_line(reason: str) -> str:
     """Why the run document could not be read, on one line: the words of the note under the button and of a press that is refused for it."""
     return " ".join(f"run document: {reason}".split())
+
+
+def _without_the_step_count(recipe: RecipeLine) -> str:
+    """The recipe's line as the going panel says it: its ``Step k of n, `` taken off, the step's title and the detail kept.
+
+    The rail says where the recipe is (m5 §38 D2); the line saying it again was the going
+    screen's alone. A line that does not start with the prefix (a recipe of a third party) is
+    said whole.
+    """
+    return recipe.text.removeprefix(f"Step {recipe.step} of {recipe.steps}, ")
 
 
 def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
@@ -1261,6 +1307,17 @@ class ToolView:
             styles=_chip_styles("waiting"),
             stylesheets=[_PROSE_SHEET],
             css_classes=[MODE_CHIP_NAME],
+        )
+        #: Where the recipe is, on every screen (m5 §38 D2): its words and one segment for each
+        #: step, after the chip in the header row. An HTML pane, not a text pane: no ``pre``
+        #: joins the panes, which ``/ui-check`` counts from the strip, the first of them.
+        self.rail = pn.pane.HTML(
+            "",
+            width=RAIL_PX,
+            align="center",
+            margin=(2, 10),
+            styles=_rail_styles(),
+            css_classes=[RAIL_NAME],
         )
         #: What the left column says first: the request card where smc asks, the working panel
         #: while the recipe runs (m5 §30.15 D99, D103). ``lead`` is left for the ended screen's
@@ -1814,6 +1871,7 @@ class ToolView:
         self.layout = pn.Column(
             pn.Row(
                 self.mode_chip,
+                self.rail,
                 self.strip,
                 self.resume_button,
                 self.stop_button,
@@ -4617,6 +4675,7 @@ class ToolView:
         mode = tool_mode(state, halted=status.halted)
         self.mode_chip.object = MODE_WORDS[mode]
         self.mode_chip.styles = _chip_styles(mode)
+        self._draw_rail(status, state, mode)
         screen = state.screen
         asked, text = self._asked()
         if self._lacks:
@@ -4640,7 +4699,7 @@ class ToolView:
                 else round(100 * progress.done / progress.total)
             )
             left.show_work(
-                status.recipe.text
+                _without_the_step_count(status.recipe)
                 if status.recipe is not None
                 else "Going on\N{HORIZONTAL ELLIPSIS}",
                 still_line(status.running, self._offline),
@@ -4650,6 +4709,62 @@ class ToolView:
         else:
             left.hide()
         other.hide()
+
+    def _draw_rail(self, status: PageStatus, state: ToolState, mode: ToolMode) -> None:
+        """The rail: where the recipe is, from the same status as the chip, drawn per tab (m5 §38 D2, FM-151).
+
+        Before the run document's first stamp the words name the recipe the page follows (the
+        select shows it) and its step count, and nothing says it has begun; after it, the step
+        is the recipe line's. A process that never ran the recipe (a restart in the middle of
+        it) has no line: the step is then read from where the document stands. The whole
+        ``styles`` dict is written at every draw (FM-161). A line out of range, or a recipe
+        this smc does not know, draws no rail: the words would be a guess, and the rail is not
+        worth a tick that fails.
+        """
+        timeline = self._timeline
+        recipe = self.page.recipe_for(timeline)
+        if recipe is None:
+            self.rail.visible = False
+            return
+        stamped = timeline is not None and bool(timeline.events)
+        line = status.recipe
+        done = state.screen == "done"
+        try:
+            if not stamped:
+                # The status's line may be an earlier document's: nothing of this one began.
+                step, steps, step_title = None, len(recipe.steps), ""
+            elif line is not None:
+                step, steps, step_title = line.step, line.steps, line.title
+            else:
+                step, steps, step_title = self._rail_step(recipe, state, status)
+            words = rail_words(recipe.title, steps, step, step_title, done=done)
+            parts = rail_parts(steps, step, done=done)
+        except ValueError:
+            self.rail.visible = False
+            return
+        self.rail.styles = _rail_styles()
+        self.rail.object = _rail_html(words, parts, MODE_LOOK[mode][0])
+        self.rail.visible = True
+
+    @staticmethod
+    def _rail_step(
+        recipe: Recipe, state: ToolState, status: PageStatus
+    ) -> tuple[int, int, str]:
+        """``(step, steps, step title)`` from where the document stands, for a process whose status holds no recipe line.
+
+        The state's next step is the one the recipe is at, its key said as words (the ended
+        screen's title does the same). A finished recipe is at its last step, a dry run's at the
+        step it ends after.
+        """
+        steps = len(recipe.steps)
+        keys = [step.key for step in recipe.steps]
+        if state.step is not None:
+            at = keys.index(state.step) + 1 if state.step in keys else 1
+            return at, steps, state.step.replace("-", " ")
+        ends = recipe.dry_run_ends_after
+        if status.dry_run and ends is not None and ends in keys:
+            return keys.index(ends) + 1, steps, ends.replace("-", " ")
+        return steps, steps, ""
 
     def _draw_recipe(self) -> None:
         """The recipe on the plate screen: the select while the run document holds no timeline, the line that says which recipe it follows after (timelapse D35).

@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import gc
+import html
 import io
 import json
 import logging
@@ -111,6 +112,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
+from smc.ui.look import RAIL_LEFT, RAIL_PX
 from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
@@ -8937,3 +8939,280 @@ def test_no_part_of_the_page_asks_for_more_room_than_the_stands_window_has(
         if (getattr(model, "min_width", None) or 0) > 1280
     ]
     assert wide == []
+
+
+# --- the rail (m5 §38 D2, #1072) -----------------------------------------------------------
+
+
+def _line(step: int, title: str, *, steps: int | None = None, text: str = "") -> Any:
+    """A recipe line as the session publishes it: ``Step k of n, <title>: <detail>`` unless ``text`` is given."""
+    count = len(KEYS) if steps is None else steps
+    return RecipeLine(
+        recipe=PLATE_TO_NIS.title,
+        step=step,
+        steps=count,
+        title=title,
+        text=text or f"Step {step} of {count}, {title}: scan\N{HORIZONTAL ELLIPSIS}",
+        asking=False,
+    )
+
+
+def _with_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, **changes: Any
+) -> dict[str, Any]:
+    """``page.status()`` says what ``changes`` say, and the dict it returns changes what it says next."""
+    real_status = page.status
+    said: dict[str, Any] = dict(changes)
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), **said)
+    )
+    return said
+
+
+def rail(view: ToolView) -> tuple[str, list[str]]:
+    """What the rail says and the colour of each of its segments, as the HTML a browser gets."""
+    markup = str(view.rail.object)
+    found = re.search(
+        rf'class="{tool_page.RAIL_WORDS_NAME}" title="[^"]*" style="[^"]*">(.*?)</div>',
+        markup,
+    )
+    assert found, markup
+    colours = re.findall(r"background-color: (#[0-9a-f]{6});", markup)
+    return html.unescape(found.group(1)), colours
+
+
+def test_the_rail_is_in_the_header_after_the_chip_and_is_no_text_pane(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    header = view.layout.objects[0]
+    assert isinstance(header, pn.Row)
+    assert header.objects[:3] == [view.mode_chip, view.rail, view.strip]
+    assert view.rail.css_classes == [tool_page.RAIL_NAME]
+    assert view.rail.width == RAIL_PX
+    # No `pre` joins the panes: `/ui-check` finds the strip as the first one.
+    assert isinstance(view.rail, pn.pane.HTML)
+    assert not isinstance(view.rail, TextPane)
+
+
+def test_the_rail_before_the_first_stamp_names_the_recipe_and_its_steps(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    words, colours = rail(view)
+    assert words == f"{PLATE_TO_NIS.title}: {len(KEYS)} steps"
+    assert colours == [RAIL_LEFT] * len(KEYS)
+    assert view.rail.visible
+
+    # The select's other recipe: the rail names it and counts its own steps (the line is not
+    # the status's: nothing was stamped, so nothing began).
+    view.recipe_select.value = PLATE_TO_TIMELAPSE.name
+    view.tick()
+
+    words, colours = rail(view)
+    n = len(PLATE_TO_TIMELAPSE.steps)
+    assert words == f"{PLATE_TO_TIMELAPSE.title}: {n} steps"
+    assert colours == [RAIL_LEFT] * n
+
+
+def test_a_line_left_by_an_earlier_document_says_nothing_before_the_first_stamp(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_line(page, monkeypatch, recipe=_line(9, "An earlier plate's step"))
+    view = shown(page)
+
+    words, colours = rail(view)
+    assert words == f"{PLATE_TO_NIS.title}: {len(KEYS)} steps"
+    assert colours == [RAIL_LEFT] * len(KEYS)
+
+
+def test_the_rail_follows_the_recipe_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    reach(page, "map")
+    stamp(page, "started", "map")
+    said = _with_line(
+        page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(9, "The map")
+    )
+    view = shown(page)
+
+    words, colours = rail(view)
+    assert words == "Step 9 of 17: The map"
+    # Eight steps done, the ninth in the chip's colour (the recipe works), eight to come.
+    working = MODE_COLOURS["working"]
+    assert colours == [MODE_COLOURS["done"]] * 8 + [working] + [RAIL_LEFT] * 8
+
+    said["recipe"] = _line(11, "The scan objective's focus")
+    view.tick()
+
+    words2, colours2 = rail(view)
+    assert words2 == "Step 11 of 17: The scan objective's focus"
+    assert colours2 == [MODE_COLOURS["done"]] * 10 + [working] + [RAIL_LEFT] * 6
+    assert words2 != words
+
+
+def test_the_current_segment_takes_the_chips_colour_where_smc_waits_and_where_it_stopped(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    _with_line(page, monkeypatch, recipe=_line(4, "The focus map"))
+    view = shown(page)
+
+    _words, colours = rail(view)
+    assert colours[3] == MODE_COLOURS["waiting"]
+
+    page.stop()
+    view.tick()
+
+    _words, colours = rail(view)
+    assert colours[3] == MODE_COLOURS["stopped"]
+
+
+def test_the_rail_on_the_done_screen_marks_every_step_done(page: PlatePage) -> None:
+    connect(page)
+    finish(page)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    # This process never ran the recipe: no line, and the document says where it stands.
+    words, colours = rail(view)
+    assert words == "Done: 17 of 17 steps"
+    assert colours == [MODE_COLOURS["done"]] * len(KEYS)
+
+
+def test_the_rail_after_a_dry_run_says_it_ended_after_its_step(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    for key in KEYS[: KEYS.index("map") + 1]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    _with_line(page, monkeypatch, dry_run=True, recipe=_line(9, "The map"))
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    words, colours = rail(view)
+    assert words == "Ended after step 9 of 17"
+    assert colours == [MODE_COLOURS["done"]] * 9 + [RAIL_LEFT] * 8
+
+
+def test_the_rail_of_a_process_that_never_ran_the_recipe_reads_where_the_document_stands(
+    page: PlatePage,
+) -> None:
+    # A restart in the middle of the recipe: the stamps are there, the status holds no line.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+
+    assert page.status().recipe is None
+    words, colours = rail(view)
+    at = KEYS.index("focus-map") + 1
+    assert words == f"Step {at} of {len(KEYS)}: focus map"
+    assert colours.count(MODE_COLOURS["waiting"]) == 1
+    assert colours.index(MODE_COLOURS["waiting"]) == at - 1
+
+
+def test_the_rail_of_a_dry_run_after_a_restart_still_ends_after_its_step(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    for key in KEYS[: KEYS.index("map") + 1]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    _with_line(page, monkeypatch, dry_run=True)
+    view = shown(page)
+
+    words, _colours = rail(view)
+    assert words == "Ended after step 9 of 17"
+
+
+def test_a_line_out_of_range_draws_no_rail_and_does_not_fail_the_tick(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    said = _with_line(page, monkeypatch, recipe=_line(4, "The focus map", steps=0))
+    view = shown(page)
+
+    assert not view.rail.visible
+
+    said["recipe"] = _line(4, "The focus map")
+    view.tick()
+
+    assert view.rail.visible
+    assert rail(view)[0] == "Step 4 of 17: The focus map"
+
+
+def test_a_timeline_of_a_recipe_this_smc_does_not_know_draws_no_rail(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    document = json.loads(page.run_doc.read_text(encoding="utf-8"))
+    document["recipe"]["recipe"] = "a-recipe-from-another-lab"
+    page.run_doc.write_text(json.dumps(document), encoding="utf-8")
+
+    view = shown(page)
+
+    assert not view.rail.visible
+
+
+def test_the_rail_says_a_recipe_authors_words_as_words(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    _with_line(page, monkeypatch, recipe=_line(4, '<b onclick="x()">a & "b"</b>'))
+    view = shown(page)
+
+    markup = str(view.rail.object)
+    assert "<b" not in markup
+    assert rail(view)[0] == 'Step 4 of 17: <b onclick="x()">a & "b"</b>'
+
+
+def test_the_rail_writes_its_whole_styles_dict_at_every_draw(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-161: a browser keeps an inline key that a changed dict dropped.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    first = dict(view.rail.styles)
+    view.rail.styles = {"color": "red"}
+
+    view.tick()
+
+    assert view.rail.styles == first
+    assert set(first) == set(tool_page._rail_styles())
+
+
+def test_the_going_headline_has_no_step_count(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rail says it; the step's title and the detail stay where they were.
+    connect(page)
+    reach(page, "map")
+    stamp(page, "started", "map")
+    _with_line(
+        page,
+        monkeypatch,
+        running=RUN_THE_RECIPE,
+        recipe=_line(
+            9,
+            "The focus map at Nikon 10X S Fluor",
+            text="Step 9 of 17, The focus map at Nikon 10X S Fluor: scan\N{HORIZONTAL ELLIPSIS}",
+        ),
+    )
+    view = shown(page)
+
+    assert headline(view) == (
+        "The focus map at Nikon 10X S Fluor: scan\N{HORIZONTAL ELLIPSIS}"
+    )
+    assert "Step 9 of 17" not in headline(view)
+    assert rail(view)[0] == "Step 9 of 17: The focus map at Nikon 10X S Fluor"
