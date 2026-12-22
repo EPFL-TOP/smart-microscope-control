@@ -1,14 +1,15 @@
 ---
 name: hardware-session
-description: Prepare a session at a real microscope (pre-flight checklist, exact commands, safety) and afterwards turn the raw log into a Hardware session report issue plus follow-up issues, tests and profile entries. Use before and after any visit to a stand.
+description: Prepare a session at a real microscope (pre-flight checklist, exact commands, safety), rehearse that checklist on the stand's rough demo before the visit, and afterwards turn the raw log into a Hardware session report issue plus follow-up issues, tests and profile entries. Use before and after any visit to a stand, and between them to rehearse.
 ---
 
 
-# /hardware-session <microscope> [before|during|after]
+# /hardware-session <microscope> [before|rehearse|during|after]
 
 Hardware is only ever driven by a **human present at the stand**. From a
 development machine you prepare and you write up; you never run
-`pytest -m hardware` or move an axis.
+`pytest -m hardware` or move an axis. `rehearse` runs on a rough demo stand,
+never on a real one (*Rehearse*).
 
 ## Before
 
@@ -300,6 +301,123 @@ Produce a one-page checklist for the operator:
     - A program of the vendor is named by its full path. Session 3's
       "MTBMonitor in the Start menu" led to *MTB2011 Configuration*, which
       edits the stand's description (F6).
+15. **The draft is checked before it is posted**: `.venv/bin/python
+    scripts/dev/rehearse.py check <draft>` reads the checklist for a command, an
+    option, a plugin or a plugin parameter, a screen, a recipe step or a variable
+    that the tool at the commit lacks, and its findings are fixed first. It needs
+    no rough stand, so a stand that has none gets it too. The checklist writes a
+    screen as ``the `choice` screen`` and a recipe step as ``step 12
+    (`calibrate-scan`)``: that is how the two checked classes are written. Ti2-E
+    session 6's `%W1%` and `smc -p nikon-ti2 doctor` are the two cases it was written
+    for, both met at the stand.
+16. **The note ends with its next step.** When `rehearse.py rough <stand>` prints a
+    profile, the last line is `Next: /hardware-session <stand> rehearse (rough
+    stand: <profile>), a fresh session after the last merge`. When it exits 3, the
+    last line is `no rough stand for <stand> yet: no rehearsal`.
+
+## Rehearse
+
+`/hardware-session <stand> rehearse` walks the checklist that `before` posted, on the
+stand's rough demo, before the visit. It finds what the tool at a commit cannot do: a
+command that is not there, a count or a text that changed, a screen that was renamed, a
+variable that no line sets. It cannot find what only the real devices do. **A rehearsal
+is never run at a stand and never replaces the pre-flight** (*Before* §3, §4, §12), and
+it is not run in a lane (`lane.py` stops at any `/hardware-session` step): it is a fresh
+session of the lead's, Sonnet, run **after `before` has posted its note and after the
+last merge**, so that it runs the code the visit will pull. It takes the stand's note
+only when that note ends on `Next: /hardware-session <stand> rehearse` (*Before* §16).
+
+1. **Isolate.** One worktree and its own `.venv` (`python scripts/dev/worktree.py
+   setup`), on `origin/main`: the rehearsal runs the code of `main`. Never on a
+   stand's PC, never with a real profile. Every `smc` line runs with
+   `SMC_PROFILE=<the profile `rehearse.py rough` prints>` exported, any `-p` /
+   `--profile` / `set SMC_PROFILE=` of the line replaced by it, `PYTHONUTF8=1`, and
+   the run folders under the scratchpad (`%S%` and `%SC%` become folders there, `\`
+   becomes `/`). `smc` is the worktree's `.venv/bin/smc`, and a Bash call is a fresh
+   shell, so the two variables are the prefix of each call: `SMC_PROFILE=<profile>
+   PYTHONUTF8=1 .venv/bin/smc z get`. Never `pytest -m hardware`.
+2. **Take the checklist and read it.** The script reads and checks and **never runs**:
+   a checklist is written for `cmd` on a Windows PC, and turning a line into one that
+   runs on the laptop is a judgement (which value, which label, which path), so the
+   session does it, line by line, and writes what it mapped in the verdict.
+   ```text
+   .venv/bin/python scripts/dev/rehearse.py rough <stand>
+   .venv/bin/python scripts/dev/rehearse.py fetch <stand> --out <scratchpad>/checklist.md
+   .venv/bin/python scripts/dev/rehearse.py check <scratchpad>/checklist.md
+   .venv/bin/python scripts/dev/rehearse.py lines <scratchpad>/checklist.md
+   ```
+   - `rough` prints the profile, by its file's name, which is what `SMC_PROFILE` and
+     `-p` take (exit 3: no rough stand, so no rehearsal: stop).
+   - `fetch` writes the newest `## Note (hardware session prep` of the stand's
+     session issue (#198 for the Ti2-E, #27 for the Observer 7; `--issue N` for
+     another) and prints its URL on stderr.
+   - `check` prints one finding for each line that names what the tool lacks, and
+     exits 1 when there is any. A finding is **failed** at once, whoever is wrong. Its
+     last line names the fences it read as output (a language that is not a shell's:
+     a `pwsh` fence is one) and says when it read nothing: read it, a clean answer
+     over a checklist it did not read is no answer.
+   - `lines` is what it read, as JSON: the ids the verdicts use (`L316`), their
+     sections and their kinds (`cli`, `python`, `pc`, `plumbing`, `unknown`; the
+     session classifies an `unknown` one). It reads fenced blocks and inline code
+     spans only: a command in a table cell or a screenshot is not in it, and the post
+     says how many lines the checklist has that it lacks, if the session can tell.
+3. **The CLI half.** Each line of kind `cli`, `python`, `pc` or `unknown`, in the
+   checklist's order, is run as written on the rough stand, with the values mapped.
+   A label, an absolute Z or an offset is a **value of the stand**: it is read on the
+   rough stand (`smc objective list`, `smc doctor`, `profiles/<the profile>.toml`)
+   and mapped, never copied. Two examples, measured on `demo-sample-rough` at
+   `ad91bda`: `smc objective set "2-Plan Fluor 10x" --confirm` is refused (`has no
+   position`: its labels are the demo's), and `smc z move 4150` is refused (`outside
+   the soft limits [-1000.0, 1000.0]`), because the rough stand's Z is the Ti2-E's
+   minus 4200 um (`smc.testing.rough_stand`, m1 §8 D13). There is no table of
+   mappings here: it would drift from the catalogue. A line of kind `plumbing` has no
+   verdict of its own: it is the session's translation.
+4. **The tool half**, through the page, as `/ui-check` drives it: `scripts/dev/ui_snap.py
+   --stand <the profile>`, once, in the background with its output in a file, and
+   waited for with the bounded call of `/develop` step 10. It takes about 12 minutes:
+   start it first and read the CLI lines while it runs. Each tool step of the checklist
+   is matched to the state that does it. A step that no state reaches is walked by a
+   Playwright script written for the occasion in the scratchpad, with `ui_snap.py`'s
+   helpers, and **its text is quoted in the post**, so that the lead reads what was
+   pressed. `ui_snap.py` serves only repository profiles with a fake stand, and the
+   bench with `--dry-run`: a real profile is never served. Where the tool has the
+   field editor (m5 §36), `before` writes its walk into the tool's section at the
+   question `choice` (next and previous, a recentre by a click, a delete, an add,
+   Save, then the Time line read), and the rehearsal walks it like any step.
+5. **Three verdicts, the words fixed.** Each numbered tool step and each line of kind
+   `cli`, `python`, `pc` or `unknown` has one:
+   - **passed**: the line ran as written, or with the mapped values the verdict
+     names, and gave what the checklist expects;
+   - **failed**: it ran and did not, or it names what does not exist; the output is
+     quoted;
+   - **needs the stand**, with its class, one of these and no other: (1) it reads or
+     changes the stand's PC or its vendor software (the Windows build, hotfixes, the
+     Ti2 SDK's folder, `sshd`, NIS-Elements, MTB, a `git pull` on that PC); (2) it is
+     a person's act (the plate on, the knob, the objective watched from the side, the
+     stand's own PFS button); (3) it is a value only the real devices give (an
+     offset's number, the duration of a move or a scan, a pixel size); (4) it is what
+     a known misbehaviour of the real stand does and no fake shows yet, with the open
+     issue named.
+
+   A line that is none of these and did not pass is **failed**, whoever is wrong: the
+   checklist, the tool, or a fake that is missing. The issue says which. **A count or
+   a text of smc's own output is read on the rehearsal's commit**, never excused as
+   the PC's: `smc run --list` printed 22 lines at `ad91bda` where session 10's note,
+   written at `152b028`, expected 20, so that line **failed** and the checklist is the
+   thing to correct.
+6. **The post and its issues.** `## Rehearsal (hardware session, <date>)` on the
+   issue that holds the checklist (the one `fetch` read): the note's URL and the commit
+   it names, the rough profile and the commit of `main` it ran on, one line `N lines: P
+   passed, F failed, S need the stand`, and the sentence that a rehearsal is not a
+   pre-flight. Then **Failed** (a table: line id, section, text, output, issue),
+   **Needs the stand** (line id, text, class and reason), **Passed** (the ids, one
+   line), and the findings of `check`. A rehearsal with nothing failed says so in its
+   first line. **One issue for each cause**, named by every failed line it explains:
+   `type: bug` when the tool or a fake is wrong, `type: chore` + `area: docs` when the
+   checklist is (it is corrected by the next `before`), the `scope:` label of the
+   stand, `priority: p1` when the line is in a step the visit's measure needs and
+   `p2` otherwise, `Refs` the issue of the post and #1054, the line and its output in
+   the body.
 
 ## During
 

@@ -185,7 +185,9 @@ the workflow below (`/adr` first when the brief names an open decision); and
 
 ## Hardware sessions
 
-Prepared with `/hardware-session`. Pre-flight: vendor software closed,
+Prepared with `/hardware-session`, and rehearsed on the stand's rough demo
+(`/hardware-session <stand> rehearse`, never at a stand, never in place of
+the pre-flight). Pre-flight: vendor software closed,
 `smc doctor --config <cfg>` passes, objective clearance checked. Everything
 learned is filed as a *Hardware session report* issue the same day, then
 turned into code, a profile entry, a test or a doc line.
@@ -209,7 +211,7 @@ take stock and list what to do next (it starts every cycle) · `/plan <issue>`
 write the executable plan · `/review <pr>` light review against the plan, the
 rules, the track of its paths and the adversarial review · `/lane <S|A><k>` run
 one lane of the Point, each step a fresh subagent · `/adr` propose a decision · `/hardware-session`
-prepare and write up a session at a stand · `/idea <issue> [check]` converge with
+prepare, rehearse and write up a session at a stand · `/idea <issue> [check]` converge with
 the lead on an idea before it is planned, then check it once it is built.
 Execution session: `/develop <issue>` implement one planned issue to a PR;
 it runs `/adversarial-review <issue>` before the PR, and `/ui-check` (the plate
