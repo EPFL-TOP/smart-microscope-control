@@ -100,7 +100,12 @@ every control lies against the window. Then the field editor at the 40x (m5 §36
 ``N`` in the browser, from Playwright's press to the frame's title naming the next field (the first
 press cold, the median of five more warm); ``tool-edit-moved`` presses ``N``, clicks 60 camera pixels
 right of the frame's centre, ``D``, ``A`` and walks back to the well's first field; ``tool-edit-620``
-reads the editor at 1280 x 620. Each reads the frame's title and the lines under the buttons.
+reads the editor at 1280 x 620. Each reads the frame's title, the editor's card and the lines under
+the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>`` and
+``rail: <words>`` (m5 §38, #1072): a page wider than its window is a finding of the summary, and
+the rail's words say where the recipe is. ``tool-folder-refused`` presses the suggestion button
+the refusal draws (``suggestion button:``, ``suggestion pressed:``), and ``tool-lacks`` reads the
+closing step of the card that names the recipe to choose instead.
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never

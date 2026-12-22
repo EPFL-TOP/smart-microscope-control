@@ -39,7 +39,7 @@ own next *Run*; the tool adds no step. (Its one control that is not the button, 
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | first the **request card** (*The state in a word, the request and the working panel*, below), then the **folder row** (*Where the plate's files go*, below), then the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
 | **Focus** | the recipe asks for a focus | two halves: on the left the **request card** (headline, numbered steps, the press, the why), how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus and at each well's plane also *Lock the autofocus* | *In focus: go on*; at another well's plane than the first's, beside it, *Focus B2 again* (the first well's name) |
-| **Going** | the recipe runs | the same two halves: on the left the **working panel** (the step it is on, `Step 9 of 17, ...`, a bar, the count and the time so far; the still line for a step that does not move the stand), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
+| **Going** | the recipe runs | the same two halves: on the left the **working panel** (the step it is on, in its own words, a bar, the count and the time so far; the still line for a step that does not move the stand), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Choice** | the recipe asks to check the fields (`choice`, after the fields are chosen) | on the left a narrow column: the question, the band left out along the wall and *Choose again*, what the choice holds and what the list adds; on the right the well, as large as the window allows, with the objects found, the fields, the route and the band drawn over it (*The choice of the fields*) | *Save the list for NIS-Elements* |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, the line `Files: <folder>` (whole), *Open the bench* | *Try again* |
 | **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), `Written to <folder>`, the list for NIS-Elements as a **full path in a box with *Copy*** and as a link (a dry run: its one sentence, with a full stop, no path and no link); on the right the same picture as the choice's, read only, with the band the list was saved with | none; under the link, *Start a new plate* (a dry run's too) |
@@ -56,6 +56,25 @@ whether the stand is halted (m5 §30.15 D98), never from the words of a line:
 | *smc stopped* | the Ended screen, or the stand is halted (STOP is pressed and nothing runs until *Resume*) | red |
 | *smc is done* | the recipe has no step left (a halt after the end changes nothing, so the chip stays *done*) | green |
 
+**The rail says where the recipe is** (m5 §38 D2). Next to the chip, on every screen, one line
+of words and a bar of one segment for each step of the recipe: before the first press `From the
+plate to the NIS list: 17 steps` with every segment grey, then `Step 9 of 17: The focus map at
+Nikon 10X S Fluor` with the steps done filled, the one going in the chip's colour and the rest
+grey, at the end `Done: 17 of 17 steps`, and after a dry run `Ended after step 9 of 17`. It is
+read from the same status as the chip, so a second tab and a restart say the same. It names no
+time left (the time left is #1143's).
+
+**The strip**, right of the rail, says the stand's state in the page's own small grey
+sans-serif: the objective, the autofocus, `DRY RUN`, `HALTED` and the STOP note. It does not say
+where the stage is (`XY` and `Z`): the maps show it by their cross, and an operator reads the
+coordinates on the bench.
+
+**One action in the blue.** The button of each screen that asks (*Connect the stand*, *The plate
+is on: go on*, *In focus: go on*, *Chosen: go on*, *Save the list for NIS-Elements* and *Start a
+new plate*) is the page's one **primary** button: blue, as wide as its column and no more than
+480 px. Every other button is light. A screen that has no action (going, a stand that lacks
+something) has no blue button.
+
 **A question is a request card.** Where smc waits for you, the top of the left half is the
 request, in four parts, each in its own face: the **headline** (bold, large: what to do, for
 example `Check the focus in B3 at Nikon 10X S Fluor`), the **numbered steps** (`1. Look at the
@@ -69,9 +88,9 @@ only, and the card then shows it as its headline). A closed stand says `Connect 
 begin` whatever the document holds; an open stand with nothing asked yet says `Begin`.
 
 **Working is a panel.** While the recipe runs, the same place holds the recipe's own line
-(`Step 9 of 17, ...`), a **progress bar** (filling when the tool reports a count of fields,
-moving without a value otherwise, so that a screen that does not change still shows that smc
-works) and one line of words that changes at every tick: `12 of 72: B3_0011 (0:20 so far)`
+(the step's title and its detail; the rail above says `Step 9 of 17`), a **progress bar**
+(filling when the tool reports a count of fields, moving without a value otherwise, so that a
+screen that does not change still shows that smc works) and one line of words that changes at every tick: `12 of 72: B3_0011 (0:20 so far)`
 while a scan runs, the time alone (`0:20 so far`) when the step reports no count. A step that
 **never drives the stand** (`cells`, `density`, `route`, `nis-export`: the plugins that say
 `offline`) adds `The stand does not move: smc is working on what it already measured.`, because
@@ -96,6 +115,12 @@ first press has written a step, the select is gone and a line `Recipe: <title>` 
 the plate follows: the run document's timeline names it, so a reload, a second tab and a restart
 show the same one. A choice made in another tab after the first press is refused with `This plate's
 run document follows <title>: start a new plate to choose another`, and the screen is drawn again.
+
+**A stand that lacks something a recipe needs** (m5 §35) draws a card instead of the button: the
+headline `<recipe> cannot run on this stand`, one numbered line for each lack, and the why. While
+nothing is stamped and the stand can run **another** recipe, the card's closing step says which:
+`Choose "From the plate to a tracked time-lapse" in the Recipe list` (m5 §38 D3.5). The card has
+no button, and the refused press does not write the same words in red above it.
 
 `plate-to-timelapse` shares the first steps with `plate-to-nis` (the map's objective, the focus
 map, the camera calibration, the registration, the map's scan: the same steps, so a plate's
@@ -253,9 +278,14 @@ no frame and never reaches this screen.
 
 **Look at the fields at the 40x**, on the choice screen, opens the editor (m5 §36): the stage goes
 to the first field of the well the select names, at the stop plus the shift the list adds, and
-its 40x frame is drawn large on the right. The left column shows the well's picture with every
-field (the one visited in white, a field that overlaps another in red, one that reaches into the
-band in the band's colour) and where the stage is, then the field's line, the buttons and Save.
+its 40x frame is drawn large on the right. The left column asks as every other screen asks: a
+**card** (`Look at each field at the 40x`, the keys as two steps, and the closing step `Press
+"Save the list for NIS-Elements"`), then *Save the list for NIS-Elements* in the blue and *Back
+to the band*, so that both are in the stand's 620 px window. Under them the well's picture with
+every field (the one visited in white, a field that overlaps another in red, one that reaches
+into the band in the band's colour) and where the stage is, with no Bokeh toolbar (the wheel
+still zooms), then the field's line, the buttons, the step select and the problems' line, and last
+the time, light and focus lines in small grey.
 
 | Key | Button | What it does |
 |---|---|---|
@@ -453,6 +483,11 @@ does not change and nothing is made.
 | `<where> has <free> free and this plate needs up to <need>: ...` | the disk is too small for the estimate (below) |
 | `Could not look into <folder>: <why>.` | the disk answered with an error |
 | `That is the folder in use.` | nothing to change (also with a trailing separator); the button is disabled while the text is the folder in use |
+
+When the folder holds files, the red line names a folder to use instead
+(`<folder>/plate-<date>-1`) and a light button under it says it: **Use plate-<date>-1**. Its press
+types that folder in the row and runs *Use this folder*, so the same checks are made again and
+nothing is made without them; the button goes with the next outcome of the row.
 
 A press that works says `This plate's files go to <folder>. <free> free.`, and for a held stand
 the page asks the plate's question again on the new folder, as after *Connect the stand*: the
