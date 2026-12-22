@@ -224,7 +224,8 @@ class _FakeServer:
     def is_alive(self) -> bool:
         return self.alive
 
-    def join(self, timeout: float | None = None) -> None:
+    def wait_a_slice(self) -> None:
+        """``plate_page._wait_a_slice`` while this fake serves: the first wait is the Ctrl-C."""
         if not self._interrupted:
             self._interrupted = True
             raise KeyboardInterrupt
@@ -250,6 +251,7 @@ def test_serve_drops_what_the_stop_logs_and_counts_it(
     # the wiring, on a version that closes quietly too.
     server = _FakeServer(closes=closes)
     monkeypatch.setattr(plate_page_module.pn, "serve", lambda *a, **k: server)
+    monkeypatch.setattr(plate_page_module, "_wait_a_slice", server.wait_a_slice)
     monkeypatch.setattr("smc.cli._say", lambda text: None)
     logger = logging.getLogger(TORNADO)
     before = list(logger.filters)
@@ -361,6 +363,13 @@ def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
     # would hold the process, and the test runner, at exit).
     assert time.monotonic() - started < WAIT_S
     assert [text for text in said if "did not stop" in text] == []
+    # The server stopped for real: nothing listens on its port any more. On Python 3.10 to
+    # 3.12 a Ctrl-C that interrupted a join of the server's thread marked the thread stopped
+    # while it went on serving: `serve()` returned without stopping it, the thread checks
+    # below passed, and its sessions ticked in the tests after this one (#1083).
+    with socket.socket() as probe:
+        probe.settimeout(WAIT_S)
+        assert probe.connect_ex(("localhost", port)) != 0, "the server still listens"
     assert [
         t.name
         for t in threading.enumerate()

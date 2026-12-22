@@ -3510,9 +3510,14 @@ class _Thread:
 
     def join(self, timeout: float | None = None) -> None:
         self.calls.append(("join", timeout))
-        if self.interrupt and timeout == 0.1:
+
+    def wait_a_slice(self) -> None:
+        """``plate_page._wait_a_slice`` while this stub serves: the first wait is the Ctrl-C."""
+        self.calls.append(("wait", plate_page.WAIT_SLICE_S))
+        if self.interrupt:
             self.interrupt = False
             raise KeyboardInterrupt  # raised from the stub, never a signal (FM-44)
+        time.sleep(0.01)  # the stop's polls, without spinning
 
     def stop(self) -> None:
         self.calls.append(("stop", None))
@@ -3543,6 +3548,7 @@ def served_thread(
             events.append("page close")
 
         monkeypatch.setattr(pn, "serve", lambda apps, **kwargs: thread)
+        monkeypatch.setattr(plate_page, "_wait_a_slice", thread.wait_a_slice)
         monkeypatch.setattr(
             "smc.cli._say", say or (lambda text: events.append(f"say: {text}"))
         )
@@ -3578,6 +3584,7 @@ def test_serve_returns_on_ctrl_c_and_stops_the_server(
         return thread
 
     monkeypatch.setattr(pn, "serve", fake_serve)
+    monkeypatch.setattr(plate_page, "_wait_a_slice", thread.wait_a_slice)
     monkeypatch.setattr("smc.cli._say", said.append)
     before = bokeh_log.level
     with _replaced(page, "close", lambda: events.append("page close")):
@@ -3585,7 +3592,10 @@ def test_serve_returns_on_ctrl_c_and_stops_the_server(
     # The run is told to stop before the server is touched (it can wait on a busy
     # tick, measured at twice the tick), and the server is then stopped and waited for.
     assert events == ["page close", "server stop"]
-    assert thread.calls[0] == ("join", 0.1)
+    # The wait is a sleep, never a join of the server's thread: a Ctrl-C in a join marks
+    # a running thread stopped on Python 3.10 to 3.12, and the server went on (#1083).
+    assert thread.calls[0] == ("wait", 0.1)
+    assert [call for call in thread.calls if call[0] == "join"] == []
     assert ("stop", None) in thread.calls
     assert served == [
         {

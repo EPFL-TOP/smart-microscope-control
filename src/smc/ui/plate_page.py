@@ -281,6 +281,9 @@ FRAME_TICK_MS = 100
 #: How long ``serve`` waits for Panel's server to stop, in seconds.
 SERVER_STOP_WAIT_S = 10.0
 
+#: One slice of ``serve``'s waits, in seconds: what lets Ctrl-C through on Windows.
+WAIT_SLICE_S = 0.1
+
 #: How old the arm of *Start again* must be before a second click confirms it, in seconds
 #: (m5 §17.12.11 D35): a double-click delivers both clicks within a fraction of a second, and the
 #: second used to confirm the drop of a checkpoint the operator had not yet read about. Reading the
@@ -6338,7 +6341,7 @@ def serve(page: PlatePage, *, port: int) -> None:
                     f"operator's tool on http://localhost:{port}/ — Ctrl-C stops it"
                 )
                 while thread.is_alive():
-                    thread.join(0.1)
+                    _wait_a_slice()
             except KeyboardInterrupt:
                 interrupted = True
                 # The run is told to stop before the server is touched: stopping the
@@ -6429,10 +6432,27 @@ def _stop_server(thread: Any) -> bool:
     )
     stopper.start()
     deadline = time.monotonic() + SERVER_STOP_WAIT_S
+    # Polled, never joined: a second Ctrl-C in a join would mark the server's thread
+    # stopped while it still serves (``_wait_a_slice``), and this would say it stopped.
     while time.monotonic() < deadline:
-        stopper.join(0.1)
-        if not stopper.is_alive():
-            thread.join(min(0.1, max(0.0, deadline - time.monotonic())))
-            if not thread.is_alive():
-                return True
-    return False
+        if not stopper.is_alive() and not thread.is_alive():
+            return True
+        _wait_a_slice()
+    return not stopper.is_alive() and not thread.is_alive()
+
+
+def _wait_a_slice() -> None:
+    """One slice of ``serve``'s waits: a sleep, never a join of the server's thread (#1083).
+
+    On Python 3.10 to 3.12 a Ctrl-C that interrupts ``Thread.join`` marks a thread that
+    is still running as stopped: ``_wait_for_tstate_lock`` handles the interrupt with
+    ``if lock.locked(): lock.release(); self._stop()`` (bpo-45274), and the running
+    thread's own lock is what makes ``locked()`` true. ``is_alive()`` then says
+    ``False``, so ``serve`` never stopped the server, which went on serving and
+    ticking its sessions (the page leak guard found it on the py3.10 and py3.11 jobs:
+    one test's sessions ticked in the tests after it). A sleep that Ctrl-C interrupts
+    leaves the thread alone. Python 3.13 joins through ``_ThreadHandle`` and has no
+    such handler. ``is_alive()`` itself takes the lock without waiting, so the window
+    left there is a few instructions, not the 100 ms of a join.
+    """
+    time.sleep(WAIT_SLICE_S)
