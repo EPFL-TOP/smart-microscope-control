@@ -1463,9 +1463,13 @@ class ToolView:
         #: nothing is made without it. Drawn only while the last outcome of the row is a refusal
         #: that carried a suggestion (``_say_folder``).
         self._folder_suggestion: Path | None = None
+        # No vertical margin: the button takes 31 px under the red line and not 41, so that the
+        # map under it still ends inside the stand's 800 px window after a refusal (measured by
+        # ``/ui-check``'s ``tool-folder-refused``: 809 px with Panel's 5 px, 799 without).
         self.suggestion_button = pn.widgets.Button(
             label=SUGGESTION_LABEL.format(name=""),
             align="start",
+            margin=(0, 10),
             visible=False,
             css_classes=[SUGGESTION_NAME],
         )
