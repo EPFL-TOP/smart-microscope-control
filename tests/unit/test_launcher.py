@@ -25,6 +25,7 @@ from launcher_listeners import free_port as _free_port
 from launcher_listeners import http_server as _http
 from launcher_listeners import identity_body as _identity
 from launcher_listeners import raw_listener as _raw
+from log_lines import records_of
 from smc import launcher
 from smc.launcher import (
     DEFAULT_PORT,
@@ -998,7 +999,7 @@ def test_quick_edit_off_is_false_off_windows(
     with caplog.at_level("DEBUG", logger="smc.launcher"), quick_edit_off() as off:
         assert off is False
     # Not a failure: there is nothing to say on a PC that has no such console.
-    assert caplog.records == []
+    assert records_of(caplog, "smc.launcher") == []
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the real kernel32 is Windows'")

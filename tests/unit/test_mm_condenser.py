@@ -25,6 +25,7 @@ from test_mm_channels import (
 )
 
 import smc.hardware.backends.mm as mm
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Condenser, ObjectiveTurret, XYStage
 from smc.hardware.errors import (
@@ -70,7 +71,7 @@ def test_select_turns_the_condenser_without_a_confirmation(
         assert core.log == [TURN_N2]
         assert condenser.current() == "7-N2"
         assert microscope.state().condenser == "7-N2"
-        assert caplog.messages == []
+        assert said(caplog, "smc.hardware") == []
 
 
 def test_an_unknown_position_is_refused_before_anything_is_sent() -> None:
@@ -91,7 +92,7 @@ def test_selecting_the_current_position_sends_nothing(
         with caplog.at_level(logging.INFO):
             assert microscope.require(Condenser).select("1-OPEN") == "1-OPEN"
         assert core.log == []
-        assert caplog.messages[-1] == "condenser: already at 1-OPEN"
+        assert said(caplog, "smc.hardware")[-1] == "condenser: already at 1-OPEN"
 
 
 def test_dry_run_sets_nothing_and_returns_the_label(
@@ -116,7 +117,7 @@ def test_the_label_is_read_again_until_it_is_the_label_asked_for(
     with ti2(core=core) as (_, microscope):
         with caplog.at_level(logging.WARNING):
             assert microscope.require(Condenser).select("7-N2") == "7-N2"
-        assert caplog.messages == []
+        assert said(caplog, "smc.hardware") == []
 
 
 def test_a_condenser_that_does_not_turn_reports_where_it_is(
@@ -135,7 +136,7 @@ def test_a_condenser_that_does_not_turn_reports_where_it_is(
         del core.setStateLabel
         assert landed == "1-OPEN"
         assert core.log == [TURN_N2]
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             "condenser 'CondenserTurret': reads '1-OPEN' after 0.05 s, although "
             "'7-N2' was set; the read may predate the turn, or the condenser did not "
             "turn"

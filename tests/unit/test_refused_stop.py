@@ -21,6 +21,7 @@ from typing import cast
 import pytest
 from pymmcore_plus import CMMCorePlus, DeviceType
 
+from log_lines import said, stray
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import (
@@ -111,11 +112,14 @@ def test_a_declared_refused_stop_raises_stop_refused_error_and_was_sent(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with _stand() as (core, microscope):
-        with (
-            caplog.at_level(logging.WARNING, logger=LOGGER),
-            pytest.raises(StopRefusedError) as refused,
-        ):
-            microscope.require(XYStage).stop()
+        # What a server of another test, or a library, writes around the window (FM-359,
+        # #1083): the line read below is the first of its own logger, not of the list.
+        stray(logging.DEBUG, "a server's stats line, before the window")
+        stray(logging.INFO, "a page session's callback, before the window")
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            stray(logging.WARNING, "a library's warning, inside the window")
+            with pytest.raises(StopRefusedError) as refused:
+                microscope.require(XYStage).stop()
         # The declaration changes what is said, never what is sent (m2 §11.2).
         assert core.log == ["stop('XY')"]
     error = refused.value
@@ -127,7 +131,7 @@ def test_a_declared_refused_stop_raises_stop_refused_error_and_was_sent(
         "stop_refused_by): a move under way runs to its target; stop it with the "
         "stand's own controls if it must not finish"
     )
-    assert caplog.messages[0] == (
+    assert said(caplog, LOGGER)[0] == (
         f"xy_stage XY: stop failed (HardwareError({_XY_REFUSED_DECLARED!r})); the "
         "profile declares this refusal ([safety] stop_refused_by), so a move under "
         "way runs to its target"
@@ -139,15 +143,15 @@ def test_an_undeclared_refused_stop_raises_the_device_error_as_before(
 ) -> None:
     # The Executor never parses the device's text: undeclared, it is a fault.
     with _stand(Profile.demo()) as (core, microscope):
-        with (
-            caplog.at_level(logging.WARNING, logger=LOGGER),
-            pytest.raises(HardwareError) as failed,
-        ):
-            microscope.require(XYStage).stop()
+        stray(logging.INFO, "a page session's callback, before the window")
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            stray(logging.WARNING, "a library's warning, inside the window")
+            with pytest.raises(HardwareError) as failed:
+                microscope.require(XYStage).stop()
         assert core.log == ["stop('XY')"]
     assert type(failed.value) is HardwareError
     assert str(failed.value) == _XY_REFUSED
-    assert caplog.messages[0] == (
+    assert said(caplog, LOGGER)[0] == (
         f"xy_stage XY: stop failed (HardwareError({_XY_REFUSED!r}))"
     )
 
@@ -737,7 +741,7 @@ def test_close_logs_stopped_only_for_the_stops_that_were_accepted(
             "stop('Z')",
             "unloadAllDevices()",
         ]
-    assert caplog.messages[-1] == (
+    assert said(caplog, LOGGER)[-1] == (
         "close: xy_stage XY still moving; stopped: autofocus Autofocus off, z Z; "
         "refused, as the profile declares ([safety] stop_refused_by), so a move "
         "under way runs to its target: xy_stage XY"
@@ -754,7 +758,7 @@ def test_close_on_a_declared_stand_says_the_move_runs_to_its_target(
         with caplog.at_level(logging.WARNING, logger=LOGGER):
             microscope.close()
         assert core.log[-1] == "unloadAllDevices()"
-    assert caplog.messages[-1] == (
+    assert said(caplog, LOGGER)[-1] == (
         "close: xy_stage XY still moving; stopped: autofocus Autofocus off; "
         "refused, as the profile declares ([safety] stop_refused_by), so a move "
         "under way runs to its target: xy_stage XY, z Z"
@@ -881,7 +885,7 @@ def test_close_on_the_ti2_names_an_accepted_offset_stop(
             microscope.close()
     finally:
         microscope.close()
-    assert caplog.messages[-1] == (
+    assert said(caplog, LOGGER)[-1] == (
         "close: xy_stage XYStage still moving; stopped: autofocus PFS off, "
         "autofocus_offset PFSOffset; refused, as the profile declares ([safety] "
         "stop_refused_by), so a move under way runs to its target: xy_stage "
@@ -1021,8 +1025,9 @@ def test_close_counts_an_undeclared_refusal_as_a_failure(
         "close: xy_stage XY still moving; stopped: autofocus Autofocus off, z Z; "
         "not stopped: 1 failed"
     )
-    assert warning in caplog.messages
-    after = caplog.messages[caplog.messages.index(warning) + 1 :]
+    lines = said(caplog, LOGGER)
+    assert warning in lines
+    after = lines[lines.index(warning) + 1 :]
     assert after[0].startswith("close: the stop failed for XYStage 'XY' (")
 
 

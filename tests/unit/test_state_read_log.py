@@ -18,6 +18,7 @@ from typing import cast
 import pytest
 from pymmcore_plus import CMMCorePlus
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.microscope import MicroscopeState
 from smc.hardware.profile import Profile
@@ -186,7 +187,7 @@ def test_a_line_cut_by_an_interrupt_is_not_written_again_by_the_next_call(
         finally:
             root.removeHandler(handler)
         assert handler.attempts == 1
-        before = len(caplog.records)
+        before = len(records_of(caplog, "smc.hardware"))
         microscope.state()
-    again = [r.getMessage() for r in caplog.records[before:]]
+    again = [r.getMessage() for r in records_of(caplog, "smc.hardware")[before:]]
     assert [m for m in again if " read failed (" in m] == []

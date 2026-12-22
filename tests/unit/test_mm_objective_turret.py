@@ -30,6 +30,7 @@ from test_mm_channels import (
 )
 
 import smc.hardware.backends.mm as mm
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import (
@@ -157,7 +158,7 @@ def test_turning_the_turret_switches_pfs_off_first_and_never_back_on(
             )
         assert core.log == [OFF, TURN_40]
         assert core.isContinuousFocusEnabled() is False
-        assert caplog.messages == [LEFT_OFF]
+        assert said(caplog, "smc.hardware") == [LEFT_OFF]
 
 
 def test_turning_with_pfs_off_sends_the_turn_alone() -> None:
@@ -182,7 +183,7 @@ def test_an_unreadable_autofocus_counts_as_engaged(
             microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
         del core.isContinuousFocusEnabled
         assert core.log == [OFF, TURN_40]
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             "objective_turret: autofocus 'PFS': its state could not be read before the "
             "turret turns (autofocus: isContinuousFocusEnabled() failed (PFS: no "
             "answer); check the device: power, cable, another program holding it); "
@@ -299,7 +300,7 @@ def test_a_turret_that_does_not_follow_reports_where_it_is(
         del core.setStateLabel
         assert landed == TEN
         assert core.log == [TURN_40]
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             f"objective_turret 'Nosepiece': reads {TEN!r} after 0.05 s, although "
             f"{FORTY!r} was set; the read may predate the turn, or the turret did "
             f"not turn"
@@ -999,7 +1000,7 @@ def test_an_objective_the_map_does_not_name_leaves_the_condenser_and_says_so(
             )
         assert core.log == [f"setStateLabel('Nosepiece', {FOUR!r})"]
         assert core.getStateLabel("CondenserTurret") == "1-OPEN"
-        assert caplog.messages[-1] == (
+        assert said(caplog, "smc.hardware")[-1] == (
             "condenser: the profile's [condenser] for_objective names no position for "
             f"{FOUR!r}; it stays where it is"
         )
@@ -1043,7 +1044,7 @@ def test_a_turret_that_does_not_reach_its_label_leaves_the_condenser(
         assert landed == TEN
         assert core.log == [TURN_40]
         assert core.getStateLabel("CondenserTurret") == "1-OPEN"
-        assert caplog.messages[-1] == (
+        assert said(caplog, "smc.hardware")[-1] == (
             f"condenser: not set: the objective reads {TEN!r}, not {FORTY!r}"
         )
 
@@ -1071,7 +1072,7 @@ def test_a_condenser_fault_after_the_turn_says_the_objective_turned_and_raises(
         # The exception reaches the caller unchanged, after the line.
         assert str(failed.value) == cause
         assert core.getStateLabel("Nosepiece") == FORTY
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             # The executor's own line for a motion that raised.
             "condenser CondenserTurret: gave up after HardwareError; it cannot be "
             "stopped from smc",
@@ -1121,7 +1122,7 @@ def test_a_condenser_map_with_no_condenser_warns_once_when_the_facade_is_built(
     with caplog.at_level(logging.WARNING):
         microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
     try:
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             "profile 'demo' maps objectives to condenser positions ([condenser] "
             "for_objective), but no device fills the condenser role: the condenser "
             "will not follow the objective; name it in [roles.assign] condenser"
@@ -1132,7 +1133,7 @@ def test_a_condenser_map_with_no_condenser_warns_once_when_the_facade_is_built(
             microscope.require(ObjectiveTurret).select(
                 "Nikon 40X Plan Fluor ELWD", confirm=True
             )
-        assert caplog.messages == []
+        assert said(caplog, "smc.hardware") == []
         assert core.log == ["setStateLabel('Objective', 'Nikon 40X Plan Fluor ELWD')"]
         assert microscope.state().condenser is None
     finally:
@@ -1142,7 +1143,7 @@ def test_a_condenser_map_with_no_condenser_warns_once_when_the_facade_is_built(
         Microscope.from_core(
             cast("CMMCorePlus", FakeCore.demo_like()), Profile.demo()
         ).close()
-    assert caplog.messages == []
+    assert said(caplog, "smc.hardware") == []
 
 
 def test_state_reads_the_condenser_and_lists_a_failed_read() -> None:
@@ -1203,7 +1204,7 @@ def test_a_condenser_that_times_out_after_the_turn_reaches_the_caller(
             microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
         assert core.log == [TURN_40, TURN_N2]
         assert core.getStateLabel("Nosepiece") == FORTY
-        assert caplog.messages[-1].startswith(
+        assert said(caplog, "smc.hardware")[-1].startswith(
             f"objective_turret: turned to {FORTY!r}; the condenser did not follow to "
             "'7-N2' (condenser CondenserTurret is still busy after 0.1 s; "
         )
@@ -1382,7 +1383,7 @@ def test_z_is_not_brought_back_when_the_turret_reads_another_label(
         del core.setStateLabel
         assert landed == TEN
         assert core.log == [LOWER, TURN_40]
-        assert caplog.messages[-1] == (
+        assert said(caplog, "smc.hardware")[-1] == (
             f"objective_turret: Z is left at 3700.00 µm, where the turn left it: the "
             f"objective reads {TEN!r}, not {FORTY!r}"
         )
@@ -1634,7 +1635,7 @@ def test_a_turn_that_fails_after_the_lowering_leaves_z_low_and_says_so(
         del core.setStateLabel
         assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
         assert core.getPosition("ZDrive") == pytest.approx(3700.0)
-        assert caplog.messages[-1] == _left_low(str(failed.value))
+        assert said(caplog, "smc.hardware")[-1] == _left_low(str(failed.value))
 
 
 def test_a_step_over_500_um_toward_the_sample_is_not_restored(
@@ -1707,7 +1708,7 @@ def test_a_halt_during_the_settle_after_a_lowering_passes_as_a_halt(
             microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
         del core.getPosition
         assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
-        assert caplog.messages[-1].startswith(
+        assert said(caplog, "smc.hardware")[-1].startswith(
             "objective_turret: Z was lowered to 3700.00 µm for the turn and is left low"
         )
         microscope.resume()

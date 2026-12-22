@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from log_lines import said
 from smc.hardware.backends.mm import (
     MMCamera,
     MMProperties,
@@ -518,7 +519,7 @@ def test_an_unreadable_binning_is_reported_before_the_magnification_factor_is_re
     camera = MMCamera(core, "Cam", _executor(), {"10x": 0.5}, lambda: "10x")
     with caplog.at_level(logging.WARNING, logger="smc.hardware.backends.mm"):
         assert camera.pixel_size_um() == 0.0
-    assert caplog.messages == [
+    assert said(caplog, "smc.hardware.backends.mm") == [
         "camera 'Cam' binning 'abc' cannot be read as one integer factor; the "
         "profile pixel size cannot be scaled, reporting 0.0 (unknown)."
     ]

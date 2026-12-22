@@ -28,6 +28,7 @@ import pytest
 from pymmcore_plus import DeviceType
 
 import smc.hardware.backends.mm as mm
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, ChannelPreset, Channels
 from smc.hardware.errors import (
@@ -721,7 +722,7 @@ def test_a_recapture_says_which_settings_it_dropped(
     with ti2() as (_, microscope):
         with caplog.at_level(logging.WARNING):
             microscope.require(Channels).capture("BF")
-        assert caplog.messages == [
+        assert said(caplog, "smc.hardware") == [
             "channels: Channel BF replaced; dropped: CondenserTurret,Label,7-N2; "
             "Turret1Shutter,State,0; Turret2Shutter,State,0; LightPath,Label,4-L100; "
             "DiaLamp,State,0; DiaLamp,Intensity,210; Camera-1,Exposure,10; added: "
@@ -731,7 +732,7 @@ def test_a_recapture_says_which_settings_it_dropped(
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             microscope.require(Channels).capture("BF")  # the same again
-        assert caplog.messages == []
+        assert said(caplog, "smc.hardware") == []
 
 
 def test_a_capture_keeps_a_windows_cfg_crlf(tmp_path: Path) -> None:

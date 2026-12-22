@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.backends.zeiss_mtb import session
 from smc.hardware.backends.zeiss_mtb.api import MTBError, MTBSessionError
@@ -90,9 +91,9 @@ def test_a_dll_set_after_login_warns_and_changes_nothing(
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
             session.set_api_dll(first)
-            assert caplog.records == []
+            assert records_of(caplog, "smc.hardware.zeiss_mtb") == []
             session.set_api_dll(other)
-        [warning] = caplog.records
+        [warning] = records_of(caplog, "smc.hardware.zeiss_mtb")
         assert warning.levelno == logging.WARNING
         assert str(first) in warning.getMessage()
         assert str(other) in warning.getMessage()
@@ -167,7 +168,7 @@ def test_a_dll_set_after_a_failed_login_warns_since_net_keeps_the_first(
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
         session.set_api_dll(other)
-    [warning] = caplog.records
+    [warning] = records_of(caplog, "smc.hardware.zeiss_mtb")
     assert str(first) in warning.getMessage()
     assert str(other) in warning.getMessage()
     assert session._api_dll == first
@@ -282,9 +283,9 @@ def test_a_runtime_config_set_after_the_dll_loaded_warns_and_changes_nothing(
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
         session.set_runtime_config(first)
-        assert caplog.records == []
+        assert records_of(caplog, "smc.hardware.zeiss_mtb") == []
         session.set_runtime_config(other)
-    [warning] = caplog.records
+    [warning] = records_of(caplog, "smc.hardware.zeiss_mtb")
     assert warning.levelno == logging.WARNING
     assert str(first) in warning.getMessage()
     assert str(other) in warning.getMessage()
