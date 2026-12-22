@@ -16953,16 +16953,14 @@ All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2),
 
 
   def rail_words(
-      title: str, steps: int, step: int | None, step_title: str, *, ended: bool
+      title: str, steps: int, step: int | None, step_title: str, *, done: bool
   ) -> str: ...
-  def rail_parts(
-      steps: int, step: int | None, *, ended: bool
-  ) -> tuple[RailPart, ...]: ...
+  def rail_parts(steps: int, step: int | None, *, done: bool) -> tuple[RailPart, ...]: ...
   ```
 
   - `step` is `RecipeLine.step` (1-based), or `None` before the recipe's first stamp. `title` and `steps` then come from the
     recipe the select shows.
-  - `ended` is true on the `done` screen.
+  - `done` is true on the `done` screen only (the `ended` screen of a stopped or failed step is not done).
   - The words for each case:
     - Before the first stamp: `{title}: {steps} steps`.
     - While the recipe goes, waits or has stopped: `Step {step} of {steps}: {step_title}`.
@@ -16970,7 +16968,7 @@ All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2),
     - On the done screen with `step < steps`, the end of a dry run: `Ended after step {step} of {steps}`.
   - The parts for each case:
     - With `step` `None`, every part is `left`.
-    - Otherwise the parts before `step` are `done`, `step` is `now` (`done` when `ended`), and the parts after it are `left`.
+    - Otherwise the parts before `step` are `done`, `step` is `now` (`done` on the done screen), and the parts after it are `left`.
   - `steps < 1` or `step` outside `1..steps` raises `ValueError`: the recipe has steps, and a line out of range is a bug.
 
   The rail's HTML is built by the view. It escapes the words (`html.escape`) and writes the whole `styles` dict at every draw
