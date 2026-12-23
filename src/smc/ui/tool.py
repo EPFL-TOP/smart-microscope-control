@@ -5,7 +5,7 @@ button are a function of where the recipe stands (its run document's timeline), 
 is open, and which activity goes. That function is here, with no Panel and no Bokeh, so that a rule
 is tested on a timeline written by hand and the view (``smc.ui.tool_page``) only draws it.
 
-Pure: it imports ``smc.recipes.shape``, ``smc.recipes.needs``, ``smc.run.document`` and the
+Pure: it imports ``smc.recipes`` (the shape, the needs, a step's key), ``smc.run.document`` and the
 activity's name in ``smc.ui.guide`` (a test loads it with Panel and Bokeh barred).
 """
 
@@ -17,6 +17,7 @@ from pathlib import PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Final, Literal
 
 from smc.recipes.needs import LACKS_HEADLINE
+from smc.recipes.plate_to_timelapse import FIND_PLATE
 from smc.recipes.shape import (
     CHOICE_ASK,
     MARKS_ASK,
@@ -44,6 +45,7 @@ __all__ = [
     "LABEL_MARKED",
     "LABEL_NEW_PLATE",
     "LABEL_PLATE_ON",
+    "LABEL_PLATE_SHOWN",
     "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
     "LACKS_INSTEAD",
@@ -103,6 +105,9 @@ LABEL_CONNECT: Final = "Connect the stand"
 LABEL_BEGIN: Final = "Begin"
 LABEL_PLATE_ON: Final = "The plate is on: go on"
 LABEL_FOCUSED: Final = "In focus: go on"
+#: The same screen where the operator shows smc a well (timelapse §4.5 D58): nothing is
+#: focused there, and a button that said so would send the operator to the Z buttons.
+LABEL_PLATE_SHOWN: Final = "The well is there: go on"
 #: The ``marks`` screen's button, and why it waits while the document holds no ticked mark
 #: (timelapse D27, D49: the time-lapse images the ticked marks only).
 LABEL_MARKED: Final = "Chosen: go on"
@@ -280,6 +285,8 @@ def tool_state(
     label: str | None = labels[screen] if connected else LABEL_CONNECT
     if connected and screen == "plate" and ask is None and _no_stamp(timeline):
         label = LABEL_BEGIN
+    elif connected and screen == "focus" and ask is not None and ask.key == FIND_PLATE:
+        label = LABEL_PLATE_SHOWN
     return ToolState(
         screen,
         step,

@@ -144,6 +144,7 @@ from smc.ui.tool import (
     LABEL_MARKED,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
+    LABEL_PLATE_SHOWN,
     LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
     LACKS_WHY_CHOOSE,
@@ -9666,6 +9667,13 @@ def test_the_xy_arrows_are_drawn_at_find_plate_only(zeiss_page: PlatePage) -> No
     assert view.arrows.visible
     assert view.controls.visible
     assert not view.lock_button.visible
+    assert view.button.label == LABEL_PLATE_SHOWN
+    # Nothing says where the plate is: a cross on a well of this map would be steered by.
+    assert page.view().pose.kind == "unplaced"
+    assert view.plate_map.stage_source.data["x"] == []
+    page.session._stand().place_plate_um(0.0, 0.0)
+    view.tick()
+    assert view.plate_map.stage_source.data["x"] == [0.0]
     # The Z buttons' hint would contradict the card: nothing is focused here.
     assert not view.focus_line.visible
     assert "smc-image-room" in view.image_view.panel().css_classes
@@ -9877,6 +9885,7 @@ def test_a_lost_place_is_the_ended_screen_with_a_new_plate_in_place_of_the_butto
     assert (view.state.screen, view.state.label) == ("ended", None)
     assert not view.button.visible
     assert seen_buttons(view, LABEL_NEW_PLATE) == 1
+    assert view.ended_new_plate_button.color == "primary"
     assert view.ended_title.object == PLACE_LOST_TITLE
     assert view.ended_outcome.object == PLACE_LOST
     assert not view.arrows.visible
@@ -9891,6 +9900,10 @@ def test_a_lost_place_is_the_ended_screen_with_a_new_plate_in_place_of_the_butto
 
     assert page.run_doc != old
     assert view.state.screen == "plate"
+    # This page never chose the recipe (a process restarted after a power-on follows the
+    # document's): the new plate keeps it, and its question is asked at once.
+    assert page.recipe() is PLATE_TO_TIMELAPSE
+    assert view.state.ask == "plate-on"
 
 
 def test_a_plate_found_on_this_connection_is_not_lost(zeiss_page: PlatePage) -> None:

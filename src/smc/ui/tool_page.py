@@ -5047,6 +5047,10 @@ class ToolView:
             SCAN_HALTED if status.halted else ""
         )
         self.ended_new_plate_button.visible = self._new_plate_offered(state)
+        # Alone, it is the screen's one way on, and looks it.
+        self.ended_new_plate_button.color = (
+            "primary" if state.label is None else "default"
+        )
         self.ended_new_plate_button.disabled = bool(new_plate_waits)
         self.ended_new_plate_button.description = new_plate_waits or None
 
@@ -5315,6 +5319,9 @@ class ToolView:
         keeps its well; it is framed again, which resets an operator's wheel zoom, only when
         the well changed, and only while it is shown (a map framed while hidden is never
         framed: the change of screen frames it).
+
+        No cross on a map that nothing placed: at ``find-plate`` (timelapse §4.5) the operator
+        would drive it onto the well drawn, and the stage is anywhere but there.
         """
         view = self._view
         stage_well = (
@@ -5329,8 +5336,9 @@ class ToolView:
         )
         well = scan_well if scan_well is not None else stage_well
         shown = self._map_of(self._shown)
+        unplaced = view is not None and view.pose.kind == "unplaced"
         for plate_map in shown:
-            plate_map.draw_cross(status.xy_um, label)
+            plate_map.draw_cross(None if unplaced else status.xy_um, label)
         if well is not None:
             self._zoom_well = well
         if self.well_map in shown:

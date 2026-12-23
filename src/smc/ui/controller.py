@@ -2217,7 +2217,13 @@ class PlatePage:
             _today(),
             plates_folder=self._session.plates_folder,
         )
+        # The recipe of the plate left behind, as D10 keeps the plate: a process restarted on
+        # its document follows it by its timeline alone, and the new document has none, so the
+        # profile's default would run instead (#1153: after a power-on of the Zeiss, the NIS
+        # recipe it cannot run).
+        followed = self.recipe()
         self._session.new_run(path)
+        self._recipe = followed
         self._read_document(keep_plate=True)
         return path
 
