@@ -11446,6 +11446,10 @@ are its two other halves.
   hand, then press Try again; the stand said: <...>`. With D86 the case of 2026-12-09 cannot recur: the answer
   needs a lock read at the map objective, and the relock refuses anything but an offset seen locked above the
   floor.
+  **In a dry run** (#1132) no lock is made by hand, so the layer does not refuse the offset while the autofocus is
+  off (m2 §12.15 D35), the step ends `done` and the recipe reaches its own end after the map (§28.8 D14). The
+  step's text says what the stand will need: `autofocus engage: [dry-run] would engage the autofocus; <the
+  autofocus's state>; a real run goes on only from a lock made by hand in <well>`, on every stand.
 - **D88. The recipe's version stays 10.** No step, key or order changes, so a timeline of version 10 continues.
   One whose `focus-map` was answered without a lock before this change meets D87's refusal at the map, whose
   words say what to do.

@@ -10,7 +10,7 @@
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
   (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09);
   §12.14 for #925 (2026-12-09); §16.8 for #908 (2026-12-09); §12.15 for
-  #1045 (2026-12-16).
+  #1045 (2026-12-16), its D35 for #1132 (2026-12-23).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -5744,7 +5744,8 @@ not*). The recipe's `Engage` means "lock again where the operator locked"
     `SafetyRefusedError`, not forceable.
   - On a stand that does not declare it, or with no offset soft limits,
     nothing changes: no first lock exists there. The check runs in dry run as
-    it always has (§12.4), so a dry run refuses the same offsets.
+    it always has (§12.4), so a dry run refuses the same offsets. *Amended by
+    D35 (#1132)*: not with the autofocus off.
   - `True`, the default, is today's `engage()` unchanged: `smc autofocus
     engage`, the bench's and the operator's tool's lock buttons, `well-planes`
     and the scan keep it. The relocks of `suspend()`/`resume()` are not
@@ -5767,6 +5768,35 @@ not*). The recipe's `Engage` means "lock again where the operator locked"
     registration objective, which is not the map objective when the plate is
     registered at a lower magnification (m5 §28.12 D26): it would judge a lock
     at one objective by a Z read at another, and it judges after Z has moved.
+
+- **D35. In a dry run with the autofocus off, `engage(first_lock=False)` is
+  not refused for its offset** (#1132, 2026-12-23). D27 repeats a lock the
+  operator made; a dry run makes none, so its refusal said nothing of the
+  stand and ended every dry run of `plate-to-nis` at the map, on a stand that
+  declares `engage_drives_z_to_offset` as the Ti2-E does. Measured on
+  `demo-sample-rough`: refused at the floor (offset 0) and at an offset never
+  seen locked (3000); with D35 prototyped, both reach the recipe's own end,
+  with Z and the autofocus as they were.
+  - Both refusals of the offset are lifted: at or below the floor, and not
+    seen locked with this objective. The engage returns `True`, the commanded
+    outcome (§12.4), sends nothing, and one INFO line names the reason a real
+    run would refuse: `[dry-run] autofocus <label>: no lock made by hand to
+    repeat: <D27's or D1's reason>; a real run is refused here without one`.
+  - **Everything else of the check stays**: Z outside the soft limits is
+    refused, a failed read of the objective or the offset propagates, and an
+    autofocus that reads on and is refused today (searching, at the floor, or
+    with a state that cannot be read, FM-19) is still switched off and
+    refused: in a dry run too it may be driving Z.
+  - A real run is unchanged, and so is `engage()` with its default in a dry
+    run: `smc autofocus engage --dry-run` and the lock buttons still say what
+    the stand would refuse, because there the operator asks about the offset
+    in place, not about a lock made before.
+  - Not chosen: *the refusal kept, the recipe saying in a dry run what it
+    needs* (the issue's second way): the dry run still ends at the map, with a
+    thing to do that a dry run cannot do.
+  - Not chosen: *the recipe skips its `Engage` in a dry run*, or takes any
+    `SafetyRefusedError` there as done: both lose the soft limits' refusal and
+    a searching autofocus, which a dry run can meet.
 
 #### 12.15.3 Interfaces
 
