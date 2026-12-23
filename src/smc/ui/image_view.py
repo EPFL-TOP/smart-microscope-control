@@ -136,18 +136,20 @@ _ENLARGED_CSS = f"""
 """
 
 
-def _fit_css(below_px: int, min_px: int) -> str:
-    """The box as high as the window leaves under the page's rows above it, never below ``min_px`` (m5 §30.8.1, D14).
+def _fit_css(below_px: int, min_px: int, max_px: int | None = None) -> str:
+    """The box as high as the window leaves under the page's rows above it, never below ``min_px`` (m5 §30.8.1, D14) nor above ``max_px`` when one is given (m5 §39 D2).
 
     Measured in Chromium on Panel 1.11.2: without ``flex: 0 0 auto`` the column's flex rule
     kept the box at its fixed height and the rule did not take. Not while enlarged: the
     overlay's own rule above sizes the box then.
     """
+    at_most = "" if max_px is None else f"  max-height: {max_px}px;\n"
     return (
         f":host(.{_FIT_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
         "  flex: 0 0 auto;\n"
         f"  height: calc(100vh - {below_px}px) !important;\n"
         f"  min-height: {min_px}px;\n"
+        f"{at_most}"
         "}\n"
     )
 
@@ -272,10 +274,12 @@ class ImageView:
         enlargeable: bool = False,
         title: str = "",
         fit_window_below_px: int | None = None,
+        fit_window_max_px: int | None = None,
         range_padding: float | None = None,
         room_below_px: int = 0,
         sheet_room_px: int = 0,
         toolbar_location: Literal["above", "below", "left", "right"] | None = "right",
+        scale_bar: bool = True,
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
@@ -289,6 +293,10 @@ class ImageView:
                 that the frame is as large as the window allows and the rows under it stay
                 in the window (the operator's tool, m5 §30.8 D14). ``None``: the fixed
                 ``height_px`` (the bench, a notebook).
+            fit_window_max_px: With ``fit_window_below_px``, the largest height the box
+                takes, so that a picture under other controls stays small on a short window
+                and no larger than it was on a tall one (the 40x editor's well picture,
+                m5 §39 D2). ``None``: as high as the window leaves.
             range_padding: The padding of both ranges as a fraction of their span, set at
                 construction (BokehJS restores the value it found then, not a later one, at
                 every reset of the figure). ``None`` keeps Bokeh's 0.1, which leaves 5 % of
@@ -310,14 +318,35 @@ class ImageView:
             toolbar_location: Where Bokeh draws the tools' icons (its default is ``"right"``);
                 ``None`` hides them and keeps the tools, so the wheel still zooms (m5 §38
                 D3.4: the 40x editor's picture shows no toolbar).
+            scale_bar: Whether a picture with a known pixel size draws its scale bar.
+                ``False`` for a picture small enough that the bar's box would cover part of
+                it (m5 §39 D3: about 140 x 42 px on a 160 px high picture).
+
+        Raises:
+            ValueError: ``fit_window_max_px`` without ``fit_window_below_px``, or below
+                ``height_px``: a largest height the fit rule could not keep.
         """
+        if fit_window_max_px is not None:
+            if fit_window_below_px is None:
+                raise ValueError(
+                    "fit_window_max_px is the largest height of a box that follows the "
+                    "window: it needs fit_window_below_px"
+                )
+            if fit_window_max_px < height_px:
+                raise ValueError(
+                    f"fit_window_max_px ({fit_window_max_px}) is below the box's least "
+                    f"height, height_px ({height_px})"
+                )
+        self._draws_scale_bar = scale_bar
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
         self._room = False
         self._sheet = False
         self._stylesheets = [_ENLARGED_CSS]
         if fit_window_below_px is not None:
-            self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
+            self._stylesheets.append(
+                _fit_css(fit_window_below_px, height_px, fit_window_max_px)
+            )
             if room_below_px > 0:
                 self._stylesheets.append(_room_css(fit_window_below_px, room_below_px))
             if sheet_room_px > 0:
@@ -598,7 +627,7 @@ class ImageView:
             "dh": [extent[1]],
             "reframe": [1 if reframe else 0],
         }
-        self.scale_bar.visible = known
+        self.scale_bar.visible = known and self._draws_scale_bar
         self.figure.title.text = "; ".join(notes)
         self.note_title.text = note
 
@@ -657,7 +686,7 @@ class ImageView:
             "dh": [extent[1]],
             "reframe": [1 if reframe else 0],
         }
-        self.scale_bar.visible = known
+        self.scale_bar.visible = known and self._draws_scale_bar
         self.figure.title.text = "; ".join(notes)
         self.note_title.text = note
 

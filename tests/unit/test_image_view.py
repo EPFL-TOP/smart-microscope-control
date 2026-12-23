@@ -1453,3 +1453,48 @@ def test_a_view_with_no_sheet_room_or_no_fit_writes_no_sheet_rule_and_keeps_its_
     bench.make_room_for_sheet(True)
     assert list(bench_root.css_classes) == []
     assert "calc(100vh" not in "".join(str(s) for s in bench_root.stylesheets)
+
+
+# ------------------------------------------- a box with a largest height, no scale bar (m5 §39)
+
+
+def test_a_box_that_fits_the_window_is_no_taller_than_its_max() -> None:
+    # m5 §39 D2 (#1150): the editor's picture follows the window between two heights, so that
+    # it is small at 620 px and no larger than it was from 800 px up.
+    view = ImageView(height_px=150, fit_window_below_px=460, fit_window_max_px=340)
+    root = view.panel()
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    assert ":host(.smc-image-fit:not(.smc-image-enlarged)) .smc-image-box" in stylesheet
+    assert "height: calc(100vh - 460px) !important" in stylesheet
+    assert "min-height: 150px" in stylesheet
+    assert "max-height: 340px" in stylesheet
+    # With no max the box grows with the window, as the frame's does.
+    unbounded = ImageView(height_px=150, fit_window_below_px=460).panel()
+    assert "max-height" not in "".join(str(s) for s in unbounded.stylesheets)
+
+
+def test_a_max_without_a_fit_or_below_the_least_height_is_refused() -> None:
+    # A largest height the fit rule cannot use would be dropped in silence: a box of one
+    # height has no rule, and a max under the least height would win it in the browser.
+    with pytest.raises(ValueError, match="fit_window_max_px"):
+        ImageView(height_px=360, fit_window_max_px=400)
+    with pytest.raises(ValueError, match="fit_window_max_px"):
+        ImageView(height_px=360, fit_window_below_px=150, fit_window_max_px=340)
+    # The least height itself is a box of one height, and it is not refused.
+    ImageView(height_px=340, fit_window_below_px=150, fit_window_max_px=340)
+
+
+def test_a_view_with_no_scale_bar_shows_none_after_a_frame() -> None:
+    # m5 §39 D3 (#1150): the editor's picture is about 140 x 42 px of scale bar away from
+    # being covered; a grey and a colour frame with a pixel size still draw none.
+    quiet = ImageView(scale_bar=False)
+    _shown(quiet)
+    assert not quiet.scale_bar.visible
+    _coloured(quiet)
+    assert not quiet.scale_bar.visible
+
+    default = ImageView()
+    _shown(default)
+    assert default.scale_bar.visible
+    _coloured(default)
+    assert default.scale_bar.visible
