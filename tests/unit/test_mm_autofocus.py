@@ -5133,10 +5133,124 @@ def test_engage_with_no_first_lock_on_a_stand_that_does_not_declare_engages_as_b
         assert stand.core.getPosition("ZDrive") == EYE_Z_UM
 
 
-def test_dry_run_engage_with_no_first_lock_at_the_floor_is_refused() -> None:
-    # The check runs in dry run (m2 §12.4): a rehearsal refuses what the stand would.
-    with _focused_by_eye(dry_run=True) as stand:
+#: The reasons D35's line gives, as the refusal would have had them (m2 §12.15 D27, D1).
+FLOOR_REASON = (
+    "at the offset's floor (0 PFSOffset units), and this engage only repeats a lock: a "
+    "lock seen at the floor at one place says nothing of its plane at another "
+    "(m2 §12.11 D9)"
+)
+UNSEEN_REASON = (
+    "on this stand engaging drives Z to the plane the offset names ([autofocus] "
+    "engage_drives_z_to_offset, m2 §12), and offset 7480 PFSOffset units has not been "
+    "seen locked with objective '10x' since the stand was opened (seen: none); each smc "
+    "command and each Connect of the page opens the stand anew, so a lock read by "
+    "another one does not count"
+)
+NOTHING_TO_REPEAT = (
+    "[dry-run] autofocus PFS: no lock made by hand to repeat: {reason}; a real run is "
+    "refused here without one"
+)
+
+
+def _nothing_to_repeat(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        m
+        for m in said(caplog, "smc.hardware.backends.mm")
+        if "no lock made by hand to repeat" in m
+    ]
+
+
+@pytest.mark.parametrize(
+    ("offset", "reason"),
+    [(0.0, FLOOR_REASON), (7480.0, UNSEEN_REASON)],
+    ids=["floor", "unseen"],
+)
+def test_dry_run_engage_with_no_first_lock_is_the_commanded_outcome(
+    offset: float, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # m2 §12.15 D35 (#1132): a dry run makes no lock by hand, so D27's (and D1's) refusal
+    # said nothing of the stand and ended every dry run of the recipe at the map. The
+    # commanded outcome, with the reason a real run would have refused it for.
+    with _focused_by_eye(offset=offset, dry_run=True) as stand:
+        with caplog.at_level(logging.INFO, logger="smc.hardware.backends.mm"):
+            assert stand.af.engage(first_lock=False) is True
+        assert stand.core.log == []
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+        assert stand.core.isContinuousFocusEnabled() is False
+    assert _nothing_to_repeat(caplog) == [NOTHING_TO_REPEAT.format(reason=reason)]
+
+
+@pytest.mark.parametrize(
+    ("offset", "reason"),
+    [
+        (0.0, "at the offset's floor (0"),
+        (7480.0, "offset 7480 PFSOffset units has not"),
+    ],
+    ids=["floor", "unseen"],
+)
+def test_dry_run_engage_with_no_first_lock_switches_a_searching_autofocus_off_and_refuses(
+    offset: float, reason: str
+) -> None:
+    # In a dry run too a searching autofocus may be driving Z (FM-118): D35 lifts the
+    # refusal of an offset only while the autofocus reads off.
+    with _focused_by_eye(offset=offset, dry_run=True) as stand:
+        stand.engage_directly(lockable=False)
         with pytest.raises(SafetyRefusedError) as refused:
             stand.af.engage(first_lock=False)
-        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(switched="")
+        assert reason in str(refused.value)
+        assert "; it was on and searching, so it was switched off" in str(refused.value)
+        assert stand.core.log == [OFF]
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_dry_run_engage_with_no_first_lock_at_the_floor_switches_a_locked_autofocus_off_and_refuses() -> (
+    None
+):
+    # Locked at the floor is still refused (D9: the plane of one place says nothing of the
+    # next), in a dry run as at the stand.
+    with _focused_by_eye(dry_run=True) as stand:
+        stand.engage_directly()
+        assert stand.af.is_locked() is True
+        with pytest.raises(SafetyRefusedError, match="only repeats a lock"):
+            stand.af.engage(first_lock=False)
+        assert stand.core.log == [OFF]
+
+
+def test_dry_run_engage_with_no_first_lock_with_an_unreadable_state_switches_off_and_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-19: unknown counts as on, so D35 does not lift the refusal of a state that cannot
+    # be read: it is switched off and refused.
+    with _focused_by_eye(dry_run=True) as stand:
+
+        def unreadable() -> bool:
+            raise RuntimeError("PFS did not answer")
+
+        monkeypatch.setattr(stand.core, "isContinuousFocusLocked", lambda: False)
+        monkeypatch.setattr(stand.core, "isContinuousFocusEnabled", unreadable)
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(
+            switched="; it was on and searching, so it was switched off"
+        )
+        assert stand.core.log == [OFF]
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_dry_run_engage_with_no_first_lock_outside_the_soft_limits_is_refused() -> None:
+    # D35 lifts the offset's refusals only: Z outside the soft limits is refused (FM-90).
+    with _focused_by_eye(dry_run=True) as stand:
+        stand.core.setPosition("ZDrive", 4400.0)
+        stand.core.log.clear()
+        with pytest.raises(SafetyRefusedError, match="outside the soft limits"):
+            stand.af.engage(first_lock=False)
+        assert stand.core.log == []
+
+
+def test_dry_run_engage_with_the_default_at_an_unseen_offset_is_still_refused() -> None:
+    # engage() with its default asks about the offset in place (the lock buttons, ``smc
+    # autofocus engage --dry-run``): a dry run says what the stand would refuse.
+    with _focused_by_eye(offset=7480.0, dry_run=True) as stand:
+        with pytest.raises(SafetyRefusedError, match="has not been seen locked"):
+            stand.af.engage()
         assert stand.core.log == []

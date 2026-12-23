@@ -1884,7 +1884,11 @@ class MMAutofocus:
         anything else, seen or not, on or off (switched off first when it
         reads on). The recipe's map step means "lock again where the operator
         locked", and on 2026-12-09 a first lock from the floor took Z 1.19 mm
-        under the cells instead.
+        under the cells instead. In a dry run with the autofocus off the offset
+        is not refused there (m2 §12.15 D35): no lock is made by hand to repeat,
+        so it returns ``True`` and one INFO line names what a real run would
+        refuse for. The default ``first_lock=True`` refuses in a dry run as it
+        does at the stand.
 
         Raises:
             ValueError: ``timeout_s`` is not finite or not in (0, 600] s, or
@@ -2221,6 +2225,12 @@ class MMAutofocus:
         unknown counting as on, FM-19): such an engage repeats the operator's
         lock, and a floor seen locked at one place says nothing of its plane
         at another (§12.11 D9). Otherwise it is D1's check, with no first lock.
+
+        One exception to the two refusals of an offset (m2 §12.15 D35): with
+        ``relock_only``, in a dry run and the autofocus reading off, neither is
+        raised (``_would_repeat_a_lock``), since no dry run makes a lock to
+        repeat. All else stays: Z outside the soft limits, a failed read of the
+        objective or the offset, and an autofocus that reads on or cannot be read.
         """
         label = self._label
         focus = self._focus()
@@ -2264,6 +2274,8 @@ class MMAutofocus:
                 f"repeats a lock: a lock seen at the floor at one place says nothing "
                 f"of its plane at another (m2 §12.11 D9)"
             )
+            if self._executor.dry_run and not on:
+                return self._would_repeat_a_lock(focus, z_start, limit_s, reason)
             self._refuse_engage(reason, on, missing, offset_limits, unit)
         if (
             first_lock
@@ -2382,7 +2394,33 @@ class MMAutofocus:
                 f"of the page opens the stand anew, so a lock read by another one "
                 f"does not count"
             )
+        if relock_only and self._executor.dry_run and not on:
+            return self._would_repeat_a_lock(focus, z_start, limit_s, reason)
         self._refuse_engage(reason, on, missing, offset_limits, unit)
+
+    def _would_repeat_a_lock(
+        self,
+        focus: ZStage | None,
+        z_start: float | None,
+        limit_s: float,
+        reason: str,
+    ) -> tuple[_EngageGuard | None, Callable[[], None]]:
+        """A dry run's engage that only repeats a lock, the autofocus off: not refused (m2 §12.15 D35).
+
+        ``engage(first_lock=False)`` repeats a lock the operator made and a dry run
+        makes none, so the refusal of its offset said nothing of the stand and ended
+        every dry run of ``plate-to-nis`` at the map's step on a stand that declares
+        ``engage_drives_z_to_offset``, as the Ti2-E does (#1132). The line names what
+        a real run would refuse for. The guard and the switch-on go unused: the
+        ``Executor`` sends nothing in a dry run, and answers the commanded outcome.
+        """
+        logger.info(
+            "[dry-run] autofocus %s: no lock made by hand to repeat: %s; a real run is "
+            "refused here without one",
+            self._label,
+            reason,
+        )
+        return self._new_guard(focus, z_start, None, limit_s), self._send_on
 
     def _refuse_engage(
         self,
