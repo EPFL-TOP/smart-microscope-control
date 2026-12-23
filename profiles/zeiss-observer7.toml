@@ -83,8 +83,12 @@ z_away_from_sample = "decreasing"
 # The sides of the stand (m5 section 16 D1), MEASURED. With A1 at the back left the plate's
 # columns run toward +X and its rows toward +Y: the stage's axes are mirrored against useq's
 # layout, and every plate tool takes that from these two keys (m3 section 35, #1037).
-# plate_centre_xy_um: UNSET. XY restarts at each power-on from where the stage stands
-#   (#1038), so no fixed position of the plate can be written.
+# xy_restarts_at_power_on: XY counts from where the stage stands at each power-on (Zeiss
+#   session 3, #1036 F8, #1038). The time-lapse recipe therefore asks the operator to bring
+#   one well under the objective, once a plate (docs/design/timelapse.md section 4.5).
+# plate_centre_xy_um: UNSET, and not used if it were set: a position written today is wrong
+#   after the next power-on (#1038).
+xy_restarts_at_power_on = true
 back = "-Y"
 right = "+X"
 directions_measured = "2026-12-15, Zeiss session 3 (#1036): C4's back wall, on row B's side, read the lower Y (10999.99 against 25926.71 um), so the back is -Y; 2026-12-16 (#1037): the owner confirmed column 6 at the operator's right with row A at the back, so the right is +X"

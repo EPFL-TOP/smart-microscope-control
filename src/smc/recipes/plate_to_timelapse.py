@@ -43,6 +43,14 @@ sheet shows, ``ordered_marks`` (D51). No detector of embryos exists (#864): the 
 existing ``dark-objects`` detection called by its name, and the click remains the way where it
 finds nothing. A version 2 timeline is another recipe's (D42's rule).
 
+**Version 4** (timelapse §4.5, #1153) is fifteen steps: at a stand whose XY restarts at each
+power-on (``[holder] xy_restarts_at_power_on``, the Zeiss) no file can say where the plate is, so
+at ``find-plate`` the operator brings the first clicked well under the objective and smc reads
+where the plate lies (D55, D58). A well misnamed by a row or a column would register with no
+residual, a whole pitch off, so there ``register`` closes only on wells of the plate's four edges
+(D59), and a place found before the stand was connected again is not used (``place_is_lost``,
+D60). On every other stand ``find-plate`` is skipped (``SKIP_FIND``) and the rest is version 3's.
+
 A dry run ends after the map: it takes no frame, so no mosaic and no mark exist to follow (D14).
 Pure: nothing here runs, moves or reads a file. The plugin's names are strings, never an import
 (a recipe imports no backend of ``smc.hardware`` and no plugin).
@@ -51,13 +59,16 @@ Pure: nothing here runs, moves or reads a file. The plugin's names are strings, 
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
+from datetime import datetime
 from typing import Final
 
 from pydantic import ValidationError
 
-from smc.plugins.slots import CameraCalibration, TimelapseResult
-from smc.recipes.needs import HOLDER_CENTRE, MAP_OBJECTIVE
+from smc.plugins.slots import CameraCalibration, PlateResult, TimelapseResult
+from smc.plugins.slots.plate import holder_estimate, normalise_well, well_geometry
+from smc.recipes.needs import MAP_OBJECTIVE, PLATE_PLACE
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_PLATE,
@@ -70,31 +81,41 @@ from smc.recipes.shape import (
     AskTemplate,
     Connect,
     GoTo,
+    PlacePlate,
     Recipe,
     RecipeFacts,
     Run,
     Step,
     Turn,
+    next_position,
     parts_ask,
 )
-from smc.run import RunDocument, StageStatus, ordered_marks
+from smc.run import RecipeTimeline, RunDocument, StageStatus, ordered_marks
 
 __all__ = [
+    "ASK_FIND_PLATE",
     "ASK_FOCUS_EYE",
     "ASK_MARKS",
     "EYE_STEPS",
+    "FIND_PLATE",
     "FOCUS_NOT_AT_THE_MAP",
     "MAP_EYE_AGAIN",
     "NOT_AT_THE_MAP",
     "NO_MAP_OBJECTIVE",
     "NO_TICK",
+    "PLACE_LOST",
+    "PLATE_NOT_AT_THE_MAP",
     "PLATE_TO_TIMELAPSE",
     "PROPOSALS_AGAIN",
     "ROOT_COMPANION",
     "SHARED_STEPS",
     "SKIP_CALIBRATION",
     "SKIP_EYE",
+    "SKIP_FIND",
     "SKIP_LOCK",
+    "edges_missed",
+    "place_is_lost",
+    "plate_centre_shown",
     "timelapse_companion",
     "timelapse_notes",
 ]
@@ -163,14 +184,54 @@ MAP_EYE_AGAIN: Final = (
     "the wells were not scanned at {map}: press Try again to scan them again"
 )
 
+#: The key of the step, and of its ask, at which the operator shows the plate (D58): the tool
+#: draws its focus screen with the XY arrows for it.
+FIND_PLATE: Final = "find-plate"
+#: The question of ``find-plate`` (D58). ``{well}`` is the first well clicked.
+ASK_FIND_PLATE: Final = AskTemplate(
+    "Bring {well} under the objective",
+    (
+        "move the stage with the arrows, or with the stand's joystick, until the light goes "
+        "through {well}",
+        "with Live, bring the middle of {well} into the picture, to about 2 mm",
+    ),
+    "This stand forgets where the plate is when it is switched off: smc finds the plate "
+    "from {well}.",
+)
+#: Why ``find-plate`` ends ``done`` with nothing asked on every other stand (D58).
+SKIP_FIND: Final = (
+    "this stand's XY keeps its origin: the profile says where its holder puts a plate"
+)
+#: Why *go on* at ``find-plate`` is refused, read at the click (FM-169): ``{why}`` as
+#: ``FOCUS_NOT_AT_THE_MAP``'s.
+PLATE_NOT_AT_THE_MAP: Final = (
+    "{why}: bring {well} under the objective at {map}, then go on"
+)
+#: Why ``find-plate`` is not closed: no place is kept on this connection.
+PLATE_NOT_PLACED: Final = "the plate's place was not found: press Try again"
+#: The refusal of a press after a reconnection, before anything is stamped or moved (D60).
+PLACE_LOST: Final = (
+    "the stand was connected again since the plate was found: it may have been switched "
+    "off, and the plate's place is not known any more. Press Start a new plate"
+)
+#: Why ``register`` is not closed on a stand whose XY restarts (D59). ``{edges}`` is ``row D or
+#: column 1``: the edges of the plate no measured well lies on.
+EDGE_MISSED: Final = (
+    "smc found no well of {edges}: is the well you brought under the objective {well}? If "
+    "not, press Start a new plate and show it again; if it is, look for a bubble or liquid "
+    "at the walls there, then press Try again"
+)
+#: What a registration that failed there adds to the plugin's words (D59).
+SHOWN_WELL: Final = "{words}; the well you brought under the objective must be {well}"
+
 #: The file a time-lapse's folder holds beside each position's: every position's images with
 #: paths relative to the folder, for Bio-Formats (``smc.plugins.timelapse.companion``'s
 #: ``COMPANION_NAME``, which a test pins to this).
 ROOT_COMPANION: Final = "ome-tiff.companion.ome"
 
 #: The keys of ``PLATE_TO_NIS``'s steps this recipe takes as its own (D29): ``focus-map`` and
-#: ``map`` with their skip for a stand whose autofocus does not hold focus (D38), the five others
-#: as the very objects.
+#: ``map`` with their skip for a stand whose autofocus does not hold focus (D38), ``register`` with
+#: the whole-plate check of a stand whose XY restarts (D59), the four others as the very objects.
 SHARED_STEPS: Final = (
     "map-objective",
     "focus-map",
@@ -373,6 +434,11 @@ def _holds(facts: RecipeFacts) -> str | None:
     return None
 
 
+#: What a well's name is made of: its row, then its column.
+_LETTERS: Final = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_DIGITS: Final = "0123456789"
+
+
 def _well(facts: RecipeFacts) -> str:
     return facts.wells[0] if facts.wells else "the first well clicked"
 
@@ -384,15 +450,140 @@ def _focus_not_at_the_map(facts: RecipeFacts) -> str | None:
     so a focus made while the turret reads another objective, or on no stand, is not the focus of
     the map objective. A dry run focuses nothing and refuses nothing.
     """
-    if facts.dry_run:
-        return None
-    if not facts.connected:
-        why = "the stand is not connected"
-    elif facts.map_objective is not None and facts.objective != facts.map_objective:
-        why = f"the turret reads {facts.objective or 'no objective'}, not {_map(facts)}"
-    else:
+    why = None if facts.dry_run else _why_not_at_the_map(facts)
+    if why is None:
         return None
     return FOCUS_NOT_AT_THE_MAP.format(why=why, well=_well(facts), map=_map(facts))
+
+
+def _why_not_at_the_map(facts: RecipeFacts) -> str | None:
+    """``the stand is not connected`` or ``the turret reads {now}, not {map}``; ``None`` at the map objective."""
+    if not facts.connected:
+        return "the stand is not connected"
+    if facts.map_objective is not None and facts.objective != facts.map_objective:
+        return (
+            f"the turret reads {facts.objective or 'no objective'}, not {_map(facts)}"
+        )
+    return None
+
+
+def _keeps_its_origin(facts: RecipeFacts) -> str | None:
+    """``find-plate``'s skip: a stand whose profile does not say that XY restarts (D58)."""
+    return None if facts.xy_restarts else SKIP_FIND
+
+
+def _plate_not_at_the_map(facts: RecipeFacts) -> str | None:
+    """Why *go on* at ``find-plate`` is refused, read at the click (D58, FM-169); ``None``: the answer is taken.
+
+    A well shown under another objective is off by the shift between the two, and on no stand
+    there is no XY to read. A dry run refuses nothing.
+    """
+    why = None if facts.dry_run else _why_not_at_the_map(facts)
+    if why is None:
+        return None
+    return PLATE_NOT_AT_THE_MAP.format(why=why, well=_well(facts), map=_map(facts))
+
+
+def _placed(facts: RecipeFacts) -> str | None:
+    """``find-plate``'s check: this connection holds a place of the plate (D58)."""
+    return None if facts.holder_centre_um is not None else PLATE_NOT_PLACED
+
+
+def plate_centre_shown(
+    facts: RecipeFacts, x_um: float, y_um: float
+) -> tuple[float, float] | str:
+    """The centre of the plate's grid when the first well clicked is under the objective at ``(x_um, y_um)`` (D58); a ``str`` refuses.
+
+    The position minus that well's centre on the plate laid about (0, 0) as the stand lays it
+    (orientation and layout), so that ``holder_estimate`` at the centre puts the well there.
+    """
+    if facts.plate is None:
+        return NO_PLATE
+    if not facts.wells:
+        return NO_WELLS
+    try:
+        plan = holder_estimate(
+            facts.plate, (0.0, 0.0), facts.orientation, mirrored=facts.mirrored
+        )
+        offset = well_geometry(plan, facts.wells[0]).center_um
+    except ValueError as exc:
+        return str(exc)
+    return (x_um - offset[0], y_um - offset[1])
+
+
+def edges_missed(plate: str, wells: Sequence[str]) -> tuple[str, ...]:
+    """The plate's first and last row and column that none of ``wells`` lies on, as words (D59).
+
+    A plate taken a whole pitch off still fits with no residual, on the wells that remain on it;
+    the edge that fell off the plate is what is missing then.
+
+    Raises:
+        ValueError: ``useq`` does not know the plate.
+    """
+    plan = holder_estimate(plate, (0.0, 0.0), "not-turned", mirrored=False)
+    names = [[str(name) for name in row] for row in plan.all_well_names]
+    measured = {normalise_well(well) for well in wells}
+    edges = (
+        (f"row {names[0][0].rstrip(_DIGITS)}", names[0]),
+        (f"row {names[-1][0].rstrip(_DIGITS)}", names[-1]),
+        (f"column {names[0][0].lstrip(_LETTERS)}", [line[0] for line in names]),
+        (f"column {names[0][-1].lstrip(_LETTERS)}", [line[-1] for line in names]),
+    )
+    return tuple(label for label, edge in edges if measured.isdisjoint(edge))
+
+
+def _registered_whole(facts: RecipeFacts) -> str | None:
+    """``register``'s check: ``PLATE_TO_NIS``'s, and on a stand whose XY restarts, a well measured on each edge of the plate (D59).
+
+    There the plate's place comes from a well the operator named, and one named a row off
+    registers with no residual, every well one row wrong. A dry run measures nothing.
+    """
+    problem = _shared("register").closed(facts)
+    if problem is not None or facts.dry_run or not facts.xy_restarts:
+        return problem
+    record = facts.document.provider("plate")
+    try:
+        found = PlateResult.model_validate(None if record is None else record.result)
+        missed = edges_missed(found.plate, [ref.well for ref in found.refs])
+    except ValueError as exc:
+        # Read as data (FM-125); pydantic's ValidationError is a ValueError.
+        return f"the registered plate cannot be read: {str(exc).splitlines()[0]}"
+    if not missed:
+        return None
+    return EDGE_MISSED.format(edges=" or ".join(missed), well=_well(facts))
+
+
+def _registration_failed(facts: RecipeFacts, words: str) -> str:
+    """The words of a registration that failed: the plugin's, and on a stand whose XY restarts the well to check (D59)."""
+    if not facts.xy_restarts:
+        return words
+    return SHOWN_WELL.format(words=words, well=_well(facts))
+
+
+def place_is_lost(
+    recipe: Recipe, timeline: RecipeTimeline | None, opened_utc: datetime
+) -> bool:
+    """Whether the plate of ``timeline`` was shown before the stand was opened at ``opened_utc`` (D60).
+
+    For a stand whose XY restarts, held, in a real run: the caller's to know. The last answer
+    at ``find-plate`` or its end, whichever is later, is when the plate was shown: an answer
+    whose XY was not read yet is as old as the place would be. A recipe that is over, or has no
+    such step, has nothing to lose.
+    """
+    if timeline is None or next_position(recipe, timeline) is None:
+        return False
+    if all(step.key != FIND_PLATE for step in recipe.steps):
+        return False
+    shown = [
+        event.utc
+        for event in timeline.events
+        if event.step == FIND_PLATE
+        and (
+            event.kind == "answered"
+            or (event.kind == "ended" and event.action is None and event.how == "done")
+        )
+    ]
+    return bool(shown) and max(shown) < opened_utc
 
 
 def _eye_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
@@ -474,14 +665,27 @@ def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
 #: ``PLATE_TO_NIS``'s ``focus-map`` and ``map`` with the skip of a stand whose autofocus does not
 #: hold focus (D38, D29 amended): ``dataclasses.replace`` keeps ``actions`` and ``closed`` by
 #: reference, so a later change of either in ``PLATE_TO_NIS`` still reaches this recipe, and the
-#: pin of ``PLATE_TO_NIS.version`` still guards it. The five other shared steps are the objects
+#: pin of ``PLATE_TO_NIS.version`` still guards it. The four other shared steps are the objects
 #: themselves.
 _FOCUS_MAP: Final = replace(_shared("focus-map"), skip_when=_one_shot)
 _MAP: Final = replace(_shared("map"), skip_when=_one_shot)
+#: ``PLATE_TO_NIS``'s ``register`` with D59's check and words, the walls measured again after a
+#: refusal of the check. Off a stand whose XY restarts the check and the words are the shared ones.
+_REGISTER: Final = replace(
+    _shared("register"),
+    actions=(
+        replace(
+            _shared_run("register", "plate-walls"),
+            rerun_unless_closed=True,
+            failed_words=_registration_failed,
+        ),
+    ),
+    closed=_registered_whole,
+)
 
 PLATE_TO_TIMELAPSE = Recipe(
     name="plate-to-timelapse",
-    version=3,
+    version=4,
     title="From the plate to a tracked time-lapse",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -492,6 +696,21 @@ PLATE_TO_TIMELAPSE = Recipe(
             _plate_on_closed,
         ),
         _shared("map-objective"),
+        # D58: the plate's place, before the first drive to a well.
+        Step(
+            FIND_PLATE,
+            lambda f: "The plate under the objective",
+            (
+                parts_ask(
+                    FIND_PLATE,
+                    lambda f: ASK_FIND_PLATE.format(well=_well(f)),
+                    refuse_when=_plate_not_at_the_map,
+                ),
+                PlacePlate(),
+            ),
+            _placed,
+            skip_when=_keeps_its_origin,
+        ),
         _FOCUS_MAP,
         # D39: where the autofocus does not hold focus, the operator's focus by eye in the first
         # well, with no lock; the answer is the check, as ``focus-map``'s. Skipped where it holds.
@@ -512,7 +731,7 @@ PLATE_TO_TIMELAPSE = Recipe(
         _shared("calibrate-map"),
         _shared("register-objective"),
         _shared("calibrate-register"),
-        _shared("register"),
+        _REGISTER,
         # D40: the wells at the operator's focus, the autofocus off. The turn back to the map
         # objective first (in place it turns nothing), so that a restart after anything left
         # another objective in place scans at the map's; the map's own ``scan-plan``, so that the
@@ -569,8 +788,9 @@ PLATE_TO_TIMELAPSE = Recipe(
     ),
     # A dry-run scan writes no frame, so no mosaic exists to mark (D14).
     dry_run_ends_after="map",
-    # m5 §35 D2, amended by timelapse §4.3 D41: `register`'s holder; it never turns to the scan
+    # m5 §35 D2, amended by timelapse §4.3 D41 and §4.5 D61: the plate's place, from the
+    # profile or from the well shown at `find-plate`; it never turns to the scan
     # objective, so needs no scan objective, and where the autofocus does not hold focus the
     # eye's path runs, so needs no autofocus that holds.
-    needs=(MAP_OBJECTIVE, HOLDER_CENTRE),
+    needs=(MAP_OBJECTIVE, PLATE_PLACE),
 )

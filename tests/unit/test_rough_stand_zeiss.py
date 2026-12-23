@@ -135,7 +135,8 @@ def test_only_the_two_knobs_have_a_fake_and_only_the_two_keys_have_keys() -> Non
         "holder": ("back", "right", "directions_measured")
     }
     assert by_name["xy-restarts-at-power-on"].file_keys == {
-        "sample": ("a1_center_xy_um",)
+        "holder": ("xy_restarts_at_power_on",),
+        "sample": ("a1_center_xy_um",),
     }
 
 
@@ -164,7 +165,7 @@ def test_the_two_file_entries_are_in_the_shipped_profile_and_nothing_else_is() -
 
     assert _differing_keys(rough, kind) == {
         "microscope": {"name", "description"},
-        "holder": {"measured"},
+        "holder": {"measured", "xy_restarts_at_power_on"},
         "sample": {"a1_center_xy_um"},
         "rough": {"like", "off", "plate"},
     }
@@ -177,7 +178,11 @@ def test_the_two_file_entries_are_in_the_shipped_profile_and_nothing_else_is() -
         for table, keys in entry.file_keys.items():
             held = getattr(rough, table)
             for key in keys:
-                assert getattr(held, key) not in (None, ""), (entry.name, table, key)
+                assert getattr(held, key) not in (None, "", False), (
+                    entry.name,
+                    table,
+                    key,
+                )
     # The rows: the Zeiss's own directions (the file's, as demo-zeiss has them since #1037).
     assert rough.holder.stage_mirrored is True
     assert kind.holder.stage_mirrored is True
@@ -354,7 +359,10 @@ def test_a_misbehaviour_named_off_is_left_off(name: str) -> None:
             "rows-toward-plus-y",
             "[holder] back, [holder] right, [holder] directions_measured",
         ),
-        ("xy-restarts-at-power-on", "[sample] a1_center_xy_um"),
+        (
+            "xy-restarts-at-power-on",
+            "[holder] xy_restarts_at_power_on, [sample] a1_center_xy_um",
+        ),
     ],
 )
 def test_off_naming_a_file_entry_is_refused_with_its_keys_named(
@@ -610,7 +618,7 @@ def test_rough_lines_read_a_file_entry_whose_keys_are_not_in_the_profile_as_off(
     ) in lines
     assert (
         "  off  xy-restarts-at-power-on: its keys are not in the profile "
-        "([sample] a1_center_xy_um)"
+        "([holder] xy_restarts_at_power_on, [sample] a1_center_xy_um)"
     ) in lines
     # With no profile given the doctor cannot tell, and says the catalogue's own.
     bare = rough_lines(profile.rough)

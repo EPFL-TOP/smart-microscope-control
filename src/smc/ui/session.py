@@ -97,7 +97,7 @@ from smc.plugins import (
     parse_params,
     run_plugin,
 )
-from smc.plugins.api import ShownFrame
+from smc.plugins.api import Plugin, ShownFrame
 from smc.plugins.camera_calibration.plugin import (
     calibration_dated,
 )
@@ -117,7 +117,7 @@ from smc.plugins.presets import (
     PresetCheck,
     PresetFile,
 )
-from smc.plugins.runner import reachable_checkpoint
+from smc.plugins.runner import before_the_connection, reachable_checkpoint
 from smc.plugins.scan.map_focus import wells_not_scanned
 from smc.plugins.scan_plan.plugin import ScanPlanParams
 from smc.plugins.slots import (
@@ -147,6 +147,7 @@ from smc.recipes import (
     Engage,
     GoTo,
     ObjectiveCandidate,
+    PlacePlate,
     Position,
     Recipe,
     RecipeEnd,
@@ -167,7 +168,13 @@ from smc.recipes import (
     timeline_summary,
 )
 from smc.recipes.plate_to_nis import fields_pairs, wells_left_out
-from smc.recipes.plate_to_timelapse import PLATE_TO_TIMELAPSE, timelapse_companion
+from smc.recipes.plate_to_timelapse import (
+    PLACE_LOST,
+    PLATE_TO_TIMELAPSE,
+    place_is_lost,
+    plate_centre_shown,
+    timelapse_companion,
+)
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.recipes.shape import CHOICE_ASK
 from smc.run import (
@@ -224,6 +231,7 @@ from smc.ui.guide import (
     FOCUS_MAP_NONE,
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
+    MEASURED_BEFORE,
     MOSAIC_LISTENER_DROPPED,
     MOSAIC_NO_PLAN,
     NOT_CONNECTED,
@@ -2263,6 +2271,30 @@ class StandSession:
         return self._profile
 
     @property
+    def plate_centre_um(self) -> tuple[float, float] | None:
+        """Where the plate's grid of wells is centred: the place found on the held stand, else the profile's fixed centre (timelapse §4.5 D57).
+
+        No device is read, so the page may ask at every tick (FM-145).
+        """
+        stand = self._microscope
+        if stand is None:
+            return self._profile.holder.fixed_centre_um
+        return stand.plate_centre_um
+
+    def place_lost(self, recipe: Recipe, timeline: RecipeTimeline | None) -> bool:
+        """Whether the plate this timeline found may have moved in XY: found before this connection, on a stand whose XY restarts (timelapse §4.5 D60).
+
+        ``False`` on a closed stand, whose next connection decides, and in a dry run.
+        """
+        stand = self._microscope
+        return (
+            stand is not None
+            and not self._dry_run
+            and self._profile.holder.xy_restarts_at_power_on
+            and place_is_lost(recipe, timeline, stand.opened_utc)
+        )
+
+    @property
     def dry_run(self) -> bool:
         """Whether the session runs dry: the facade's, and every record's (``smc run --dry-run``)."""
         return self._dry_run
@@ -2796,6 +2828,9 @@ class StandSession:
             # A reuse of the document this run writes would replace its own source (F15,
             # #626): the runner refuses it too, and this one writes nothing, at the click.
             check_run_doc(entry.plugin, parsed, doc_path or self._run_doc)
+            moved = self._measured_before_the_connection(entry.plugin, doc)
+            if moved is not None:
+                return f"{tool_title(plugin)}: {moved}"
             # After `check_ready`, so that a stage that reads what is not usable says
             # that first, as `view().blocked` does. The stand's capabilities are the
             # runner's, in the worker, and come after.
@@ -2821,6 +2856,31 @@ class StandSession:
                 scanned_wells = frozenset(plan.wells)
                 planned = sum(1 for field in plan.fields if field.well in scanned_wells)
         return _Prepared(entry, parsed, planned)
+
+    def _measured_before_the_connection(
+        self, plugin: Plugin[Any, Any], doc: RunDocument
+    ) -> str | None:
+        """Why ``plugin`` may not use a place in ``doc``: it was measured before this connection, on a stand whose XY restarts (timelapse §4.5 D60).
+
+        ``goto-point`` reads no slot, and its target is a point of the registered plate's
+        frame: it is judged on that record. ``None`` on every other stand and in a dry run.
+        """
+        stand = self._microscope
+        if stand is None:
+            return None
+        old = list(before_the_connection(plugin, doc, stand))
+        if plugin.name == "goto-point" and self._profile.holder.xy_restarts_at_power_on:
+            plate = doc.provider("plate")
+            if (
+                plate is not None
+                and plate.finished_utc is not None
+                and plate.finished_utc < stand.opened_utc
+                and not (stand.dry_run or stand.is_offline)
+            ):
+                old.append(plate)
+        if not old:
+            return None
+        return MEASURED_BEFORE.format(slot=old[0].provides)
 
     def halted(self) -> bool:
         """Whether the stand is halted now (a STOP not yet cleared by ``resume()``), read inside a read a Disconnect waits for.
@@ -6299,6 +6359,9 @@ class StandSession:
                 f"done: {self._recipe_file(recipe, doc)}{self._left_out(recipe, doc)}; "
                 "start a new plate on the operator's tool",
             )
+        if self.place_lost(recipe, timeline):
+            # timelapse §4.5 D60: nothing is stamped, moved or answered (FM-353).
+            return self._recipe_end(recipe, at, PLACE_LOST)
         # m5 §35 D5: the needs, before anything is stamped, moved or answered, so that a stand
         # that lacks one is refused with its words and the recipe stays to choose again
         # (FM-353); the stand closed at its connect is opened here, unstamped, so that the
@@ -6645,7 +6708,7 @@ class StandSession:
     def _recipe_action(
         self,
         step: Step,
-        action: Connect | GoTo | Turn | Engage | Run,
+        action: Connect | GoTo | Turn | Engage | PlacePlate | Run,
         facts: RecipeFacts,
         timeline: RecipeTimeline,
         loaded: LoadedPreset | None,
@@ -6665,8 +6728,40 @@ class StandSession:
             return self._recipe_turn(step, action, facts, timeline, event)
         if isinstance(action, Engage):
             return self._recipe_engage(facts, event)
+        if isinstance(action, PlacePlate):
+            return self._recipe_place_plate(facts, event)
         return self._recipe_run(
             step, action, facts, timeline, loaded, event, extra=extra
+        )
+
+    def _recipe_place_plate(
+        self, facts: RecipeFacts, event: threading.Event
+    ) -> tuple[RecipeEnd, str]:
+        """``PlacePlate``: XY read once, and the plate's place kept on the open stand (timelapse §4.5 D58).
+
+        It moves nothing, so a dry run does the same. An XY that cannot be read, or is no
+        number, places nothing (FM-19): the step ends ``failed`` and the next press reads again.
+        """
+        name = action_name(PlacePlate())
+        if self._microscope is None:
+            return "refused", f"{name}: {NOT_CONNECTED}"
+        self._begin_tool(name, event)
+        stand = self._stand()
+        failed = ""
+        try:
+            at = stand.require(XYStage).position_um()
+            centre = plate_centre_shown(facts, at.x_um, at.y_um)
+            if not isinstance(centre, str):
+                stand.place_plate_um(*centre)
+        except (HardwareError, ValueError) as exc:
+            failed = f"{type(exc).__name__}: {_one_line(exc)}"
+        if failed:
+            return "failed", f"{name}: {failed}"
+        if isinstance(centre, str):
+            return "refused", f"{name}: {centre}"
+        return (
+            "done",
+            f"{name}: {facts.wells[0]} is at ({at.x_um:.0f}, {at.y_um:.0f}) um",
         )
 
     def _recipe_engage(
@@ -7598,9 +7693,9 @@ class StandSession:
         document is read once; the plate, the orientation, the wells and the corners are the
         page's (``recipe_view``, m5 §29.3), and with no page there is no plate, no wells and no
         corners, and the orientation is the profile's usual one. ``page`` is ``None`` for the
-        page of the activity that goes. The holder's centre is the profile's, whatever the
-        sample: ``registration_refs`` estimates where the stand puts the plate, as
-        ``goto-well`` does. A document that cannot be read is its reason and never the empty
+        page of the activity that goes. The holder's centre is the place found on the held
+        stand, else the profile's (``plate_centre_um``), whatever the sample:
+        ``registration_refs`` estimates where the stand puts the plate, as ``goto-well`` does. A document that cannot be read is its reason and never the empty
         document ``document()`` answers with: a check judged on that would say a slot is
         missing that is on the disk (FM-24, FM-98).
         """
@@ -7632,7 +7727,7 @@ class StandSession:
             plate=view.plate,
             orientation=view.orientation,
             wells=view.wells,
-            holder_centre_um=self._profile.holder.plate_centre_xy_um,
+            holder_centre_um=self.plate_centre_um,
             reachable_corners=view.reachable_corners,
             objective=objective,
             map_objective=map_label,
@@ -7657,6 +7752,7 @@ class StandSession:
             measure_objective_shift=section.measure_objective_shift,
             # The stand's layout, which places the holder's estimate (m3 §35 D9).
             mirrored=self._profile.holder.stage_mirrored is True,
+            xy_restarts=self._profile.holder.xy_restarts_at_power_on,
         )
 
     def _objective_document(

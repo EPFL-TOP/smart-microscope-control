@@ -25,13 +25,15 @@ import pytest
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XYStage, ZStage
 from smc.hardware.profile import Profile
+from smc.plugins.plate_walls import plugin as walls_plugin
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import PlateResult, ScanResult
 from smc.recipes import PLATE_TO_TIMELAPSE
+from smc.recipes.plate_to_timelapse import ASK_FIND_PLATE, ASK_FOCUS_EYE, PLACE_LOST
 from smc.run import Mark, RunDocument, StageStatus, ordered_marks, write_stage
 from smc.testing.rough_stand import reset_open_counts
 from smc.ui.controller import PlatePage
-from smc.ui.guide import SCAN_HALTED
+from smc.ui.guide import MEASURED_BEFORE, SCAN_HALTED
 from test_recipe_demo import WAIT_S, _keep_calibrations
 from test_recipe_timelapse_demo import (
     EYE_FOCUS_JOG_UM,
@@ -49,6 +51,14 @@ MakePage = Callable[..., tuple[PlatePage, list[Microscope]]]
 #: What the page's Go to a mark may land at, µm: the drive of ``test_recipe_timelapse_demo``'s own.
 XY_WITHIN_UM = 0.02
 Z_WITHIN_UM = 0.01
+#: From one well of a 24-well plate to the next, um.
+PITCH_UM = 19_000.0
+#: How far from the middle of the well the operator leaves the light, by eye: 1.7 mm.
+BY_EYE_UM = (1300.0, 1100.0)
+
+
+def _find_ask(well: str) -> str:
+    return ASK_FIND_PLATE.format(well=well).sentence()
 
 
 class WalkStoppedError(Exception):
@@ -61,10 +71,15 @@ class WalkStoppedError(Exception):
 
 
 def _without_the_xy_restart(profile: Profile) -> Profile:
-    """``profile`` with the plate where the holder says it lies: the entry ``xy-restarts-at-power-on`` removed, the others as they are."""
+    """``profile`` with the plate where the holder says it lies: the entry ``xy-restarts-at-power-on`` removed (both its keys), the others as they are."""
     assert profile.sample is not None
     return profile.model_copy(
-        update={"sample": profile.sample.model_copy(update={"a1_center_xy_um": None})}
+        update={
+            "sample": profile.sample.model_copy(update={"a1_center_xy_um": None}),
+            "holder": profile.holder.model_copy(
+                update={"xy_restarts_at_power_on": False}
+            ),
+        }
     )
 
 
@@ -137,19 +152,59 @@ def _press(page: PlatePage, expected: str, which: str) -> None:
         raise WalkStoppedError(which, outcome)
 
 
+def _bring_b2(page: PlatePage, stand: Microscope) -> None:
+    """The operator brings B2 under the objective with the tool's arrows, to 1.7 mm: jogs no longer than the layer allows.
+
+    Where B2 is, is read from the sample's own A1 and the plate's pitch, with the rows toward
+    +Y: from nothing the recipe computes.
+    """
+    sample = stand.profile.sample
+    assert sample is not None
+    assert sample.a1_center_xy_um is not None
+    limit_um = page.jog_limits_um()[0]
+    goal = [
+        a1 + PITCH_UM + off
+        for a1, off in zip(sample.a1_center_xy_um, BY_EYE_UM, strict=True)
+    ]
+    for _ in range(10):
+        at = _where(stand)[0]
+        by = [
+            max(-limit_um, min(limit_um, g - x)) for g, x in zip(goal, at, strict=True)
+        ]
+        if max(abs(d) for d in by) < 1.0:
+            return
+        page.jog_xy(by[0], by[1])
+        assert page.join(WAIT_S), "the XY jog did not end"
+    raise AssertionError(f"B2 was not reached: {_where(stand)[0]}, wanted {goal}")
+
+
+def _to_the_focus(page: PlatePage, opened: list[Microscope], wells: str) -> None:
+    """The presses from Connect to the focus by eye: the plate and the wells, then, on a stand whose XY restarts, B2 shown."""
+    _press(page, ZEISS_ASKS["plate-on"], "the first press (connect)")
+    assert page.connected
+    page.choose_plate("24-well")
+    page.select_text(wells)
+    first = wells.split(",")[0]
+    if opened[-1].profile.holder.xy_restarts_at_power_on:
+        _press(page, _find_ask(first), "the press that asks for a well")
+        _bring_b2(page, opened[-1])
+    _press(
+        page,
+        ASK_FOCUS_EYE.format(well=first, map=ZEISS_TEN).sentence(),
+        "the second press (the focus by eye)",
+    )
+
+
 def _to_the_marks(
     page: PlatePage, opened: list[Microscope], wells: str = "B2,B3"
 ) -> float:
     """The three presses from Connect to the marks question, as ``test_recipe_timelapse_demo``'s ``_zeiss_to_the_marks``; the Z the operator focused at.
 
     The plate and the wells, then the focus by eye (the Z buttons, no lock: a Zeiss-shaped
-    stand's autofocus holds none), then the registration and the wells' scan in one press.
+    stand's autofocus holds none), then the registration and the wells' scan in one press. A
+    stand whose XY restarts asks for one well before the focus (timelapse §4.5 D58).
     """
-    _press(page, ZEISS_ASKS["plate-on"], "the first press (connect)")
-    assert page.connected
-    page.choose_plate("24-well")
-    page.select_text(wells)
-    _press(page, ZEISS_ASKS["focus-eye"], "the second press (the focus by eye)")
+    _to_the_focus(page, opened, wells)
     page.jog_z(EYE_FOCUS_JOG_UM)
     assert page.join(WAIT_S), "the Z jog did not end"
     focus_um = opened[-1].require(ZStage).position_um()
@@ -182,47 +237,14 @@ def _where(stand: Microscope) -> tuple[tuple[float, float], float]:
 # --- (1) all four on: the shipped stand ---------------------------------------------------------
 
 
-def test_the_recipe_with_all_four_on_stops_at_the_plate_in_the_recipes_own_words(
-    make_rough_page: MakePage,
-) -> None:
-    # m1 §8 D21 (1). The plate lies 8.7 mm and 4.2 mm from where the holder's centre, written
-    # before the stand's last power-on, says (#1038): the registration measures wells that are
-    # not under the camera, and the recipe ends at its first step in its own words, which do not
-    # say that the holder's position may be older than the stand's last power-on.
-    page, opened = make_rough_page(Profile.load(ROUGH))
-
-    with pytest.raises(WalkStoppedError) as stopped:
-        _to_the_marks(page, opened)
-
-    assert stopped.value.press == "the third press (the plate and the wells' scan)"
-    outcome = stopped.value.outcome
-    assert outcome.startswith(
-        f"Run the recipe stopped at The plate registered at {ZEISS_TEN}: "
-        "Registration from the walls failed:"
-    ), outcome
-    assert "searched within 3900" in outcome
-    # Where the holder puts each well, not where the plate lies: nothing was scanned.
-    doc = RunDocument.load(page.run_doc)
-    assert "scan" not in doc.stages
-    assert doc.marks == ()
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=WalkStoppedError,
-    reason=(
-        "#1038: a holder position written before the stand's last power-on is used as current, "
-        "and the recipe ends at the plate's registration"
-    ),
-)
 def test_the_recipe_with_all_four_on_reaches_the_marks_and_the_click_is_refused_in_the_layers_words(
     make_rough_page: MakePage,
 ) -> None:
-    # What the walk of the shipped stand must reach once #1038's second criterion holds (a
-    # position kept before the last power-on is not used as current): the marks, and, since Z
-    # is in a frame of its own for the whole life of this process (#968), a click that is refused
-    # in the layer's words. It turns red as an unexpected pass the day it does, which is meant:
-    # the isolated walks below are the ones that reach a click that goes.
+    # The shipped stand, as the real Zeiss is after a power-on (#1153): the plate lies 8.7 mm and
+    # 4.2 mm from where the profile's centre, written before the power-on, says (#1038), and the
+    # operator shows B2 with jogs the layer allows. The marks are reached, and since Z is in a
+    # frame of its own for the whole life of this process (#968) the click is refused in the
+    # layer's words: the isolated walks below are the ones that reach a click that goes.
     page, opened = make_rough_page(Profile.load(ROUGH))
     _to_the_marks(page, opened)
     stand = opened[-1]
@@ -233,6 +255,133 @@ def test_the_recipe_with_all_four_on_reaches_the_marks_and_the_click_is_refused_
     assert outcome.startswith("Go to a mark failed: Z move to"), outcome
     assert "the frame of Z is in doubt" in outcome
     assert _where(stand)[1] == z_before
+    assert [e.action for e in _events(page) if e.kind == "asked"] == [
+        "ask plate-on",
+        "ask find-plate",
+        "ask focus-eye",
+        "ask marks",
+    ]
+    # The plate is registered where the sample lies, not where the operator left the light.
+    doc = RunDocument.load(page.run_doc)
+    plate = PlateResult.model_validate(doc.stages["plate-walls"].result)
+    assert stand.profile.sample is not None
+    assert stand.profile.sample.a1_center_xy_um is not None
+    assert plate.a1_center_xy_um == pytest.approx(
+        stand.profile.sample.a1_center_xy_um, abs=1.0
+    )
+    [placed] = [
+        e for e in _events(page) if e.action == "place-plate" and e.kind == "ended"
+    ]
+    assert placed.how == "done"
+    assert placed.text.startswith("place-plate: B2 is at ("), placed.text
+    # The place is kept in memory and nowhere in the document but in that line (D57).
+    assert "find-plate" not in doc.stages
+
+
+def test_a_well_named_one_row_off_does_not_register(make_rough_page: MakePage) -> None:
+    # timelapse §4.5 D59: B2 under the objective and A2 clicked. Measured before the check: the
+    # registration ended ``done`` with no residual, every well one row wrong.
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_focus(page, opened, "A2,B3")
+
+    outcome = _click(page)
+
+    assert (
+        "smc found no well of row D: is the well you brought under the objective A2?"
+        in (outcome)
+    ), outcome
+    assert "Start a new plate" in outcome
+    doc = RunDocument.load(page.run_doc)
+    # The silent error is there to be refused: the plugin itself saw nothing wrong.
+    assert doc.stages["plate-walls"].status is StageStatus.done
+    assert "scan" not in doc.stages
+    assert doc.marks == ()
+
+
+def test_after_a_reconnection_the_press_is_refused_and_a_new_plate_asks_for_the_well(
+    make_rough_page: MakePage,
+) -> None:
+    # timelapse §4.5 D60: the stand released and connected again may have been switched off. The
+    # count of opens is cleared before the second, which would hang on the login (#1039).
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_focus(page, opened, "B2,B3")
+    page.disconnect()
+    assert page.join(WAIT_S)
+    assert not page.connected
+    reset_open_counts()
+    page.connect()
+    assert page.join(WAIT_S)
+    assert page.connected
+    stamped = _events(page)
+    where = _where(opened[-1])
+
+    refused = _click(page)
+
+    assert refused == f"Run the recipe: {PLACE_LOST}", refused
+    assert _events(page) == stamped
+    assert _where(opened[-1]) == where
+    assert opened[-1].plate_centre_um is None
+
+    page.new_plate()
+    _press(page, ZEISS_ASKS["plate-on"], "the new plate's first press")
+    page.select_text("B2,B3")
+    _press(page, _find_ask("B2"), "the new plate's second press")
+
+
+def test_after_a_reconnection_the_page_runs_no_tool_on_the_old_registration(
+    make_rough_page: MakePage,
+) -> None:
+    # D60's page half, with a registration the walk made: the visit to a mark is judged on the
+    # plate's record, and XY does not move.
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_marks(page, opened)
+    page.disconnect()
+    assert page.join(WAIT_S)
+    reset_open_counts()
+    page.connect()
+    assert page.join(WAIT_S)
+    where = _where(opened[-1])
+
+    with pytest.raises(RuntimeError) as refused:
+        page.visit_mark(_first_mark(page).name)
+
+    assert MEASURED_BEFORE.format(slot="plate") in str(refused.value)
+    assert _where(opened[-1]) == where
+
+
+def test_a_stop_in_the_registration_measures_again_and_keeps_the_place(
+    make_rough_page: MakePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A STOP while the walls are measured is no reconnection: the press after Resume measures
+    # them again from the place the operator showed, and asks for no well.
+    real = walls_plugin.measure_well
+    pressed: dict[str, PlatePage] = {}
+
+    def stop_at_the_first_well(*args: Any, **kwargs: Any) -> Any:
+        page = pressed.pop("page", None)
+        if page is not None:
+            page.stop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(walls_plugin, "measure_well", stop_at_the_first_well)
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_focus(page, opened, "B2,B3")
+    place = opened[-1].plate_centre_um
+    assert place is not None
+    pressed["page"] = page
+
+    outcome = _click(page)
+
+    assert "The plate registered at" in outcome, outcome
+    assert "page" not in pressed
+    assert RunDocument.load(page.run_doc).stages["plate-walls"].status is (
+        StageStatus.stopped
+    )
+    page.resume()
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['marks']}"
+    assert opened[-1].plate_centre_um == place
+    asked = [e.action for e in _events(page) if e.kind == "asked"]
+    assert asked.count("ask find-plate") == 1
 
 
 # --- (2) the XY entry removed: the walk reaches the marks and the click is refused --------------

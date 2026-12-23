@@ -1349,9 +1349,14 @@ class HolderSection(_Section):
 
     #: Stage XY, in µm, of the centre of a plate's grid of wells, as
     #: ``XYStage.position_um()`` reads it.
+    #: Read nowhere but in this module: what may be used of it is ``fixed_centre_um``.
     plate_centre_xy_um: tuple[float, float] | None = None
     #: When and in which session, as an objective's offset says it (m2 §13.3).
     measured: str = ""
+    #: Whether XY counts from where the stage stands at each power-on (the Zeiss, session 3,
+    #: #1038), so that a position written in a file is wrong after the next one, with nothing
+    #: that says so (timelapse §4.5 D56). The operator then shows smc one well, once a plate.
+    xy_restarts_at_power_on: bool = False
     #: The stage direction towards the back of the stand, and towards the operator's
     #: right, seen by the operator at the front (m5 §16 D1). The page's words read
     #: them ("A1 at the back left"), and the pair also places the wells (m3 §35): a
@@ -1373,6 +1378,25 @@ class HolderSection(_Section):
         from (m3 §35 D1).
         """
         return axes_mirrored(self.back, self.right)
+
+    @property
+    def fixed_centre_um(self) -> tuple[float, float] | None:
+        """The centre written that may be used: ``None`` where XY restarts at each power-on.
+
+        A profile that holds both keys loads: the position was right when it was written, and
+        ``smc doctor`` says that it is not used (timelapse §4.5 D56).
+        """
+        return None if self.xy_restarts_at_power_on else self.plate_centre_xy_um
+
+    @property
+    def unused_centre_line(self) -> str:
+        """What ``smc doctor`` says of a centre written on a stand whose XY restarts, or ``""``."""
+        if self.plate_centre_xy_um is None or not self.xy_restarts_at_power_on:
+            return ""
+        return (
+            "[holder] plate_centre_xy_um is not used: this stand's XY restarts at each "
+            "power-on"
+        )
 
     @field_validator("plate_centre_xy_um", mode="before")
     @classmethod

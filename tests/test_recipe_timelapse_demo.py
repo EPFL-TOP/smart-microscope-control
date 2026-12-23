@@ -256,7 +256,7 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
     # two steps of the eye's path are skipped whole, the autofocus holding focus here (D42).
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 3)
+    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 4)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [
         s.key for s in PLATE_TO_TIMELAPSE.steps
@@ -516,7 +516,7 @@ def test_on_demo_zeiss_the_embryos_are_proposed_visited_ticked_and_given_to_the_
     ]
     timeline = RunDocument.load(page.run_doc).recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 3)
+    assert (timeline.recipe, timeline.version) == ("plate-to-timelapse", 4)
     summary = timeline_summary(timeline)
     assert [s.step for s in summary.steps] == [s.key for s in PLATE_TO_TIMELAPSE.steps]
     assert summary.operator_actions == 3

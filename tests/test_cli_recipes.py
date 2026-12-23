@@ -20,6 +20,7 @@ from smc.hardware.errors import CoreError
 from smc.recipes import (
     LACK_AUTOFOCUS_HOLDS,
     LACK_HOLDER_CENTRE,
+    LACK_HOLDER_CENTRE_RESTARTS,
     LACK_MAP_OBJECTIVE,
     LACK_SCAN_OBJECTIVE,
     LACKS_HEADLINE,
@@ -116,19 +117,24 @@ def test_check_on_demo_zeiss_says_the_timelapse_has_what_it_needs() -> None:
     )
 
 
-def test_check_on_zeiss_observer7_without_the_stand_names_only_the_holder_for_the_timelapse() -> (
-    None
-):
-    # D41: no autofocus is declared, and the scan objective is none of this recipe's; what the
-    # Zeiss's profile lacks of it is the plate holder's position alone (#1038), and a profile
-    # check reads no stand, so it is the same before and after the January visit's connection.
+def test_plate_to_timelapse_passes_on_the_real_zeiss_profile_with_no_stand() -> None:
+    # #1153: no autofocus is declared, the scan objective is none of this recipe's (D41), and the
+    # plate holder's position, which this stand cannot keep (#1038), is asked at the stand.
     result = _check("plate-to-timelapse", "--profile", "zeiss-observer7", "--no-stand")
 
+    assert result.exit_code == 0, _text(result)
+    assert PLATE_TO_TIMELAPSE.title in _lines(result)[-1]
+
+
+def test_plate_to_nis_on_the_real_zeiss_profile_never_advises_writing_the_centre() -> (
+    None
+):
+    # timelapse §4.5 D61: the key would not be used there.
+    result = _check("plate-to-nis", "--profile", "zeiss-observer7", "--no-stand")
+
     assert result.exit_code == 2, _text(result)
-    assert _lines(result) == [
-        f"\N{BALLOT X} {LACKS_HEADLINE.format(title=PLATE_TO_TIMELAPSE.title)}",
-        f"  {LACK_HOLDER_CENTRE}",
-    ]
+    assert f"  {LACK_HOLDER_CENTRE_RESTARTS}" in _lines(result)
+    assert "plate_centre_xy_um" not in _text(result)
 
 
 @pytest.mark.demo

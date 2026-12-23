@@ -4312,6 +4312,9 @@ class PlatePageView:
             # bench open beside it draws the new document's checklist and header, not the
             # last plate's, with no reload. Nothing above changes for a plate the same size.
             page.run_doc,
+            # The place the recipe found places the map, and a Disconnect loses it (timelapse
+            # §4.5 D57).
+            page.session.plate_centre_um,
             # A mark the tool placed or removed ends no activity (timelapse D28): one ``stat`` a
             # tick, the marks read again only when the file changed (FM-145).
             page.marks(),

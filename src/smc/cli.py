@@ -900,6 +900,9 @@ def doctor(
                 name = loaded.microscope.name
                 _say(f"Profile {name} ({loaded.source or 'built in'})")
                 _print_roles(microscope)
+                unused = loaded.holder.unused_centre_line
+                if unused:
+                    _say(unused)
                 # The sample the stand has: a rough stand's catalogue completes the
                 # file's table (a depth of field per objective, m1 §8 D10), and the
                 # facade's profile says so; for every other stand it is the file's.

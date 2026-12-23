@@ -14,7 +14,7 @@ import pytest
 
 import smc.hardware.profile as profile_module
 from smc.hardware.errors import ProfileError
-from smc.hardware.profile import Profile
+from smc.hardware.profile import HolderSection, Profile
 
 PROFILES = Path(__file__).resolve().parents[2] / "profiles"
 MEASURED = '"2026-11-10, session 3 (#405)"'
@@ -291,3 +291,26 @@ def test_the_shipped_ti2_demo_sample_and_demo_zeiss_layouts() -> None:
     assert demo_zeiss.directions_measured.startswith("by construction")
     for name in ("demo.toml", "nikon-tie.toml", "replay-zeiss-2026-12-10.toml"):
         assert Profile.load(PROFILES / name).holder.stage_mirrored is None, name
+
+
+def test_a_centre_written_on_a_stand_whose_xy_restarts_is_not_the_fixed_centre(
+    tmp_path: Path,
+) -> None:
+    # timelapse §4.5 D56: the file loads, the centre is not used, and the doctor has a line for it.
+    centre = "plate_centre_xy_um = [400.0, -325.0]"
+    keeps = Profile.load(_write(tmp_path / "a.toml", _holder(centre))).holder
+    restarts = Profile.load(
+        _write(
+            tmp_path / "b.toml",
+            _holder(f"{centre}\nxy_restarts_at_power_on = true"),
+        )
+    ).holder
+
+    assert (keeps.fixed_centre_um, keeps.unused_centre_line) == ((400.0, -325.0), "")
+    assert restarts.plate_centre_xy_um == (400.0, -325.0)
+    assert restarts.fixed_centre_um is None
+    assert restarts.unused_centre_line == (
+        "[holder] plate_centre_xy_um is not used: this stand's XY restarts at each "
+        "power-on"
+    )
+    assert HolderSection(xy_restarts_at_power_on=True).unused_centre_line == ""

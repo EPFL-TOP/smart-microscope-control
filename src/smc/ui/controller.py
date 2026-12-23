@@ -140,6 +140,7 @@ from smc.ui.guide import (
     GOTO_ESTIMATED,
     GOTO_REFUSED_DURING_LIVE,
     GOTO_UNPLACED,
+    GOTO_UNPLACED_RESTARTS,
     GOTO_WALL_NEEDS_REGISTRATION,
     MAP_FIELDS_UP_TO,
     MAX_POSITIONS,
@@ -2478,12 +2479,13 @@ class PlatePage:
         ``[sample]`` is of the page's plate gives neither (D7): the sample's own references
         are the plate's corners, and the test is the profile's (``sample_plate == plate``),
         never ``registers_from_sample``, which turns false at the first capture and would
-        reshuffle the rows then.
+        reshuffle the rows then. The profile's fixed centre too, and never a place found on
+        this connection, for the same reason (timelapse §4.5 D57).
         """
         if self.sample_plate == self._plate:
             return None, None
         profile = self._session.profile
-        return profile.holder.plate_centre_xy_um, profile.safety.xy_soft_limits_um
+        return profile.holder.fixed_centre_um, profile.safety.xy_soft_limits_um
 
     def suggested_centres(self) -> tuple[str, ...]:
         """The wells the Plate screen's rows suggest: the plate's far corners, cut by what the stand reaches (m5 §19.3).
@@ -2877,7 +2879,8 @@ class PlatePage:
             raise ValueError(problems[0])
         _geometries, pose = self._geometries(doc)
         if pose.kind == "unplaced":
-            raise ValueError(GOTO_UNPLACED)
+            restarts = self._session.profile.holder.xy_restarts_at_power_on
+            raise ValueError(GOTO_UNPLACED_RESTARTS if restarts else GOTO_UNPLACED)
         estimated = pose.kind == "estimated"
         if estimated and not self._plate_chosen:
             raise ValueError(PLATE_NOT_CHOSEN)
@@ -4952,7 +4955,8 @@ class PlatePage:
 
         The first of these that holds wins: the registered plate when it is the page's
         plate (a ``seed`` is drawn as one, its rotation taken from its declared
-        orientation); else the plate *estimated* from the profile's ``[holder]``, turned
+        orientation); else the plate *estimated* from where the stand's holder puts it (the
+        place found on this connection, else the profile's ``[holder]``), turned
         by the declared orientation about the holder's centre (``holder_estimate``, the
         one ``goto-well`` drives to, m3 §5.5 D2), so the grid's centre stays on the
         holder and a switch renames the wells in place; else the plate *unplaced*, A1 at
@@ -5003,7 +5007,7 @@ class PlatePage:
         else:
             orientation = self._orientation
             mirrored = stand_mirrored
-            centre = holder.plate_centre_xy_um
+            centre = self._session.plate_centre_um
             if centre is None:
                 a1, rotation = (0.0, 0.0), 0.0
                 pose = MapPose(

@@ -6,11 +6,12 @@ like code, never a file edited at the stand. This module holds the shape and the
 recipe's timeline, and nothing that runs: the controller (``PlatePage.run_recipe``) turns each
 action into a run, and the run document keeps the stamps (``RecipeTimeline``).
 
-An action is one of six: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
+An action is one of seven: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
 next click), ``GoTo`` (to the first well clicked, as a click on the map), ``Turn`` (to one of the
 three objectives of the recipe's roles: the registration's, the map's and the scan's, m5 §28.12
 D26), ``Engage`` (the autofocus locked again at the offset the operator's lock made seen, m5
-§28.8) and ``Run`` (a plugin, with its pairs, which the facts may skip). A step
+§28.8), ``PlacePlate`` (the plate's place read from the well the operator shows, timelapse
+§4.5) and ``Run`` (a plugin, with its pairs, which the facts may skip). A step
 is closed by its check, read once at its end on facts read then (m5 §28.2 D6).
 
 Pure: it imports ``smc.run``, ``smc.plugins.slots``, ``smc.recipes.needs`` and the standard
@@ -41,6 +42,7 @@ __all__ = [
     "Engage",
     "GoTo",
     "ObjectiveRole",
+    "PlacePlate",
     "Position",
     "Recipe",
     "RecipeEnd",
@@ -135,19 +137,23 @@ class RecipeFacts:
     #: ``False``): its plate's rows run toward +Y, which places the holder's estimate
     #: (m3 §35 D9).
     mirrored: bool = False
+    #: ``[holder] xy_restarts_at_power_on``: no centre in a file is used on this stand, and
+    #: ``holder_centre_um`` is the place found on this connection (timelapse §4.5 D56, D57).
+    xy_restarts: bool = False
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
         return self.document.unusable(slot, profile=self.profile, dry_run=self.dry_run)
 
     def stand_side(self) -> StandSide:
-        """The five facts a recipe's needs read (m5 §35 D3), so that the worker judges them as the tool and the command do."""
+        """The facts a recipe's needs read (m5 §35 D3), so that the worker judges them as the tool and the command do."""
         return StandSide(
             connected=self.connected,
             map_objective=self.map_objective,
             scan_objective=self.scan_objective,
             holder_centre_um=self.holder_centre_um,
             autofocus_can_engage=self.autofocus_can_engage,
+            xy_restarts=self.xy_restarts,
         )
 
 
@@ -209,6 +215,15 @@ class Engage:
     layer engages only at an offset it has seen locked at the objective in place, so this
     action asks no operator: it relocks where the operator locked, at the map objective's
     focus (m5 §28.12 D33).
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class PlacePlate:
+    """Find the plate's place from the first well clicked, which the operator brought under the objective (timelapse §4.5 D58).
+
+    XY is read once, right after the answer to the ask before it, and the place is kept on
+    the open stand only (``Microscope.place_plate_um``). It moves nothing.
     """
 
 
@@ -305,7 +320,7 @@ class Run:
     proposes_marks: bool = False
 
 
-Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
+Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | PlacePlate | Run
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,7 +351,7 @@ class Recipe:
     ``dry_run_ends_after`` is the key of the last step a dry run can make: after it, a dry run
     ends with a line that says why (m5 §28.2 D9).
 
-    ``needs`` (m5 §35 D2) is what the recipe needs of a stand, one of the four ``Need``
+    ``needs`` (m5 §35 D2) is what the recipe needs of a stand, of the ``Need``
     constants of ``smc.recipes.needs``; the page says what a stand lacks of it before the first
     step. A recipe that declares none (a third party's) is judged as before.
     """
@@ -378,7 +393,7 @@ class TimelineSummary:
 
 
 def action_name(action: Action) -> str:
-    """What the timeline's ``action`` holds and the strip names: ``connect``, ``ask <key>``, ``goto-well``, ``turn <role>``, ``engage``, the plugin."""
+    """What the timeline's ``action`` holds and the strip names: ``connect``, ``ask <key>``, ``goto-well``, ``turn <role>``, ``engage``, ``place-plate``, the plugin."""
     if isinstance(action, Connect):
         return "connect"
     if isinstance(action, Ask):
@@ -389,6 +404,8 @@ def action_name(action: Action) -> str:
         return f"turn {action.to}"
     if isinstance(action, Engage):
         return "engage"
+    if isinstance(action, PlacePlate):
+        return "place-plate"
     return action.plugin
 
 
