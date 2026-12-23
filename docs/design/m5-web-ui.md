@@ -16154,6 +16154,7 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   (`edit_map`, `EDIT_MAP_PX = 340` high). Under it: the field's line, the buttons, the problems' line, the time line,
   the light's line and *Save*. The editor is offered only at the question `choice` of `plate-to-nis`, not in a dry
   run (never reached there, §28's `dry_run_ends_after = "map"`), and not while the latest `route` is unusable.
+  *The column's order and the picture's height are amended by §38 D3.4 and §39.*
 - **D2. The proposal stays, the edits are their own record.** The `route` record is the selector's proposal and is
   never rewritten by an edit. The user's edits are `RunDocument.field_edits: FieldEdits | None` (36.3), written by the
   session at each edit, read fresh, atomically, as `write_marks` writes the marks (the stages and the timeline written
@@ -16268,7 +16269,8 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   (The bench's Drive pad keeps the stage's axes, the owner's choice for the pad; the editor's frame is the
   reference here.) The step is a `Select` of `NUDGE_STEPS_UM = (2.0, 10.0, 50.0)`, default 10. A key or a click that
   arrives while a field's activity runs is **dropped, not queued**, and the time line says `BUSY` (`Still going to
-  {name}`): a held arrow cannot pile up moves.
+  {name}`): a held arrow cannot pile up moves. *Amended by §39 D5: the step is a button group, since a focused
+  `Select` keeps the arrows.*
 - **D10. What the two images show.** The 40x frame, titled `FIELD_TITLE` (`{name}, field {k} of {n} in {well}:
   {state}`, the state `as proposed`, `moved by ({dx:+.1f}, {dy:+.1f}) um`, `added` or `not a field`), with two
   overlays in the frame's pixels: **Others** (`outlines`, `OVERLAP_COLOUR = "#ff1744"`): every other field's
@@ -17003,7 +17005,9 @@ All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2),
      come the well's picture, the field's line, the eight buttons, the step select and the problems' line. The `time line`,
      the `light line` and the `focus line` come last, in `SMALL_EM` and `QUIET`. The well's picture hides Bokeh's toolbar
      (`toolbar_location=None`) and keeps its wheel zoom active. At 1280 x 800 and at 1280 x 620 the card, *Save* and *Back to
-     the band* lie wholly in the window. The keys (§36 D9) are unchanged.
+     the band* lie wholly in the window. The keys (§36 D9) are unchanged. *Amended by §39 (#1150): the eight buttons stand in
+     two rows of four, the picture's height follows the window's, the problems' line stands over the step, and the step
+     is a button group.*
   5. **F5, the lacks card names the recipe to choose.** `lacks_card(title, lacks, *, stamped, instead: str | None = None)`.
      When the stand lacks nothing for another recipe (`StandSession.recipe_lacks`) and nothing is stamped, `instead` is that
      recipe's title, and the card's closing step reads `Choose "<instead>" in the Recipe list`. The card still has no button.
@@ -17060,3 +17064,73 @@ None)` keeps `str(exc)` as the line. `plate_page.status_line` gains `position`. 
 **Not verified (for the owner, at the rehearsal of #1071)**: the owner walks both recipes on the rough stands and signs each
 screen off or names what is wrong (#1072's seventh criterion); and the rail and the strip read on the stand's own browser at
 1280 x 620.
+
+## 39. The 40x editor fits the stand's 620 px window (#1150)
+
+Fixed by #1150's plan (design session, 2026-12-23). It amends §38 D3.4 and §36 D9. **Merging this section decides it** (the
+first criterion of #1150: the lead picks one option). The proposal is options 2 and 1 of the issue together, two rows of four
+and a smaller picture at 620 px: neither is enough alone (§39.1). It changes no key, no word of the card and no file a run
+writes.
+
+### 39.1 What was measured (2026-12-23, planning #1150)
+
+On `main` `e178974`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2), in Chromium on macOS: `/ui-check`'s tool states
+walked to the editor on `demo-sample` by a throwaway probe, then again over two throwaway prototypes that were reverted.
+Figures are px from the window's top.
+
+- **Today**, at 1280 x 800 and at 1280 x 620 alike: *Save* 183 to 231, *Back to the band* 241 to 272, the picture 277 to 617,
+  the field's line to 639, the four rows of buttons 649 to 804, the step select 831 to 862, the problems' line 872 to 906.
+- **Two rows alone** do not fit: under a 340 px picture the problems' line ends at 754. **A smaller picture alone** does not
+  either: with four rows the picture would have to be about 135 px for the problems' line to end at 620, and the step would
+  be under the window.
+- **Both**: with a picture of 160 px at 620 the two rows stand at 466 to 532, the problems' line ends at 574 and the step's row
+  at 615. At 800 the picture is 340 px, as today, and the step's row ends at 795.
+- **The labels** in Panel's 12 px face: the widest, `Take again (T)`, is 77 px of text, 101 px with Panel's 12 px side padding,
+  so four do not fit 360 px as Panel draws them (a first prototype with `stretch_width` ran to x 366 and overlapped two
+  buttons). At 86 px wide, margin 2 and side padding 2, all eight labels are whole and the rows end at x 358.
+- **The arrows.** With the focus on the step select, `ArrowRight` and `ArrowDown` left the frame's title as it was: the
+  listener sends no key from a `SELECT` (§36 D9). With the step drawn as a button group, a press of `50 um` and then
+  `ArrowRight` moved the field by (+50.0, -0.0) um.
+- Panel draws no label for a `RadioButtonGroup`. Bokeh's scale bar box is about 140 x 42 px, a quarter of a 160 px picture's
+  height.
+
+### 39.2 Decisions
+
+- **D1. Two rows of four.** `Previous (P)`, `Next (N)`, `Delete (D)`, `Add here (A)`, then `Undo (Z)`, `Redo (Y)`,
+  `Take again (T)`, `Live (L)`, each `EDIT_BUTTON_PX = 86` wide (a fixed width, not stretched), margin 2 and side padding
+  2 px. The labels, the keys (§36 D9) and the class `EDIT_NAME` are unchanged.
+- **D2. The picture's height follows the window's.** `calc(100vh - EDIT_MAP_BELOW_PX)` high, at least `EDIT_MAP_MIN_PX = 150`
+  and at most `EDIT_MAP_PX = 340`, with `EDIT_MAP_BELOW_PX = 460`: 160 px at 620, 340 px from 800 up. `ImageView` gains
+  `fit_window_max_px`, the largest height under the fit rule of §30.8 D14. The rule is CSS, as the frame's is: nothing reads
+  the window's size on the server. At 620 the picture is for the overview and a click; the wheel zooms it.
+- **D3. The editor's picture draws no scale bar** (`ImageView` gains `scale_bar: bool = True`; the editor passes `False`):
+  its box would cover part of the well. The other pictures keep theirs.
+- **D4. The column's order**: the card, *Save*, *Back to the band*, the picture, the field's line, the two rows, the problems'
+  line, the step, then the time, light and focus lines. The problems' line stands over the step: it is read before *Save*,
+  and the step is a setting.
+- **D5. The step is a button group, not a select.** A `RadioButtonGroup` of `NUDGE_STEPS_UM`, default `DEFAULT_NUDGE_UM`,
+  with `STEP_LABEL` as a pane of its own on its left, in one row. A focused button takes no typed key, so the arrows nudge
+  after a step is picked. `keys.py` is unchanged: taking `SELECT` out of its list would take the arrows from every select of
+  every other screen, since the listener is on the page on all of them and prevents the arrows' default.
+
+### 39.3 Tests and `/ui-check`
+
+- **Pure and page tests**: the fit rule's largest height and the view with no scale bar (`smc.ui.image_view`); the two rows,
+  the column's order, the picture's height and the button group on the tool page; an arrow after another step is picked moves
+  by that step.
+- **`/ui-check`**: in `tool-edit`, `tool-edit-moved` and `tool-edit-620` the card, *Save*, *Back to the band*, the eight
+  buttons, the problems' line and the step's words read `yes`. `tool-edit-moved` ends by pressing `50 um` and `ArrowRight`,
+  says `arrow after the step:` (the frame's title), and puts the field and the step back (`Z`, `10 um`): the focus of a
+  browser is what the unit tests cannot see.
+
+### 39.4 What this does not do
+
+- No change of the choice screen, of a key, or of the right half. No two-column editor and no column that scrolls on its own.
+- The time, light and focus lines stay under the window at 620 px, a scroll away (D15 of §36 asks that they be reachable).
+- A visit's problem appended to the field's line, with six pairs named in the problems' line, can put the end of the
+  problems' line under the window at 620 px (computed from the line heights, not photographed).
+- *Save* and *Back to the band* are not put side by side, which would give the picture 41 px more: the one action keeps its
+  own row (§38 D1.4).
+
+**Not verified (for the owner)**: the column on the stand's own browser (Windows, its face and its window's inner height), and
+whether a 160 px picture of a well is enough to choose a field by a click there.
