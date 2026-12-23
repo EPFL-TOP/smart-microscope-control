@@ -105,6 +105,8 @@ from smc.ui.field_editor import (
     DEFAULT_NUDGE_UM,
     DELETE_LABEL,
     EDIT_KEYS,
+    EDIT_MAP_BELOW_PX,
+    EDIT_MAP_MIN_PX,
     EDIT_MAP_PX,
     END_LIVE_FIRST,
     FIELD_ACTIVITY,
@@ -280,6 +282,7 @@ __all__ = [
     "CHOOSE_AGAIN_NAME",
     "DRIVE_LABEL",
     "DRIVE_ON",
+    "EDIT_BUTTON_PX",
     "EDIT_MAP_NAME",
     "EDIT_NAME",
     "FIRST_MARK",
@@ -532,6 +535,12 @@ SHEET_ROOM_PX = 260
 #: The choice screen (m5 §34, #947). The left column is ``CHOICE_LEFT_PX`` wide, a column of its
 #: own shown in place of the screens' (§34.2 D9): the right half takes the rest of the window.
 CHOICE_LEFT_PX = 360
+#: The editor's eight buttons stand in two rows of four in that column (m5 §39 D1): each this wide,
+#: with a margin of 2 px and, inside, a side padding of 2 px (Panel's 12 px of each side made the
+#: widest label, ``Take again (T)``, 101 px). Four and their margins are the column's width, so
+#: the width is fixed: a stretched one ran to x 366 of 360 and overlapped two buttons.
+EDIT_BUTTON_PX = 86
+_EDIT_BUTTON_SHEET = ".bk-btn { padding-left: 2px; padding-right: 2px; }"
 #: The widgets' class names, by which ``/ui-check`` finds them.
 BAND_INPUT_NAME = "smc-tool-band"
 CHOOSE_AGAIN_NAME = "smc-tool-choose-again"
@@ -2941,9 +2950,16 @@ class ToolView:
         self._choose_again_armed_s: float | None = None
         self._monotonic: Callable[[], float] = time.monotonic
         # No toolbar over the well's picture: its nine icons say nothing to the operator, and the
-        # wheel zoom is still the figure's active scroll (m5 §38 D3.4, F6).
+        # wheel zoom is still the figure's active scroll (m5 §38 D3.4, F6). Its height follows the
+        # window's, so that the buttons under it lie in the stand's 620 px window, and it draws no
+        # scale bar, whose box would cover part of a 160 px high picture (m5 §39 D2, D3).
         self.edit_map = ImageView(
-            height_px=EDIT_MAP_PX, range_padding=0.0, toolbar_location=None
+            height_px=EDIT_MAP_MIN_PX,
+            fit_window_below_px=EDIT_MAP_BELOW_PX,
+            fit_window_max_px=EDIT_MAP_PX,
+            range_padding=0.0,
+            toolbar_location=None,
+            scale_bar=False,
         )
         self.edit_map.figure.name = EDIT_MAP_NAME
         self.edit_map.clear(TIME_TARGET)
@@ -2960,7 +2976,11 @@ class ToolView:
 
         def button(label: str, action: str) -> Any:
             made = pn.widgets.Button(
-                label=label, sizing_mode="stretch_width", css_classes=[EDIT_NAME]
+                label=label,
+                width=EDIT_BUTTON_PX,
+                margin=(2, 2),
+                css_classes=[EDIT_NAME],
+                stylesheets=[_EDIT_BUTTON_SHEET],
             )
             made.on_click(
                 self._guarded(lambda event: self.on_action(action, shift=False))
@@ -2977,11 +2997,12 @@ class ToolView:
             "retake": button(RETAKE_LABEL, "retake"),
             "live": button(LIVE_LABEL, "live"),
         }
-        self.nudge_step = pn.widgets.Select(
-            label=STEP_LABEL,
+        # A group of buttons, not a select: a focused select keeps the arrows (the key listener
+        # sends none from a ``SELECT``), so a step once picked nudged nothing (m5 §39 D5). Panel
+        # draws no label for the group: its words are a line of their own on its left.
+        self.nudge_step = pn.widgets.RadioButtonGroup(
             options={f"{step:g} um": step for step in NUDGE_STEPS_UM},
             value=DEFAULT_NUDGE_UM,
-            sizing_mode="stretch_width",
         )
         self.edit_save_button = pn.widgets.Button(
             label=SAVE_LABEL,
@@ -2996,19 +3017,37 @@ class ToolView:
         b = self.edit_buttons
         # The order of a screen that asks (m5 §38 D3.4): the card, the one action and the way
         # back, so that both lie in the stand's 620 px window (they were at y 813 and 871 of
-        # 800); then the picture, the field and the buttons; the three side lines last.
+        # 800); then the picture, the field and the two rows of buttons; the problems' line over
+        # the step, read before Save while the step is a setting (§39 D4); the side lines last.
         self.edit_column = pn.Column(
             self.edit_panel.panel,
             self.edit_save_button,
             self.back_button,
             self.edit_map.panel(),
             self.field_line,
-            pn.Row(b["previous"], b["next"], sizing_mode="stretch_width"),
-            pn.Row(b["delete"], b["add"], sizing_mode="stretch_width"),
-            pn.Row(b["undo"], b["redo"], sizing_mode="stretch_width"),
-            pn.Row(b["retake"], b["live"], sizing_mode="stretch_width"),
-            self.nudge_step,
+            pn.Row(
+                b["previous"],
+                b["next"],
+                b["delete"],
+                b["add"],
+                sizing_mode="stretch_width",
+                margin=0,
+            ),
+            pn.Row(
+                b["undo"],
+                b["redo"],
+                b["retake"],
+                b["live"],
+                sizing_mode="stretch_width",
+                margin=0,
+            ),
             self.edit_problems_line,
+            pn.Row(
+                _prose(STEP_LABEL, align="center"),
+                self.nudge_step,
+                sizing_mode="stretch_width",
+                margin=0,
+            ),
             self.time_line,
             self.light_line,
             self.edit_focus_line,

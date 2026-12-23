@@ -183,6 +183,8 @@ from smc.ui.tool_page import (
     DONE_FALLBACK,
     DRIVE_LABEL,
     DRIVE_ON,
+    EDIT_BUTTON_PX,
+    EDIT_NAME,
     FOCUS_AGAIN_LABEL,
     FOCUS_AGAIN_NAME,
     FOCUS_HINT,
@@ -8864,6 +8866,96 @@ def test_the_editors_map_has_no_toolbar_and_its_wheel_still_zooms(
     assert type(figure.toolbar.active_scroll).__name__ == "WheelZoomTool"
     # The choice's picture and the focus screen's keep the toolbar they had.
     assert view.image_view.figure.toolbar_location == "right"
+
+
+def test_the_editors_buttons_are_two_rows_of_four_of_one_width(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §39 D1 (#1150): at 1280 x 620 the four rows of two were under the window. Four of a
+    # fixed width fit the 360 px column (a stretched one ran to x 366 and overlapped).
+    view, _calls_made = _editing(page, monkeypatch)
+
+    b = view.edit_buttons
+    rows = [o for o in view.edit_column.objects if isinstance(o, pn.Row)]
+    assert [list(row.objects) for row in rows[:2]] == [
+        [b["previous"], b["next"], b["delete"], b["add"]],
+        [b["undo"], b["redo"], b["retake"], b["live"]],
+    ]
+    assert EDIT_BUTTON_PX == 86
+    for made in b.values():
+        assert made.width == EDIT_BUTTON_PX
+        assert made.sizing_mode in (None, "fixed")
+        assert made.margin == (2, 2)
+        assert EDIT_NAME in made.css_classes
+        sheets = "".join(str(s) for s in made.stylesheets)
+        assert "padding-left: 2px" in sheets
+        assert "padding-right: 2px" in sheets
+    # Four of them and their margins are exactly the column.
+    assert 4 * (EDIT_BUTTON_PX + 2 * 2) == CHOICE_LEFT_PX
+
+
+def test_the_editors_problems_line_stands_over_the_step(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §39 D4: the problems' line is read before Save, and the step is a setting.
+    view, _calls_made = _editing(page, monkeypatch)
+
+    objects = list(view.edit_column.objects)
+    rows = [o for o in objects if isinstance(o, pn.Row)]
+    assert len(rows) == 3, rows
+    at = objects.index
+    assert at(view.field_line) < at(rows[0]) < at(rows[1])
+    assert at(rows[1]) + 1 == at(view.edit_problems_line)
+    assert at(view.edit_problems_line) + 1 == at(rows[2])
+    assert list(rows[2].objects)[-1] is view.nudge_step
+    assert objects[-3:] == [view.time_line, view.light_line, view.edit_focus_line]
+
+
+def test_the_editors_map_follows_the_window_between_its_two_heights(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §39 D2 and D3: 150 to 340 px as the window allows, and no scale bar over the well.
+    view, _calls_made = _editing(page, monkeypatch)
+
+    root = view.edit_map.panel()
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    assert "height: calc(100vh - 460px) !important" in stylesheet
+    assert "min-height: 150px" in stylesheet
+    assert "max-height: 340px" in stylesheet
+    assert "smc-image-fit" in root.css_classes
+    # Drawn, with a pixel size (the case where the default view shows the bar).
+    assert view.edit_map.source.data["image"]
+    assert not view.edit_map.scale_bar.visible
+    assert view.image_view.scale_bar.visible or not view.image_view.source.data["image"]
+
+
+def test_an_arrow_moves_by_the_step_picked_in_the_button_group(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §39 D5: a focused select kept the arrows, so a picked step nudged nothing. A focused
+    # button takes none; a browser proves it (`/ui-check`'s `arrow after the step`, FM-161).
+    from smc.ui.field_editor import NUDGE_STEPS_UM, STEP_LABEL, nudge_delta
+
+    view, calls = _editing(page, monkeypatch, visit=_visit_of("A1_r001"))
+    calls.clear()
+
+    assert isinstance(view.nudge_step, pn.widgets.RadioButtonGroup)
+    assert list(view.nudge_step.options) == [f"{step:g} um" for step in NUDGE_STEPS_UM]
+    assert view.nudge_step.value == 10.0
+    (row,) = [
+        o
+        for o in view.edit_column.objects
+        if isinstance(o, pn.Row) and view.nudge_step in o.objects
+    ]
+    assert row.objects[0].object == STEP_LABEL
+
+    view.nudge_step.value = 50.0
+    view.keys._handle_msg({"key": "ArrowRight", "shift": False})
+
+    right = nudge_delta("right", 50.0, matrix=cast("Matrix2", UPRIGHT))
+    assert calls == [
+        ("recentre_field", "A1_r001", *map(lambda v: round(v, 3), right), None)
+    ]
 
 
 def test_no_line_the_tool_says_names_a_path_of_the_repository() -> None:
