@@ -1053,6 +1053,117 @@ bounding box); no keys (D52, after #1074); no hover between the sheet and the mo
 run; nothing at the Zeiss (the January checklist adds one line: on a plate with embryos, the proposals counted
 against the eye's, D43's list).
 
+### 4.5 Version 4: at a stand whose XY restarts, the operator shows smc one well (#1153)
+
+Fixed by `/plan 1153` (2026-12-23). **Merging this section is the owner's choice of the form** (D55).
+
+#### 4.5.1 What is known
+
+- XY at the Zeiss is counted from where the stage stands at power-on (session 3, #1036 F8, #1038), so
+  `[holder] plate_centre_xy_um` cannot be written, and the recipe is refused before its first step. XY survives
+  a restart of the MTB service. smc has no read that tells a power-on: #1038's `GetMeasurementOrigin` and
+  reference run wait for the stand.
+- Measured on `demo-zeiss-rough` (2026-12-23, `e178974`, `plate-walls` with no `refs`, a 24-well plate, the
+  holder's centre computed from the stage's position in a named well):
+
+  | the stage stands | named | result |
+  |---|---|---|
+  | 0; (1, 0); (2, 2); (3, 0); (3, 3) mm from B2's centre | B2 | registered to 0.02 µm from A1, D6 and A5 |
+  | (3.8, 0) and (4.5, 0) mm from it | B2 | refused, no well measured |
+  | at B2 | B3, B1 or C3 | refused, one well measured of the two needed |
+  | at B2 | **A2** | **`done`, one row wrong**, from A1 and C6 |
+  | at B2 | **C2** | **`done`, one row wrong**, from D1 and B6 |
+
+  So a well centred by eye to 3 mm is enough, and **a well misnamed by a row registers with no refusal**: a
+  whole pitch leaves no residual, and the wells that fall off the plate are passed over (`spare_wells`).
+- With the centre so found 1.7 mm off, the shipped rough stand's three presses reach the marks (measured). At
+  the plate's question, `PlatePage.jog_xy` brings the stage from the origin to B2 in four jogs (measured). The
+  tool at `/` has Z buttons and no XY ones; the bench has them.
+
+#### 4.5.2 Decisions
+
+- **D55. The operator brings one well under the objective and says so; smc finds the walls from there.** One
+  question per plate, about a minute, no file, no console, and nothing to know of power-ons.
+  - Not chosen: *an origin given to the stage* (a reference run, or a position after each power-on): not known to
+    exist at this stand (#1038), and a homing run moves the stage over its whole travel. If #1038 finds one, the
+    profile's key goes and the holder's centre is written: D55's step is then skipped, with nothing to undo.
+  - Not chosen: *a holder position measured once per power-on and kept*: the next plate would ask nothing, but
+    smc cannot tell that the stand was switched off since, so a kept value is the silent error of #1038 again. It
+    saves one question a plate, and can be added once #1038 gives a read of the power-on.
+- **D56. `[holder] xy_restarts_at_power_on: bool = False`** says it. `zeiss-observer7.toml` and
+  `demo-zeiss-rough.toml` set it `true`. `HolderSection.fixed_centre_um` is `plate_centre_xy_um`, or `None` when
+  the key is true; **nothing outside `smc/hardware/profile.py` reads `plate_centre_xy_um`** (a test reads the
+  source). A profile that has both loads, and `smc doctor` says `[holder] plate_centre_xy_um is not used: this
+  stand's XY restarts at each power-on`: the rough stand keeps its (0, 0), written before the power-on, as the
+  trap it is.
+- **D57. The place found lives on the facade, and dies with the connection.** `Microscope.place_plate_um(x_um,
+  y_um)` keeps the grid's centre in memory; `Microscope.plate_centre_um` is that, else
+  `profile.holder.fixed_centre_um`; `Microscope.opened_utc` is when it was built. `goto-well`, `plate-walls`,
+  the page's estimate, the recipe's facts and `drive.recipe_stand_side` read `plate_centre_um` (the profile's
+  `fixed_centre_um` while no stand is held). Nothing is written to a file, so no place found is ever read by
+  another process, another day or another connection. A power-on breaks the connection (assumed: MTB's devices
+  go), so the rule is wider than needed (a restart of smc asks again) and never narrower.
+- **D58. The step `find-plate`**, the fourth: after `map-objective`, before `focus-map`. Title `The plate
+  under the objective`. Actions: `Ask("find-plate", ASK_FIND_PLATE, refuse_when=...)`, then the new action
+  `PlacePlate()` (`action_name`: `place-plate`). Skipped whole where the profile does not say the key, with
+  `SKIP_FIND = "this stand's XY keeps its origin: the profile says where its holder puts a plate"`. Closed when `facts.holder_centre_um` is not `None`.
+  - `ASK_FIND_PLATE = AskTemplate("Bring {well} under the objective", ("move the stage with the arrows, or with
+    the stand's joystick, until the light goes through {well}", "with Live, bring the middle of {well} into the
+    picture, to about 2 mm"), "This stand forgets where the plate is when it is switched off: smc finds the plate
+    from {well}.")`; `{well}` is the first well clicked. `refuse_when`: in a real run, the stand is not connected
+    or the turret is not at the map objective, in `focus-eye`'s form of words.
+  - `PlacePlate` reads XY once on the worker, right after the answer, and computes the centre as the position
+    minus the well's centre in `holder_estimate(plate, (0, 0), orientation, mirrored=...)`; then
+    `place_plate_um`. It moves nothing, dry run included. Outcome: `place-plate: {well} is at ({x}, {y}) um`. A
+    read that fails ends the step `failed` with the layer's words, and *Try again* reads again.
+- **D59. A registration that did not see the whole plate is refused** (the table's two silent rows). On a stand
+  whose XY restarts, `register` closes only when the wells measured (`PlateResult.refs`) include one of the first
+  row, one of the last, one of the first column and one of the last: a plate shifted by a pitch has no such set.
+  Otherwise: `smc found no well of {row D}: is the well you brought under the objective {well}? If not, press
+  Start a new plate and show it again; if it is, look for a bubble or liquid at the walls there, then press Try
+  again`. `register` is then `dataclasses.replace` of `PLATE_TO_NIS`'s, with this check, `rerun_unless_closed`
+  (so that *Try again* measures) and `failed_words` that add `the well you brought under the objective must be
+  {well}` to the plugin's; on every other stand the check and the words are today's. Accepted: a bubble at a
+  corner whose spare is on another edge is refused too.
+- **D60. What was measured before this connection is not used as current**, on a stand with D56's key, in a real
+  run on a held stand:
+  - **the recipe**: a press on a timeline whose `find-plate` ended `done` before `Microscope.opened_utc` is
+    refused before anything is stamped or moved: `PLACE_LOST = "the stand was connected again since the plate was
+    found: it may have been switched off, and the plate's place is not known any more. Press Start a new plate"`.
+    A recipe that is over is not concerned;
+  - **the page**: `StandSession._prepare` refuses, in the same terms, a tool that reads a slot in XY (every slot
+    but `camera-calibration`, `objective-offsets`, `objective-shift` and `timings`) from a record finished before
+    `opened_utc`, and `goto-point` when the document's `plate` record is;
+  - **the console**: each command is a connection of its own, so a refusal would forbid `smc run` twice in a row.
+    The runner logs a WARNING that names the record, its time and the stand's rule, and goes on.
+- **D61. The need.** `PLATE_PLACE = Need("plate-place", False, LACK_HOLDER_CENTRE)` replaces `HOLDER_CENTRE` in
+  this recipe: met by a centre, or by D56's key. `StandSide` gains `xy_restarts: bool = False`. `PLATE_TO_NIS`
+  keeps `HOLDER_CENTRE` and has no `find-plate`; on such a stand its lack reads `no position of the plate holder:
+  this stand's XY restarts at each power-on, and this recipe does not ask where the plate is`.
+- **D62. The tool.** At `find-plate` the focus screen shows four XY arrows and a step (100, 1000, 5000 µm; 1000
+  at first; none above `[safety] max_jog_um`), usable during *Live*, beside the Z buttons. They are named *Left*,
+  *Right*, *Back* and *Front*, **where the view goes on the plate as the operator faces it**, from `[holder] right`
+  and `back` (at the Zeiss *Right* is +X and *Back* is -Y); a stand that does not say its sides shows `X -`, `X +`,
+  `Y -`, `Y +`. Each is `PlatePage.jog_xy`, with the layer's jog limit. *Start a new plate* is offered, beside the
+  one button, on the `ended` screen of a stand with D56's key, and in place of it when the place is lost (D60).
+- **D63. Version 4**, fifteen steps. On a stand that keeps its origin the turns, asks, plugins and their order are
+  version 3's, and `find-plate` is stamped `done`, `not needed`.
+
+#### 4.5.3 Failure modes
+
+FM-14 (no turn is added), FM-19 (an XY that cannot be read places nothing), FM-20 (ASCII words), FM-169 (the
+answer, the arrows and *Start a new plate* judged again on the server), FM-236 (a registration from before the
+step is not the step's), FM-353 (a refusal stamps nothing), FM-357 (the rows' side comes from the profile), FM-361
+(a position of one frame used in another); and, new, *a registration a whole pitch off that fits with no
+residual* (D59).
+
+#### 4.5.4 What this does not do
+
+No detection of a power-on, no origin given to the stage and no read of `GetMeasurementOrigin` in XY (#1038, at the
+stand); no `find-plate` in `PLATE_TO_NIS`; no XY soft limits at the Zeiss: `plate-walls` still walks to the far
+corners with no travel checked, and its record says so. A stage moved by hand at power-on, or a plate moved on the
+stage after the registration, is not seen.
+
 ## 5. Tests (by issue)
 
 - **#989** `tests/unit/test_timelapse_plan.py` (validators, `plane_offsets_um`, `wait_before` with an overrun,
