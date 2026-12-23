@@ -132,15 +132,19 @@ def test_no_module_but_the_profile_reads_the_centre_as_written() -> None:
 
 
 def test_a_place_found_ends_with_the_connection() -> None:
-    first = _stand()
+    # One profile object for the two connections, as the page's opener has: a place kept on it
+    # would come back after a power-on.
+    profile = _profile(restarts=True)
+    first = Microscope.from_core(cast("Any", FakeCore.demo_like()), profile)
     assert first.plate_centre_um is None  # the written centre is not used
     first.place_plate_um(*SHOWN_UM)
     assert first.plate_centre_um == SHOWN_UM
     first.close()
 
-    second = _stand()
+    second = Microscope.from_core(cast("Any", FakeCore.demo_like()), profile)
 
     assert second.plate_centre_um is None
+    assert profile.holder.plate_centre_xy_um == WRITTEN_UM
     assert second.opened_utc > first.opened_utc
     second.close()
 
