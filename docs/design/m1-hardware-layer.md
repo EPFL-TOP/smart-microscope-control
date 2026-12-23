@@ -2745,7 +2745,11 @@ a fake or a key of a table shows today.
   one written before the power-on. Not known: why (#1038 waits for the stand). The
   real profile leaves `plate_centre_xy_um` unset, and the time-lapse recipe is
   refused for it before its first step (#1067); the rough profile sets it, so that
-  the walk reaches the first step that meets the shift.
+  the walk reaches the first step that meets the shift. **Amended by timelapse §4.5
+  (#1153)**: the entry is also the key `[holder] xy_restarts_at_power_on`, which the
+  real profile sets too, and the centre written is then not used; the walk with all
+  four on reaches the marks from the well the operator shows, and D21's strict
+  `xfail` on #1038 comes off. Removing the entry removes both keys.
 - **D19. The login hangs on every second open of a process.** The stand's own
   rate is 2 in 70 connections (#1039); a rehearsal that opens the stand once
   would never meet it, and one that hung the first open would hang every command
