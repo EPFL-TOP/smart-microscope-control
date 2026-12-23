@@ -3003,6 +3003,7 @@ class ToolView:
         self.nudge_step = pn.widgets.RadioButtonGroup(
             options={f"{step:g} um": step for step in NUDGE_STEPS_UM},
             value=DEFAULT_NUDGE_UM,
+            margin=(5, 10, 5, 0),
         )
         self.edit_save_button = pn.widgets.Button(
             label=SAVE_LABEL,
@@ -3042,8 +3043,11 @@ class ToolView:
                 margin=0,
             ),
             self.edit_problems_line,
+            # No margin between the two: the words need 159 px on one line and 151 were left
+            # to them at Panel's own margins, so they wrapped and the step's row ran to y 618
+            # of the 620 (measured, #1150).
             pn.Row(
-                _prose(STEP_LABEL, align="center"),
+                _prose(STEP_LABEL, align="center", margin=(5, 0, 5, 10)),
                 self.nudge_step,
                 sizing_mode="stretch_width",
                 margin=0,
