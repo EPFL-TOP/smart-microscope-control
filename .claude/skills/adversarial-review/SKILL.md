@@ -10,8 +10,13 @@ Cheap by construction: the reviewers run on Sonnet and the verifier on Haiku
 precise task and to judge what comes back. Do not re-review the code
 yourself.
 
-1. **Inputs.** `base` = `origin/main` (run `git fetch origin main` first),
-   `head` = `HEAD` of this worktree. The change is always
+1. **Inputs.** `base` = `origin/main`, fetched first with the refspec that
+   writes it: `git fetch origin main:refs/remotes/origin/main`, or with no SSH
+   key `git fetch https://github.com/<owner>/<repo>.git
+   main:refs/remotes/origin/main` (the https form with no refspec writes
+   `FETCH_HEAD` only and leaves `origin/main` as old as the last fetch that
+   wrote it: the three-dot diff then counts what `main` gained since as the
+   change, as #968's review met). `head` = `HEAD` of this worktree. The change is always
    `git diff <base>...<head>`, with **three dots**: that diff starts from the
    merge base. Two dots would show commits `main` gained after the branch
    point as this change's own changes, reversed (#68).

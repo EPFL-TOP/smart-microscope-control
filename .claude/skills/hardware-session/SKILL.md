@@ -328,7 +328,9 @@ last merge**, so that it runs the code the visit will pull. It takes the stand's
 only when that note ends on `Next: /hardware-session <stand> rehearse` (*Before* §16).
 
 1. **Isolate.** One worktree and its own `.venv` (`python scripts/dev/worktree.py
-   setup`), on `origin/main`: the rehearsal runs the code of `main`. Never on a
+   setup`), on `origin/main` fetched as `/develop` step 5 says (the refspec
+   writes the ref, so it is today's `main` and not the one of the last fetch that
+   wrote it): the rehearsal runs the code of `main`. Never on a
    stand's PC, never with a real profile. Every `smc` line runs with
    `SMC_PROFILE=<the profile `rehearse.py rough` prints>` exported, any `-p` /
    `--profile` / `set SMC_PROFILE=` of the line replaced by it, `PYTHONUTF8=1`, and

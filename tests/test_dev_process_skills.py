@@ -1,0 +1,242 @@
+"""The process frictions of 2026-12-16 and 17 (#1113), read where they were fixed: the skills.
+
+A skill is a document that a session follows, so what a friction taught is a sentence
+in it. Each test below fails when its sentence is taken out (a mutant was run for each,
+FM-43). The texts are read with their line breaks taken out: the skills are wrapped.
+"""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ROOT / ".claude" / "skills"
+AGENTS = ROOT / ".claude" / "agents"
+SCRIPT = ROOT / "scripts" / "dev" / "wait_for_run.py"
+
+
+def text_of(path: Path) -> str:
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def skill(name: str) -> str:
+    return text_of(SKILLS / name / "SKILL.md")
+
+
+def all_texts() -> dict[str, str]:
+    paths = [*sorted(SKILLS.glob("*/SKILL.md")), *sorted(AGENTS.glob("*.md"))]
+    return {p.relative_to(ROOT).as_posix(): text_of(p) for p in paths}
+
+
+# --- Items 1 and 2: a plan names symbols that exist, and the tests that pin them.
+
+
+def test_plan_greps_every_new_name_and_the_tests_that_pin_what_it_changes() -> None:
+    # #1045's plan fixed `NOT_LOCKED`, which the module already held; #1046's file list
+    # missed three tests that only the whole suite found (FM-338, #989 before it).
+    plan = skill("plan")
+    assert "Look up what the plan names, before it is posted" in plan
+    assert 'grep -rn "<name>" src tests scripts' in plan
+    assert 'grep -rn "<symbol>" tests' in plan
+    # The answer is in the plan, where the lead who reads it can see it was asked: the
+    # step tells the planner to write the line, and the format shows where. Each is
+    # asserted in its own part of the text, so that deleting one is seen (a count over
+    # the whole file would pass on the other).
+    step = plan[
+        plan.index("Look up what the plan names") : plan.index(
+            "Post the plan as a comment"
+        )
+    ]
+    assert "names looked up:" in step
+    template = plan[plan.index("Post the plan as a comment") :]
+    assert "- names looked up:" in template
+    # The step sits before the post, so the post is a later step than the lookup.
+    assert plan.index("Look up what the plan names") < plan.index(
+        "Post the plan as a comment"
+    )
+
+
+def test_develop_greps_the_tests_for_what_the_plan_changes_before_the_first_commit() -> (
+    None
+):
+    develop = skill("develop")
+    # Once at step 2 for what the plan names, once at step 6 for what the diff changed
+    # that the plan did not name: the plan's *Files* is the floor, not the ceiling.
+    assert develop.count('grep -rn "<symbol>" tests') >= 2
+    assert "before the first commit" in develop
+
+
+# --- Item 3: a log that an earlier suite left is the end of no suite.
+
+
+def test_develop_removes_the_log_of_an_earlier_suite_before_it_starts_the_next() -> (
+    None
+):
+    develop = skill("develop")
+    remove = develop.index("rm -f pytest-run.txt")
+    start = develop.index("pytest -n auto -q > pytest-run.txt")
+    assert remove < start
+
+
+def run_wait_for_log(log: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(SCRIPT),
+            "--log",
+            str(log),
+            "--every",
+            "0.1",
+            "--timeout",
+            "0.5",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        # The script prints the log's path, and `-I` makes the child ignore
+        # PYTHONIOENCODING, so a Windows pipe in the ANSI code page and a temp folder
+        # with an accent would be a UnicodeDecodeError here (FM-20). Every assertion
+        # below is on ASCII.
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+
+
+def test_a_log_left_by_an_earlier_suite_is_taken_for_its_end_and_a_missing_one_is_waited_for(
+    tmp_path: Path,
+) -> None:
+    # The reason for the line above: the script cannot tell a summary that an earlier
+    # suite left from the one a quick suite has just written.
+    log = tmp_path / "pytest-run.txt"
+    log.write_text("....  [100%]\n5 passed in 1.00s\n", encoding="utf-8")
+    left = run_wait_for_log(log)
+    assert left.returncode == 0
+    assert "5 passed in 1.00s" in left.stdout
+    log.unlink()
+    missing = run_wait_for_log(log)
+    assert missing.returncode == 2
+    assert "still not there" in missing.stderr
+
+
+# --- Items 4 and 5: two entries of the checklist, and the fetch that writes its ref.
+
+
+def test_a_fixture_that_cuts_a_bound_is_named_by_the_checklist_and_the_tests_reviewer() -> (
+    None
+):
+    # #1039: a fixture cut the login bound for every test and hid nine tests that
+    # depended on the cut, found only when a verifier stalled the login with a plugin.
+    checklist = text_of(ROOT / "docs" / "design" / "failure-modes.md")
+    title = "A fixture that cuts a bound for every test hides the tests that depend on the cut"
+    assert re.search(rf"\*\*FM-\d+ {re.escape(title)}\.\*\*", checklist)
+    assert "cuts a bound" in text_of(AGENTS / "reviewer-tests.md")
+    assert "cuts a bound" in skill("develop")
+
+
+def test_a_comparison_with_a_local_ref_is_named_by_the_checklist() -> None:
+    checklist = text_of(ROOT / "docs" / "design" / "failure-modes.md")
+    title = "A comparison with a local ref that the session did not fetch"
+    assert re.search(rf"\*\*FM-\d+ {re.escape(title)}\.\*\*", checklist)
+
+
+_HTTPS_FETCH_OF_MAIN = re.compile(
+    r"git fetch https://github\.com/\S+? main(?P<dst>:refs/remotes/origin/main)?"
+    r"(?![\w:/.-])"
+)
+# The skills that compare with `origin/main` after a fetch of their own. `/point` fetches
+# into `FETCH_HEAD` and fast-forwards from it, and `point.py` asks the API.
+_COMPARES_WITH_ORIGIN_MAIN = ("develop", "plan", "adversarial-review")
+
+
+def test_every_fetch_of_main_in_the_skills_writes_the_ref_the_skill_compares_with() -> (
+    None
+):
+    # `git fetch <https url> main` writes FETCH_HEAD only: measured 2026-12-23,
+    # `origin/main` stayed at the commit of the last fetch that wrote it while `main`
+    # had moved on. A three-dot diff from that ref counts what main gained since as the
+    # change (the review of #968, `next_fm_id.py`'s first draft).
+    for name in _COMPARES_WITH_ORIGIN_MAIN:
+        text = skill(name)
+        for match in _HTTPS_FETCH_OF_MAIN.finditer(text):
+            assert match.group("dst"), f"{name}: {match.group(0)}"
+        # The SSH form is the refspec form too: one rule, not two.
+        assert not re.search(r"git fetch origin main(?!:)", text), name
+    # The two skills that write the https form out: a search that finds none would
+    # pass the loop above for the wrong reason.
+    for name in ("develop", "adversarial-review"):
+        assert _HTTPS_FETCH_OF_MAIN.search(skill(name)), name
+    # /hardware-session's rehearsal starts from the same fetch, in its own words.
+    assert "fetched as `/develop` step 5 says" in skill("hardware-session")
+
+
+def test_adversarial_review_takes_its_base_from_a_fetch_that_writes_origin_main() -> (
+    None
+):
+    review = skill("adversarial-review")
+    assert "`base` = `origin/main`" in review
+    # The SSH form and the https form each carry the refspec: one occurrence would
+    # satisfy the test for the form that an agent shell never uses.
+    assert review.count("refs/remotes/origin/main") >= 2
+
+
+def test_a_review_of_a_pr_branch_detaches_from_the_fetch_it_just_made() -> None:
+    # `origin/<branch>` after the https form is the branch as of an older fetch.
+    review = skill("review")
+    assert "git switch --detach FETCH_HEAD" in review
+    assert "`git switch --detach FETCH_HEAD` or `origin/<branch>`" not in review
+
+
+# --- Item 7: the foreground limit is the same two numbers wherever a skill names it.
+
+
+def test_the_foreground_limit_is_the_same_two_numbers_wherever_a_skill_names_it() -> (
+    None
+):
+    seen = 0
+    for name, text in all_texts().items():
+        for match in re.finditer(r"foreground", text):
+            window = text[match.end() : match.end() + 120]
+            for number in re.findall(r"\b(\d+) s\b", window):
+                seen += 1
+                assert int(number) in (120, 180), f"{name}: {number} s"
+    assert seen
+    for name in ("lane", "plan", "develop"):
+        text = skill(name)
+        assert "120 s" in text, name
+        assert "180 s" in text, name
+        assert "2026-12-17" in text, name
+
+
+# --- Item 8: a re-review after a fix round is a review on the pull request.
+
+
+def test_lane_runs_the_re_review_after_a_fix_round_and_the_review_posts_it_on_the_pr() -> (
+    None
+):
+    # #1087 was merged while its last review on GitHub read `changes requested, then
+    # addressed: needs a re-review`: the lane had stopped on the fix round's own doubt
+    # and the second review was never made.
+    lane = skill("lane")
+    assert "A fix round is followed by its re-review" in lane
+    assert "gh pr review <pr> --comment" in lane
+    assert "never a stop of the lane" in lane
+    review = skill("review")
+    assert "A re-review after a fix round" in review
+    assert "`gh pr review N --comment`" in review
+
+
+# --- Item 6: the allow list.
+
+
+def test_the_allow_list_has_the_two_scripts_every_develop_session_calls() -> None:
+    settings = json.loads(
+        (ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+    )
+    allow = settings["permissions"]["allow"]
+    for script in ("wait_for_run.py", "next_fm_id.py"):
+        for python in ("python", "python3"):
+            assert f"Bash({python} scripts/dev/{script}:*)" in allow

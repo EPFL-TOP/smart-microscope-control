@@ -50,7 +50,20 @@ the plan, do what it unlocks (labels, dependents), and end the session.
    - **a need of the other track**: it becomes an issue for that track, labelled
      for it, named on **Depends on**, and never an edit of this plan. `docs/design/`
      and the ADRs stay the owner's.
-5. Post the plan as a comment, exactly in this format:
+5. **Look up what the plan names, before it is posted.** Two greps, and the plan
+   carries what each found:
+   - every **new name** the plan fixes (a constant, a function, a class, a module, a
+     test function or file): `grep -rn "<name>" src tests scripts`. No hit, and the
+     name is new; a hit, and the plan names another or says it extends what it
+     found. #1045's plan fixed `NOT_LOCKED`, which the module already held, and the
+     develop session met it as a `## Plan deviation`. The answer goes under
+     *Decided here*, one line: `names looked up: <name>: no hit | extends <where>`.
+   - every **symbol the plan changes** (a constant whose value or sum changes, a
+     signature, a module added to a package, a file name): `grep -rn "<symbol>" tests`.
+     The tests outside the plan's modules that the grep finds go into *Files*, with
+     what each pins: #1046's plan missed three that only the whole suite showed, and
+     #989's before it (FM-338).
+6. Post the plan as a comment, exactly in this format:
 
    ```markdown
    ## Plan (design session, YYYY-MM-DD)
@@ -83,6 +96,7 @@ the plan, do what it unlocks (labels, dependents), and end the session.
          verified*, never as a step: the develop harness denies it (#9)
 
    ### Decided here (do not re-decide)
+   - names looked up: <new name>: no hit | extends <where>   ← step 5
    - defaults, names, edge-case behaviour the executor might otherwise guess
 
    ### Risks / watch for
@@ -91,7 +105,7 @@ the plan, do what it unlocks (labels, dependents), and end the session.
    **Ready for /develop**: yes | blocked by #a
    ```
 
-6. Labels: `status: ready` when unblocked (remove `status: blocked`),
+7. Labels: `status: ready` when unblocked (remove `status: blocked`),
    otherwise `status: blocked` and name the blocker. Set the milestone. Keep
    the issue's `track:` label (and give it to any issue the plan opens for the
    analysis track).
@@ -255,8 +269,9 @@ your own worktree (`isolation: "worktree"`), and you cannot ask the owner
 anything: where this skill would ask (a design choice the issue leaves open),
 stop and say what you need. A design PR is opened from that worktree: `git
 branch -m docs/<N>-<slug>`, then `/develop`'s step 5 fetch and fast-forward
-(`git fetch origin main`, `git merge --ff-only origin/main`; a worktree
-session may refuse the `git -c url…insteadOf` form: write the https URL out),
+(`git fetch origin main:refs/remotes/origin/main`, `git merge --ff-only
+origin/main`; a worktree session may refuse the `git -c url…insteadOf` form: write
+the https URL out, with the same refspec, as `/develop` step 5 says),
 because the worktree starts at the main checkout's local `HEAD`, which can lag
 `origin/main`. A plan that needs a live walk with the owner is not a lane
 step: `/point` writes it "with you".

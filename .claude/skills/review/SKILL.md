@@ -93,6 +93,14 @@ a verdict, do what it unlocks (labels, dependents), and end the session.
 
    Anything that does not threaten the default path or break a rule is
    optional, or a follow-up issue you open.
+
+   **A re-review after a fix round** (the PR carries a `## Review addressed`
+   newer than a `changes requested`) is posted exactly as the first review, `gh
+   pr review N --comment`, with its own verdict: that comment is what replaces
+   `changes requested` where `point.py` and the lead read it. A lane note, a
+   comment on the issue or a line of a Report is not a review: #1087 was merged
+   while its last review on GitHub read `changes requested, then addressed: needs
+   a re-review`, the fix round having been read only as a lane note.
 6. **Ready to merge** → if the PR is still a draft, `gh pr ready N`. Tell
    **the lead of the PR's issue's track** (the owner for the stand, the
    collaborator for the analysis track) in one line that #N can be merged
@@ -116,8 +124,9 @@ anything a develop session told the lane. You cannot ask the owner anything:
 where this skill would ask, stop and say what you need. For `/ui-check` (an
 `area: ui` PR), check the PR out in your own worktree: `git fetch origin
 <branch>` (a worktree session may refuse the `git -c url…insteadOf` form: write
-the https URL out), `git switch --detach FETCH_HEAD` or `origin/<branch>`,
-`python scripts/dev/worktree.py setup`. The develop session's worktree holds
+the https URL out), `git switch --detach FETCH_HEAD` (never `origin/<branch>`
+after the https form: it names the branch as of an older fetch, since only a
+refspec writes it), `python scripts/dev/worktree.py setup`. The develop session's worktree holds
 the branch, so you cannot check it out by name.
 
 ## Never

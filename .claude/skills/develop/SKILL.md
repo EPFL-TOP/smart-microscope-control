@@ -26,7 +26,13 @@ them if it is not the one you run on.
    (#144 and #12 met a stale `blocked`; #204 and #205 a stale
    `needs-decision`).
 2. Read the design-doc sections and ADRs the plan names, the failure modes
-   it lists (`docs/design/failure-modes.md`), and the code you will touch.
+   it lists (`docs/design/failure-modes.md`), and the code you will touch. Then
+   find the tests that pin what the plan changes, before the first commit:
+   `grep -rn "<symbol>" tests` for every constant, function, module name and
+   file name the plan changes. The plan's *Files* is the floor, not the ceiling
+   (FM-338): #1046's plan missed three such tests, which only the whole suite
+   showed, and #989's before it. Read each one the grep finds now, and edit it in
+   the step that breaks it.
 3. `Depends on`: if a dependency is not merged into `main`, stop and say so
    on the issue. A design PR the plan opened is named on its **Ready for
    /develop** line (`blocked by #<pr>`): it counts as a dependency too.
@@ -39,7 +45,7 @@ them if it is not the one you run on.
    inside the worktree:
 
    ```sh
-   git fetch origin main                    # SSH may fail in agent shells: see below
+   git fetch origin main:refs/remotes/origin/main   # SSH may fail in agent shells: see below
    git merge --ff-only origin/main          # start from the latest main
    git branch -m <type>/<N>-<slug>          # <type>: feat, fix, docs, chore (CLAUDE.md)
    python scripts/dev/worktree.py setup     # this worktree's own .venv + editable install
@@ -55,11 +61,17 @@ them if it is not the one you run on.
    - **SSH**: an agent shell may have no SSH key loaded, so `fetch` and
      `push` against the `git@github.com:` remote fail while `gh` works.
      Write the https URL out: `git fetch
-     https://github.com/<owner>/<repo>.git main` then `git merge --ff-only
-     FETCH_HEAD`, and `git push https://github.com/<owner>/<repo>.git
-     HEAD:<branch>`. A worktree session refuses the older `git -c
-     url…insteadOf` form (eight Reports, #408 to #462). Never change the
-     remote.
+     https://github.com/<owner>/<repo>.git main:refs/remotes/origin/main` then
+     `git merge --ff-only origin/main`, and `git push
+     https://github.com/<owner>/<repo>.git HEAD:<branch>`. A worktree session
+     refuses the older `git -c url…insteadOf` form (eight Reports, #408 to #462).
+     Never change the remote. **The refspec is what writes `origin/main`**: a
+     fetch of the URL with no destination writes `FETCH_HEAD` only, and every
+     later comparison with `origin/main` (the base of `/adversarial-review`,
+     `git log origin/main..HEAD`, `git merge origin/main` in a fix round) then
+     reads a ref as old as the last fetch that did write it (measured 2026-12-23:
+     after one, `origin/main` still named the commit before the last merge to
+     `main`). Fetch into the ref you compare with.
 
    Never use the main checkout's `.venv` from a worktree: it is an editable
    install of the main checkout's code. From now on call the worktree's
@@ -117,11 +129,18 @@ them if it is not the one you run on.
 
 6. Follow the plan's steps in order; one commit per step, conventional
    messages. Steps that edit the same file may share a commit (the
-   worktree's shell has no `git add -p`, #158); say so in the Report.
+   worktree's shell has no `git add -p`, #158); say so in the Report. Before a
+   commit that renames, removes or changes a constant, a function, a module or a
+   file name that the plan did not name, grep `tests` for it as step 2 does:
+   `grep -rn "<symbol>" tests`.
 7. Test-first where behaviour is checkable. Simulator tests use the demo
    fixtures; pure logic gets unit tests (+ `hypothesis` for invariants);
    vendor quirks get `FakeCore` tests. The default suite never loads a
-   vendor adapter (FM-40).
+   vendor adapter (FM-40). A fixture that cuts a bound (a timeout, a delay, a
+   limit) is the test's own and cuts it where that test hangs the call, never
+   an autouse one: #1039's fixture cut the login bound for every test and hid
+   nine tests that depended on the cut (the checklist entry *A fixture that
+   cuts a bound for every test*).
 8. Interfaces named in the design doc are fixed: do not rename them, do not
    change a signature.
    - **Beyond the plan, allowed**: a defensive fix that changes no
@@ -151,7 +170,12 @@ them if it is not the one you run on.
     it carries an explicit `timeout`: the harness then moves it to the
     background** (measured 2026-12-17: a 150 s call with no `timeout`, a 200 s
     call with `timeout: 600000`), and a subagent is not woken when a background
-    command ends (#712, #628, #547, #732, #740). So run `.venv/bin/pytest -n
+    command ends (#712, #628, #547, #732, #740). So first remove the log of an
+    earlier run, `rm -f pytest-run.txt` (a plain command of its own): the wait below takes the last
+    line of the file for the end of the run, so a summary line that an earlier suite
+    left answers at once with the old counts, before this suite has written a byte
+    (measured 2026-12-23: exit 0), where a file that is not there is waited for.
+    Then run `.venv/bin/pytest -n
     auto -q > pytest-run.txt` with `run_in_background`, its output in a file of
     the worktree (the name is in `.gitignore`; not the scratchpad, whose path
     the sandbox refuses next to a redirection), and wait for it with **the
@@ -304,8 +328,9 @@ When the latest `## Review` on the PR says **Verdict: changes requested**:
    then `python scripts/dev/worktree.py setup`.
 2. Fix exactly the **Blocking** items, in order; optional items only if the
    review lists them as optional and they are small.
-3. If `main` moved: `git fetch origin main`, then `git merge origin/main`
-   (never rebase a pushed branch).
+3. If `main` moved: `git fetch origin main:refs/remotes/origin/main` (the https
+   URL of step 5 in place of `origin` when SSH fails: the refspec is what writes
+   `origin/main`), then `git merge origin/main` (never rebase a pushed branch).
 4. Verify (step 10); if the fixes change behaviour, run
    `/adversarial-review` on them (step 12), and `/ui-check` (step 11) when the
    fixes touch the page. Push, watch CI.
@@ -332,8 +357,10 @@ stop and say what you need.
   must both print nothing (a fresh worktree): then `git reset --hard
   origin/main`; otherwise stop and say so. A worktree session may refuse the
   `git -c url…insteadOf` form of the SSH workaround: write the https URL out
-  (`git fetch https://github.com/<owner>/<repo>.git main`, then `git merge
-  --ff-only FETCH_HEAD`).
+  (`git fetch https://github.com/<owner>/<repo>.git
+  main:refs/remotes/origin/main`, then `git merge --ff-only origin/main`: with no
+  refspec the fetch leaves `origin/main` where it was, and the `git log
+  origin/main..HEAD` above compares with that).
 - **Waiting** (steps 10 and 13): a subagent is not woken when a background
   command ends, and a foreground call lasts 120 s at most (180 s with an explicit
   `timeout`, measured 2026-12-17). Every wait that is longer than one call, the suite

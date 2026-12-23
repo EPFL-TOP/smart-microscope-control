@@ -46,7 +46,11 @@
       "Bash(python scripts/dev/point.py:*)",
       "Bash(python3 scripts/dev/point.py:*)",
       "Bash(python scripts/dev/lane.py:*)",
-      "Bash(python3 scripts/dev/lane.py:*)"
+      "Bash(python3 scripts/dev/lane.py:*)",
+      "Bash(python scripts/dev/wait_for_run.py:*)",
+      "Bash(python3 scripts/dev/wait_for_run.py:*)",
+      "Bash(python scripts/dev/next_fm_id.py:*)",
+      "Bash(python3 scripts/dev/next_fm_id.py:*)"
     ],
     "deny": [
       "Bash(pytest -m hardware:*)",
