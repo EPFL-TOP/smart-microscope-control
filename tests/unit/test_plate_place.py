@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
@@ -18,11 +19,13 @@ from typing import Any, cast
 import pytest
 
 import smc
+from smc.drive import recipe_stand_side
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XYStage
 from smc.hardware.profile import HolderSection, Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.errors import PluginRunError, UpstreamError
+from smc.plugins.goto_point import GotoPointPlugin
 from smc.plugins.goto_well import GotoWellParams, GotoWellPlugin, GotoWellResult
 from smc.plugins.plate_walls import plugin as walls_plugin
 from smc.plugins.plate_walls.plugin import PlateWallsParams
@@ -30,11 +33,13 @@ from smc.plugins.registry import GROUP
 from smc.plugins.runner import NOT_A_PLACE, before_the_connection, run_plugin
 from smc.plugins.slots.plate import well_geometry
 from smc.recipes import PlacePlate, Recipe, Step
-from smc.recipes.plate_to_timelapse import PLATE_NOT_PLACED
+from smc.recipes.plate_to_timelapse import PLATE_NOT_PLACED, place_is_lost
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
+from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
-from smc.ui.guide import MEASURED_BEFORE
+from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MEASURED_BEFORE
+from smc.ui.plate_page import PlatePageView
 from smc.ui.session import StandSession
 
 WAIT_S = 10.0
@@ -145,7 +150,8 @@ def test_a_place_found_ends_with_the_connection() -> None:
 
     assert second.plate_centre_um is None
     assert profile.holder.plate_centre_xy_um == WRITTEN_UM
-    assert second.opened_utc > first.opened_utc
+    # Not strict: Windows' clock below Python 3.13 ticks every 15.6 ms (FM-219).
+    assert second.opened_utc >= first.opened_utc
     second.close()
 
 
@@ -210,6 +216,30 @@ def test_with_no_place_shown_nobody_is_told_to_write_the_key(tmp_path: Path) -> 
     stand.close()
 
 
+def test_the_bench_follows_the_place_shown_and_its_suggested_rows_do_not(
+    tmp_path: Path,
+) -> None:
+    # D57: the map and the recipes' needs read the place of this connection; the rows of the
+    # Plate screen are cut by the profile's, so that they do not move under the operator.
+    stand = _stand()
+    page = PlatePage(stand, tmp_path / "run.json")
+    try:
+        page.choose_plate("96-well")
+        view = PlatePageView(page)
+        with pytest.raises(ValueError, match=f"^{re.escape(GOTO_UNPLACED_RESTARTS)}$"):
+            page.goto("A1")
+        assert recipe_stand_side(stand.profile, stand).holder_centre_um is None
+        unplaced = view._shared_state()
+
+        stand.place_plate_um(*SHOWN_UM)
+
+        assert recipe_stand_side(stand.profile, stand).holder_centre_um == SHOWN_UM
+        assert view._shared_state() != unplaced  # the tick draws the map again
+        assert page._reach_inputs()[0] is None
+    finally:
+        page.close()
+
+
 # --- what was measured before the connection ------------------------------------------------------
 
 
@@ -227,6 +257,11 @@ def make_session(tmp_path: Path) -> Iterator[Callable[..., StandSession]]:
             entry_points=[
                 EntryPoint(
                     name="reads-plate", value=f"{__name__}:ReadsPlate", group=GROUP
+                ),
+                EntryPoint(
+                    name="drives",
+                    value=f"{__name__}:DrivesToItsOwnPlaces",
+                    group=GROUP,
                 ),
                 EntryPoint(
                     name="goto-point",
@@ -323,6 +358,134 @@ def test_the_runner_warns_and_goes_on_from_the_console(
     stand.close()
 
 
+class DrivesToItsOwnPlaces(ReadsPlate):
+    """As ``timelapse``: it reads no slot, and its places are in its parameters and checkpoint."""
+
+    name = provides = "drives"
+    requires: tuple[type, ...] = (XYStage,)
+    reads = ()
+
+
+def _stopped(stand: Microscope, **changes: Any) -> StageRecord:
+    stopped: dict[str, Any] = {
+        "plugin": "drives",
+        "provides": "drives",
+        "status": StageStatus.stopped,
+        "checkpoint": {"at": 1},
+    }
+    return _plate_record(stand.opened_utc - timedelta(minutes=5), **(stopped | changes))
+
+
+def test_a_resume_after_a_new_connection_warns_on_the_console(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A time-lapse stopped before a power-on would drive to its old places and append the
+    # frames to the same folders, with no slot read that says so.
+    stand = _stand()
+    write_stage(tmp_path / "run.json", _stopped(stand))
+
+    with caplog.at_level(logging.WARNING, logger="smc.plugins.runner"):
+        run_plugin(
+            cast("Any", DrivesToItsOwnPlaces()),
+            stand,
+            _Params(),
+            tmp_path / "run.json",
+            resume=True,
+        )
+
+    said = [r.getMessage() for r in caplog.records if r.name == "smc.plugins.runner"]
+    assert len(said) == 1, said
+    assert "drives uses drives" in said[0]
+    assert "XY restarts at each power-on" in said[0]
+    stand.close()
+
+
+def test_only_a_resume_of_a_tool_that_drives_from_before_the_connection_is_old() -> (
+    None
+):
+    stand = _stand()
+
+    def old(record: StageRecord, plugin: Any = None, *, resume: bool = True) -> int:
+        doc = RunDocument(created_utc=stand.opened_utc, stages={"drives": record})
+        judged = plugin or DrivesToItsOwnPlaces()
+        return len(before_the_connection(judged, doc, stand, resume=resume))
+
+    class StandsStill(DrivesToItsOwnPlaces):
+        requires = ()
+
+    # A killed process left no end: its start is before the connection.
+    assert old(_stopped(stand, finished_utc=None)) == 1
+    assert old(_stopped(stand), resume=False) == 0
+    assert old(_stopped(stand), StandsStill()) == 0
+    assert old(_stopped(stand, provides="timings")) == 0
+    assert (
+        old(_stopped(stand, finished_utc=stand.opened_utc + timedelta(seconds=1))) == 0
+    )
+    stand.close()
+
+
+def test_the_page_refuses_a_resume_from_before_the_connection(
+    make_session: Callable[..., StandSession],
+) -> None:
+    stand = _stand()
+    session = make_session(stand, _stopped(stand))
+
+    session.run("drives", [], resume=True)
+
+    assert MEASURED_BEFORE.format(slot="drives") in _outcome(session)
+    kept = RunDocument.load(session.run_doc).stages["drives"]
+    assert kept.status is StageStatus.stopped
+
+
+def test_an_old_record_the_tool_would_not_read_is_not_said() -> None:
+    # A dry run's plate is not usable by a real run: ``goto-well`` goes on without it.
+    stand = _stand()
+    record = _plate_record(stand.opened_utc - timedelta(minutes=5), dry_run=True)
+    doc = RunDocument(created_utc=stand.opened_utc, stages={"plate-walls": record})
+
+    assert before_the_connection(cast("Any", ReadsPlateIfAny()), doc, stand) == ()
+    stand.close()
+
+
+def test_a_dry_run_is_not_judged(tmp_path: Path) -> None:
+    # D60 is of a real run on a held stand: a dry run drives nowhere.
+    stand = Microscope.from_core(
+        cast("Any", FakeCore.demo_like()), _profile(restarts=True), dry_run=True
+    )
+    before = stand.opened_utc - timedelta(minutes=5)
+    write_stage(tmp_path / "run.json", _plate_record(before))
+    session = StandSession(stand, tmp_path / "run.json")
+    recipe = Recipe(
+        name="place",
+        version=1,
+        title="The place",
+        steps=(
+            Step("find-plate", lambda f: "The plate", (PlacePlate(),), lambda f: None),
+            Step("next", lambda f: "Next", (), lambda f: None),
+        ),
+    )
+    timeline = RecipeTimeline(
+        recipe="place",
+        version=1,
+        events=(
+            RecipeEvent(utc=before, kind="started", step="find-plate"),
+            RecipeEvent(utc=before, kind="ended", step="find-plate", how="done"),
+        ),
+    )
+    try:
+        doc = RunDocument.load(session.run_doc)
+        assert before_the_connection(cast("Any", ReadsPlate()), doc, stand) == ()
+        goto_point = cast("Any", GotoPointPlugin())
+        assert (
+            session._measured_before_the_connection(goto_point, doc, resume=False)
+            is None
+        )
+        assert place_is_lost(recipe, timeline, stand.opened_utc)  # but for the dry run
+        assert not session.place_lost(recipe, timeline)
+    finally:
+        session.close()
+
+
 def test_a_stand_that_keeps_its_origin_is_neither_refused_nor_warned(
     make_session: Callable[..., StandSession],
     tmp_path: Path,
@@ -379,8 +542,15 @@ def test_a_slot_that_holds_no_place_is_never_old() -> None:
 # --- reading the place ----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [(None, "the stage does not answer"), ([math.nan, 0.0], "two finite numbers")],
+)
 def test_an_xy_that_cannot_be_read_places_nothing_and_try_again_reads_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: list[float] | None,
+    said: str,
 ) -> None:
     # FM-19: the step ends ``failed`` with the layer's words and no place is kept; the next press
     # reads again, and closes the step.
@@ -409,6 +579,8 @@ def test_an_xy_that_cannot_be_read_places_nothing_and_try_again_reads_it(
 
     def broken(label: str | None = None) -> list[float]:
         if reads["broken"]:
+            if answer is not None:
+                return answer
             raise RuntimeError("the stage does not answer")
         return real(label)
 
@@ -417,7 +589,7 @@ def test_an_xy_that_cannot_be_read_places_nothing_and_try_again_reads_it(
         page.session.run_recipe(recipe, page=page._hooks)
         failed = _outcome(page.session)
 
-        assert "the stage does not answer" in failed
+        assert said in failed
         assert stand.plate_centre_um is None
 
         reads["broken"] = False

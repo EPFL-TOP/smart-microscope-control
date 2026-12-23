@@ -450,9 +450,14 @@ def test_smc_doctor_on_the_rough_stand_prints_each_entry_and_passes_once(
         output.index("Sample:") < output.index("Rough:") < output.index("MTB: a fake")
     )
     assert "loads and answers" in output
+    # The centre written in the file is not used there, and the expert is told so (D56).
+    unused = Profile.load(ROUGH).holder.unused_centre_line
+    assert unused
+    assert unused in output
     # The kind stand says nothing of it.
     kind, kind_output = _doctor("-p", "demo-zeiss")
     assert kind == 0, kind_output
+    assert unused not in kind_output
     assert "Rough:" not in kind_output
 
 

@@ -2828,7 +2828,9 @@ class StandSession:
             # A reuse of the document this run writes would replace its own source (F15,
             # #626): the runner refuses it too, and this one writes nothing, at the click.
             check_run_doc(entry.plugin, parsed, doc_path or self._run_doc)
-            moved = self._measured_before_the_connection(entry.plugin, doc)
+            moved = self._measured_before_the_connection(
+                entry.plugin, doc, resume=resume
+            )
             if moved is not None:
                 return f"{tool_title(plugin)}: {moved}"
             # After `check_ready`, so that a stage that reads what is not usable says
@@ -2858,7 +2860,7 @@ class StandSession:
         return _Prepared(entry, parsed, planned)
 
     def _measured_before_the_connection(
-        self, plugin: Plugin[Any, Any], doc: RunDocument
+        self, plugin: Plugin[Any, Any], doc: RunDocument, *, resume: bool
     ) -> str | None:
         """Why ``plugin`` may not use a place in ``doc``: it was measured before this connection, on a stand whose XY restarts (timelapse §4.5 D60).
 
@@ -2868,7 +2870,7 @@ class StandSession:
         stand = self._microscope
         if stand is None:
             return None
-        old = list(before_the_connection(plugin, doc, stand))
+        old = list(before_the_connection(plugin, doc, stand, resume=resume))
         if plugin.name == "goto-point" and self._profile.holder.xy_restarts_at_power_on:
             plate = doc.provider("plate")
             if (

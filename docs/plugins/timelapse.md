@@ -110,6 +110,10 @@ starts at once. Every position's track starts again from its first stack after t
 (`epoch` one more on the steps' lines): a tracker's state is not kept across a resume. A halt
 with no STOP asked ends the run `failed`, after the same light off and checkpoint.
 
+At a stand whose XY restarts at each power-on (`[holder] xy_restarts_at_power_on`, the Zeiss),
+the positions are true only until it is switched off. `--resume` in a new connection logs a
+WARNING and goes on: do not resume there after a power-on. The page refuses that resume.
+
 ## The result
 
 | Field | Meaning |

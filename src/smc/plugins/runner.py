@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from smc import __version__
+from smc.hardware.capabilities import XYStage
 from smc.hardware.errors import CapabilityMissingError
 from smc.plugins.api import (
     Plugin,
@@ -157,7 +158,11 @@ def check_ready(
 
 
 def before_the_connection(
-    plugin: Plugin[Any, Any], doc: RunDocument, microscope: Microscope
+    plugin: Plugin[Any, Any],
+    doc: RunDocument,
+    microscope: Microscope,
+    *,
+    resume: bool = False,
 ) -> tuple[StageRecord, ...]:
     """The records ``plugin`` would read whose places in XY are from before ``microscope`` was opened (timelapse §4.5 D60).
 
@@ -166,6 +171,10 @@ def before_the_connection(
     nothing that says so (#1038). Only slots the run would read: usable, and not
     ``NOT_A_PLACE``. The page refuses on them; the runner, whose every command is a connection
     of its own, warns.
+
+    A ``resume`` goes on from the plugin's own record too: ``timelapse`` reads no slot, its
+    positions are in its parameters and its checkpoint, and it would drive to them. A record a
+    killed process left has no end, so its start is what is compared.
     """
     if (
         not microscope.profile.holder.xy_restarts_at_power_on
@@ -192,6 +201,14 @@ def before_the_connection(
         ):
             continue
         found.append(record)
+    own = doc.stages.get(plugin.name) if resume else None
+    if (
+        own is not None
+        and XYStage in plugin.requires
+        and own.provides not in NOT_A_PLACE
+        and (own.finished_utc or own.started_utc) < microscope.opened_utc
+    ):
+        found.append(own)
     return tuple(found)
 
 
@@ -370,17 +387,15 @@ def run_plugin(
     dry_run = microscope.dry_run
     doc = RunDocument.load_or_new(run_doc)
     check_ready(plugin, doc, params, profile=profile, dry_run=dry_run, resume=resume)
-    for old in before_the_connection(plugin, doc, microscope):
+    for old in before_the_connection(plugin, doc, microscope, resume=resume):
         log.warning(
-            "%s reads %s, which %s measured at %s, before this connection: this stand's XY "
+            "%s uses %s, which %s measured at %s, before this connection: this stand's XY "
             "restarts at each power-on, so if it was switched off since, every position in "
             "it is wrong; run %s again then",
             plugin.name,
             old.provides,
             old.plugin,
-            "?"
-            if old.finished_utc is None
-            else f"{old.finished_utc:%Y-%m-%d %H:%M:%S} UTC",
+            f"{old.finished_utc or old.started_utc:%Y-%m-%d %H:%M:%S} UTC",
             old.plugin,
         )
     check_run_doc(plugin, params, run_doc)

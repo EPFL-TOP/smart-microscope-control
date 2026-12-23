@@ -9849,6 +9849,23 @@ def test_the_ended_screens_new_plate_waits_for_resume_on_a_halted_stand(
     assert view.message.object == SCAN_HALTED
 
 
+def test_a_stand_that_lacks_a_need_is_not_offered_a_new_plate_that_would_lack_it_too(
+    tmp_path: Path,
+) -> None:
+    demo = Profile.demo()  # no ``[recipe]`` objectives
+    profile = demo.model_copy(
+        update={"holder": HolderSection(xy_restarts_at_power_on=True)}
+    )
+    for page in _closed_page(tmp_path, profile):
+        connect(page)
+        _fail_register(page)
+        view = shown(page)
+        assert view._lacks
+        assert view.state is not None
+        assert view.state.screen == "ended"
+        assert seen_buttons(view, LABEL_NEW_PLATE) == 0
+
+
 def test_a_stand_that_keeps_its_origin_has_no_new_plate_on_its_ended_screen(
     tmp_path: Path,
 ) -> None:
