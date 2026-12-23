@@ -171,8 +171,7 @@ them if it is not the one you run on.
     background** (measured 2026-12-17: a 150 s call with no `timeout`, a 200 s
     call with `timeout: 600000`), and a subagent is not woken when a background
     command ends (#712, #628, #547, #732, #740). So first remove the log of an
-    earlier run, `rm -f pytest-run.txt` (a plain command of its own; PowerShell:
-    `Remove-Item pytest-run.txt -ErrorAction Ignore`): the wait below takes the last
+    earlier run, `rm -f pytest-run.txt` (a plain command of its own): the wait below takes the last
     line of the file for the end of the run, so a summary line that an earlier suite
     left answers at once with the old counts, before this suite has written a byte
     (measured 2026-12-23: exit 0), where a file that is not there is waited for.

@@ -40,8 +40,18 @@ def test_plan_greps_every_new_name_and_the_tests_that_pin_what_it_changes() -> N
     assert "Look up what the plan names, before it is posted" in plan
     assert 'grep -rn "<name>" src tests scripts' in plan
     assert 'grep -rn "<symbol>" tests' in plan
-    # The answer is in the plan, where the lead who reads it can see it was asked.
-    assert "names looked up:" in plan
+    # The answer is in the plan, where the lead who reads it can see it was asked: the
+    # step tells the planner to write the line, and the format shows where. Each is
+    # asserted in its own part of the text, so that deleting one is seen (a count over
+    # the whole file would pass on the other).
+    step = plan[
+        plan.index("Look up what the plan names") : plan.index(
+            "Post the plan as a comment"
+        )
+    ]
+    assert "names looked up:" in step
+    template = plan[plan.index("Post the plan as a comment") :]
+    assert "- names looked up:" in template
     # The step sits before the post, so the post is a later step than the lookup.
     assert plan.index("Look up what the plan names") < plan.index(
         "Post the plan as a comment"
@@ -86,6 +96,11 @@ def run_wait_for_log(log: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        # The script prints the log's path, and `-I` makes the child ignore
+        # PYTHONIOENCODING, so a Windows pipe in the ANSI code page and a temp folder
+        # with an accent would be a UnicodeDecodeError here (FM-20). Every assertion
+        # below is on ASCII.
+        errors="replace",
         timeout=60,
         check=False,
     )
@@ -154,6 +169,8 @@ def test_every_fetch_of_main_in_the_skills_writes_the_ref_the_skill_compares_wit
     # pass the loop above for the wrong reason.
     for name in ("develop", "adversarial-review"):
         assert _HTTPS_FETCH_OF_MAIN.search(skill(name)), name
+    # /hardware-session's rehearsal starts from the same fetch, in its own words.
+    assert "fetched as `/develop` step 5 says" in skill("hardware-session")
 
 
 def test_adversarial_review_takes_its_base_from_a_fetch_that_writes_origin_main() -> (
@@ -161,7 +178,9 @@ def test_adversarial_review_takes_its_base_from_a_fetch_that_writes_origin_main(
 ):
     review = skill("adversarial-review")
     assert "`base` = `origin/main`" in review
-    assert "refs/remotes/origin/main" in review
+    # The SSH form and the https form each carry the refspec: one occurrence would
+    # satisfy the test for the form that an agent shell never uses.
+    assert review.count("refs/remotes/origin/main") >= 2
 
 
 def test_a_review_of_a_pr_branch_detaches_from_the_fetch_it_just_made() -> None:
