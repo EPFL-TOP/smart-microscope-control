@@ -72,11 +72,9 @@ by eye being the question, and ``tool-marks``, ``tool-mark-visited`` and ``tool-
 reached on it, where the wells hold embryos (``embryos_per_well``) that the recipe finds: the
 tool has no preset control, so the third server serves a copy of the profile whose scan-plan
 suggestion is the pair of the ``zeiss-embryos`` preset (``embryo_profile``, §4.4 D54). On
-``demo-sample-rough`` (#1066) the six states that go on from the STOP in the map's scan are named
+``demo-sample-rough`` (#1066) the nine states that go on from the STOP in the map's scan are named
 not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
-STOP reaches it), and so is ``tool-dry-end`` (#1070, ``DRY_RUN_STOPS_AT_THE_MAP``, #1132: the stand
-declares the Ti2-E's ``engage_drives_z_to_offset``, and a dry run, which locks nothing by hand, stops
-at the map's engage). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
+STOP reaches it). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
@@ -361,20 +359,8 @@ ONE_SHOT_NO_TIME_LINE = (
 #: The states a stand cannot give, by stand and state (never silent: ``plan_states`` names them).
 #: The tool's states that go on past the focus question are not here: the page says why itself, on
 #: its ended screen (``_wait_dry``, ``_act_tool_going_scan``).
-#: Why ``tool-dry-end`` is not reached on ``demo-sample-rough`` (measured 2026-12-21, #1070; the
-#: break is #1132): a dry run moves nothing, so no lock is made by hand there, and the stand
-#: declares ``engage_drives_z_to_offset`` as the Ti2-E does, so the map's engage, which only repeats
-#: a lock, is refused at the offset's floor and the recipe stops at the map. Every entry of
-#: ``[rough]`` off gives the same refusal: it is the declaration and not a misbehaviour.
-DRY_RUN_STOPS_AT_THE_MAP = (
-    "a dry run moves nothing, so no lock is made by hand, and the stand declares "
-    "engage_drives_z_to_offset, as the Ti2-E does: the map's engage that only repeats a lock "
-    "is refused at the offset's floor and the dry run ends there, not at its own end "
-    "(measured: #1132)"
-)
 STAND_CANNOT = {
     "demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE},
-    "demo-sample-rough": {"tool-dry-end": DRY_RUN_STOPS_AT_THE_MAP},
 }
 #: The stands whose autofocus holds focus one shot at a time and is never locked (m4 §11.9): the
 #: tool's walk does not wait for the strip to read the lock there (``_wait_for_the_lock``).
