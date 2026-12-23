@@ -166,7 +166,9 @@ you left it, see [the Z it records](#the-z-it-records)), and run
 `camera-calibration` at that objective first. A profile with no `[holder]` is refused
 before anything moves (`no wells given, and the profile has no [holder]
 plate_centre_xy_um to start from: give refs, or an expert adds the holder to the
-profile`).
+profile`). On a stand whose XY restarts at each power-on (`[holder] xy_restarts_at_power_on`, the
+Zeiss) the centre written is not used: smc starts from the place the time-lapse recipe found on
+this connection, and a console command, whose connection holds none, is refused without `refs`.
 
 **What it does, in this order.**
 
@@ -407,6 +409,7 @@ first group is checked **before anything moves**.
 | `plate-walls fits round wells, and the <plate> plate's are square: register it with plate-registration` | `384-well` and `1536-well`. |
 | `give at least two wells in refs, …` / `give at most 6 wells in refs, got <n>` | Two to six wells. |
 | `no wells given, and the profile has no [holder] plate_centre_xy_um to start from: give refs, or an expert adds the holder to the profile` | With no `refs`, smc starts from the holder's estimate, and the profile has none. |
+| `no wells given, and this stand's XY restarts at each power-on, so no place of the plate is known until one is shown on this connection: give refs, or let the time-lapse recipe find the plate from a well` | The same at a stand whose XY restarts (`[holder] xy_restarts_at_power_on`): a centre in the profile would not be used, so do not write one. |
 | `only <k> of the <plate> plate's wells keep their walls inside the stage's soft limits, and two are needed: give refs, or a smaller search_um` | With no `refs`: fewer than two wells whose whole walk the stage can make (the Ti2-E's 6-well has none). Give `refs`, or a smaller `search_um`. |
 | `<well> is not a well of the <plate> plate` / `<well> is given twice in refs` | A typo, or the wrong `plate`. |
 | `<well>'s recorded position (<x>, <y>) µm is beyond ±1e+06 µm: is it in µm?` | A unit slip: positions are µm. |

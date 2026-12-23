@@ -126,7 +126,9 @@ no button, and the refused press does not write the same words in red above it.
 map, the camera calibration, the registration, the map's scan: the same steps, so a plate's
 calibrations and focus answers are the same), then **finds the objects** of each well on its
 stitched picture (`proposals`, the `well-objects` plugin, [`docs/plugins/well-objects.md`](../plugins/well-objects.md)),
-asks which of them to image and runs the `timelapse` tool on the ones you ticked: fourteen steps.
+asks which of them to image and runs the `timelapse` tool on the ones you ticked: fifteen steps.
+One of them, `find-plate`, asks something at a stand whose XY restarts at each power-on only (the
+Zeiss): see [At a stand that forgets where the plate is](#at-a-stand-that-forgets-where-the-plate-is).
 Where the autofocus holds focus, four of your actions (the plate, the focus map, the plane of a
 well at another height, the objects to image). It never turns to the scan objective (the
 time-lapse runs at the map objective) and writes no list for NIS-Elements. What the `timelapse`
@@ -671,6 +673,42 @@ plate, and an expert chooses the fields from this plate's run document on the be
 be read: start a new plate, and an expert looks at the cells record on the bench` when the record
 cannot be read at all.
 
+## At a stand that forgets where the plate is
+
+The Zeiss counts XY from where the stage stands when it is switched on (#1038), so no file can say
+where its holder puts a plate. Its profile says so (`[holder] xy_restarts_at_power_on = true`), and the
+time-lapse recipe then asks you **once a plate**, after *The plate is on: go on*:
+
+```text
+Bring B2 under the objective
+1. Move the stage with the arrows, or with the stand's joystick, until the light goes through B2
+2. With Live, bring the middle of B2 into the picture, to about 2 mm
+3. Press "The well is there: go on"
+Why: This stand forgets where the plate is when it is switched off: smc finds the plate from B2.
+```
+
+- B2 is **the first well you clicked**. Read its name on the plate itself, not on the map: until you
+  answer, the map does not know where the plate is, and draws no cross.
+- Under the picture, below the Z buttons, are four **arrows** and their step (100, 1000 or 5000 µm, none
+  above the profile's `[safety] max_jog_um`). They say where the view goes **on the plate as you face
+  it**: *Left*, *Right*, *Back*, *Front*. A stand whose profile does not state its sides shows `X -`,
+  `X +`, `Y -`, `Y +`. They work during *Live*, and at this question only.
+- smc reads XY at your press and moves nothing. The registration then finds the walls from there; up to
+  3 mm from the middle was enough on the simulated stand (measured on `demo-zeiss-rough`, not at the
+  Zeiss).
+- **If the well under the objective is not the one named**, the registration sees that no well of an edge
+  of the plate was found and stops: `smc found no well of row D: is the well you brought under the
+  objective B2? ...`. Press *Start a new plate* and show it again. If the well was the right one, look for
+  a bubble or liquid at the walls of that row or column, then press *Try again*: the walls are measured
+  again and nothing is asked again.
+- **Disconnect, a restart of smc or a power-on loses the place.** The screen then says `The plate's place is
+  not known any more`, and its one button is *Start a new plate*, which keeps the recipe. smc cannot
+  tell a power-on from a reconnection, so it asks after both. The bench refuses in the same way a tool
+  that would use a registration made before the connection; `smc run` at a console, where every
+  command is a connection, warns and goes on.
+
+On such a stand *Start a new plate* is also beside *Try again* whenever a step did not finish.
+
 ## When a step does not finish
 
 The **Ended** screen names the step and says what it ended with, in the recipe's own words (the
@@ -720,15 +758,16 @@ screen again.`, draws the question that waits, and writes nothing.
 
 The same as the recipe: the profile's `[recipe]` with `map_objective` and `scan_objective`
 (`register_objective` is optional: without it the recipe chooses the lowest magnification with a
-usable kept camera calibration), the holder's `plate_centre_xy_um`, and a kept camera
-calibration at each objective, made on the bench. [The plate page's recipe section](plate-page.md#run-the-recipe) says what each step does
+usable kept camera calibration), the holder's `plate_centre_xy_um` (or, for the time-lapse,
+`xy_restarts_at_power_on`), and a kept camera calibration at each objective, made on the bench. [The plate page's recipe section](plate-page.md#run-the-recipe) says what each step does
 and what to do when it stops. In a **dry run** the tool ends on **Done** after the focus map
 (`a dry run ends after the focus map ...`).
 
 Each recipe **declares what it needs of a stand** (`Recipe.needs`, m5 §35), and the tool says what
 this stand lacks **before the first step**, in the stand's words. `plate-to-nis` needs the map
 objective, the scan objective, the holder's centre and an autofocus that holds focus;
-`plate-to-timelapse` the same but the scan objective (it shares the map's steps). The first three
+`plate-to-timelapse` needs the map objective and the plate's place: the holder's centre, or a stand
+whose XY restarts, where it asks you for one well. The objectives and the holder
 are read in the profile (`[recipe] map_objective` and `scan_objective`, `[holder]
 plate_centre_xy_um`), so the page knows them before anything is connected; the autofocus is read on
 the stand (`Autofocus.can_engage()`: Definite Focus 2 focuses one shot at a time and cannot hold),
@@ -752,9 +791,9 @@ refresh. A stand that does not open ends the press with its words, and nothing i
 `smc recipes check <recipe> --profile <name>` says the same at a desk, before anyone walks to the
 stand (`--no-stand` judges the profile alone).
 
-A profile that names **no `[recipe]` objectives** (`demo`, `nikon-tie`, `zeiss-observer7`) cannot
+A profile that names **no `[recipe]` objectives** (`demo`, `nikon-tie`) cannot
 run the recipe, and says so on the first screen, with no *Connect the stand*: an expert adds
-`map_objective` and `scan_objective` to the profile (and, for `zeiss-observer7`, a holder centre)
+`map_objective` and `scan_objective` to the profile
 and restarts the service, or works on the bench with *Open the bench*. A recipe a stand can run
 and another it cannot is the operator's to choose in the *Recipe* select.
 
