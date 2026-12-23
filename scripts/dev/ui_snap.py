@@ -583,6 +583,10 @@ TOOL_EDIT_LIGHT = re.compile(r"^Light: ")
 TOOL_EDIT_FOCUS = re.compile(r"^Not sharp\? ")
 #: The frame's title of a field moved by a click, and of one added (``STATE_MOVED``, ``STATE_ADDED``).
 TOOL_EDIT_MOVED = ": moved by ("
+#: How far that move was, ``(dx, dy)`` um: the arrow after the step is picked must move by the
+#: step (m5 §39 D5), within ``smc.ui.field_editor``'s ``REACHED_TOLERANCE_UM``.
+TOOL_EDIT_BY = re.compile(r": moved by \(([+-]\d+\.\d), ([+-]\d+\.\d)\) um")
+TOOL_EDIT_BY_TOLERANCE_UM = 1.0
 TOOL_EDIT_ADDED = ": added"
 #: D15's key to image in the browser: one press of ``N`` cold, then this many more for the median.
 TOOL_EDIT_WARM_PRESSES = 5
@@ -4671,6 +4675,17 @@ def _edit_press(page: Any, key: str) -> tuple[str, float]:
     return title, time.monotonic() - started
 
 
+def _require_the_step(title: str, step_um: float) -> None:
+    """The frame's title says a move of ``step_um``: a step the page did not take would move by the default, heard and said all the same (FM-161)."""
+    found = TOOL_EDIT_BY.search(title)
+    by = None if found is None else math.hypot(float(found[1]), float(found[2]))
+    if by is None or abs(by - step_um) > TOOL_EDIT_BY_TOLERANCE_UM:
+        raise ChainFailedError(
+            f"the arrow after the step {step_um:g} um did not move the field by it "
+            f"(the figure's title: {title!r})"
+        )
+
+
 def _walk_key(title: str) -> str:
     """``n`` while the field shown is not the list's last, ``p`` once it is: a press that changes the field either way."""
     found = TOOL_EDIT_TITLE.search(title)
@@ -4806,6 +4821,7 @@ def _act_tool_edit_moved(page: Any, stand: Stand) -> list[tuple[str, str]]:
     _tool_button(page, TOOL_EDIT_BIG_STEP).click()
     title, _took = _edit_press(page, "ArrowRight")
     steps.append(("arrow after the step", title))
+    _require_the_step(title, float(TOOL_EDIT_BIG_STEP.split()[0]))
     _edit_press(page, "z")
     _tool_button(page, TOOL_EDIT_DEFAULT_STEP).click()
     _mouse_away(page)
@@ -5506,6 +5522,11 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
                 for label in (*TOOL_EDIT_BUTTONS, TOOL_SAVE_LIST, TOOL_EDIT_BACK)
             ),
             ("step's words", page.get_by_text(TOOL_EDIT_STEP, exact=True)),
+            # The buttons end lower than the words beside them: one of them is read too.
+            (
+                f"step's {TOOL_EDIT_BIG_STEP} button",
+                _tool_button(page, TOOL_EDIT_BIG_STEP),
+            ),
             ("problems line", lines.filter(has_text=TOOL_EDIT_PROBLEMS)),
             ("time line", lines.filter(has_text=TOOL_EDIT_TIME)),
             ("light line", lines.filter(has_text=TOOL_EDIT_LIGHT)),

@@ -8926,7 +8926,29 @@ def test_the_editors_map_follows_the_window_between_its_two_heights(
     # Drawn, with a pixel size (the case where the default view shows the bar).
     assert view.edit_map.source.data["image"]
     assert not view.edit_map.scale_bar.visible
-    assert view.image_view.scale_bar.visible or not view.image_view.source.data["image"]
+    # The 40x frame beside it, the one the operator judges, keeps its bar.
+    view.image_view.show(
+        np.zeros((4, 4), dtype=np.uint16), bit_depth=16, pixel_size_um=0.5
+    )
+    assert view.image_view.scale_bar.visible
+
+
+def test_the_steps_words_are_given_the_room_to_stay_on_one_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §39 (#1150): the words need 159 px and Panel's own margins left them 151, so they wrapped
+    # and the step's row ran to y 618 of the stand's 620 px. No margin between the two words and
+    # buttons gives them 171 (measured in Chromium, `/ui-check`'s `step's words`).
+    view, _calls_made = _editing(page, monkeypatch)
+
+    (row,) = [
+        o
+        for o in view.edit_column.objects
+        if isinstance(o, pn.Row) and view.nudge_step in o.objects
+    ]
+    words = row.objects[0]
+    assert words.margin == (5, 0, 5, 10)
+    assert view.nudge_step.margin == (5, 10, 5, 0)
 
 
 def test_an_arrow_moves_by_the_step_picked_in_the_button_group(
