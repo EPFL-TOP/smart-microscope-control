@@ -99,9 +99,10 @@ every control lies against the window. Then the field editor at the 40x (m5 §36
 ``tool-edit`` presses *Look at the fields at the 40x*, waits for the first field's frame and times
 ``N`` in the browser, from Playwright's press to the frame's title naming the next field (the first
 press cold, the median of five more warm); ``tool-edit-moved`` presses ``N``, clicks 60 camera pixels
-right of the frame's centre, ``D``, ``A`` and walks back to the well's first field; ``tool-edit-620``
-reads the editor at 1280 x 620. Each reads the frame's title, the editor's card and the lines under
-the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>`` and
+right of the frame's centre, ``D``, ``A``, walks back to the well's first field, then picks the
+step ``50 um`` by its button, presses ``ArrowRight`` and puts the field and the step back
+(``arrow after the step:``); ``tool-edit-620`` reads the editor at 1280 x 620. Each reads the
+frame's title, the editor's card and the lines under the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>`` and
 ``rail: <words>`` (m5 §38, #1072): a page wider than its window is a finding of the summary, and
 the rail's words say where the recipe is. ``tool-folder-refused`` presses the suggestion button
 the refusal draws (``suggestion button:``, ``suggestion pressed:``), and ``tool-lacks`` reads the
@@ -212,7 +213,8 @@ TOOL_SHIFT_STATES = ("tool-shift", "tool-shift-620")
 #: the 40x* and reads the first field's frame, then times ``N`` in the browser, once cold and
 #: ``TOOL_EDIT_WARM_PRESSES`` times warm; ``tool-edit-moved`` presses ``N``, clicks
 #: ``TOOL_EDIT_CLICK_PX`` px right of the frame's centre, ``D``, ``A`` (a field added where the stage
-#: is, beside the one ``D`` went to: an overlap) and goes back to the well's first field;
+#: is, beside the one ``D`` went to: an overlap), goes back to the well's first field, then picks
+#: the step ``TOOL_EDIT_BIG_STEP`` and presses ``ArrowRight`` while its button has the focus;
 #: ``tool-edit-620`` photographs the editor at 1280 x 620.
 TOOL_EDIT_STATES = ("tool-edit", "tool-edit-moved", "tool-edit-620")
 TOOL_SCAN_STATES = (
@@ -565,6 +567,10 @@ TOOL_EDIT_BUTTONS = (
     "Live (L)",
 )
 TOOL_EDIT_STEP = "Arrows move the field by (um)"
+#: The step's buttons (``smc.ui.field_editor``'s ``NUDGE_STEPS_UM``, m5 §39 D5): ``tool-edit-moved``
+#: picks the largest, presses an arrow while that button has the focus, then puts the default back.
+TOOL_EDIT_BIG_STEP = "50 um"
+TOOL_EDIT_DEFAULT_STEP = "10 um"
 #: The editor's request card (``smc.ui.tool.EDIT_CARD``, m5 §38 D3.4): the headline it starts with
 #: and how many panes it draws (the headline, the keys as one pane of two steps, the press: no why).
 TOOL_EDIT_CARD_HEADLINE = "Look at each field at the 40x"
@@ -4744,13 +4750,17 @@ def _act_tool_edit(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _act_tool_edit_moved(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """``N``, a click ``TOOL_EDIT_CLICK_PX`` camera pixels right of the frame's centre, ``D``, ``A``, then the well's first field again (m5 §36 D15).
+    """``N``, a click ``TOOL_EDIT_CLICK_PX`` camera pixels right of the frame's centre, ``D``, ``A``, then the well's first field again (m5 §36 D15), then an arrow after another step is picked (m5 §39 D5).
 
     The click is put on the frame through BokehJS (``_IMAGE_POINT_JS``): the frame's centre in the
     figure's units plus the offset, a camera pixel being ``dw`` over the width sent (the visit's
     frame is sent whole). ``A`` adds a field where the stage is, which ``D`` took to the next
     field: an overlap the picture draws in red. ``P`` then walks back until the title names field
     1, bounded by the list's length.
+
+    Last, the step's button ``50 um`` is clicked and ``ArrowRight`` pressed while it has the focus:
+    the one thing the unit tests cannot see, since a focused select swallowed the arrows and only a
+    browser has a focus (FM-161). ``Z`` and ``10 um`` then put the field and the step back.
     """
     steps: list[tuple[str, str]] = []
     title, _took = _edit_press(page, _walk_key(_edit_title(page)))
@@ -4793,12 +4803,17 @@ def _act_tool_edit_moved(page: Any, stand: Stand) -> list[tuple[str, str]]:
         title, _took = _edit_press(page, "p")
         shown = TOOL_EDIT_TITLE.search(title)
     steps.append(("P to the first", title))
+    _tool_button(page, TOOL_EDIT_BIG_STEP).click()
+    title, _took = _edit_press(page, "ArrowRight")
+    steps.append(("arrow after the step", title))
+    _edit_press(page, "z")
+    _tool_button(page, TOOL_EDIT_DEFAULT_STEP).click()
     _mouse_away(page)
     return [*steps, *_edit_readings(page)]
 
 
 def _act_tool_edit_620(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """The editor at 1280 x 620, the stand's window: every button, the step select, the time line and Save must be reachable (m5 §36 D15).
+    """The editor at 1280 x 620, the stand's window: every button, the step, the problems' line and Save lie in it (m5 §39), the time line a scroll away (m5 §36 D15).
 
     The viewport shrinks and the page is read as it is; a failure puts the viewport back at once
     (``drive_tool`` does as well).
@@ -5479,8 +5494,8 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("hint", page.locator("pre").filter(has_text=TOOL_SHIFT_HINT)),
         ]
     if state in TOOL_EDIT_STATES:
-        # The editor's column: the well's picture, every button, the step select, the lines under
-        # them, Save and the way back, and the 40x frame on the right (m5 §36 D1, D15).
+        # The editor's column: the well's picture, every button, the step, the lines under
+        # them, Save and the way back, and the 40x frame on the right (m5 §36 D1, D15, §39).
         lines = page.locator("pre")
         return [
             stop,
@@ -5490,7 +5505,7 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
                 (label, _tool_button(page, label))
                 for label in (*TOOL_EDIT_BUTTONS, TOOL_SAVE_LIST, TOOL_EDIT_BACK)
             ),
-            ("step select's label", page.get_by_text(TOOL_EDIT_STEP, exact=True)),
+            ("step's words", page.get_by_text(TOOL_EDIT_STEP, exact=True)),
             ("problems line", lines.filter(has_text=TOOL_EDIT_PROBLEMS)),
             ("time line", lines.filter(has_text=TOOL_EDIT_TIME)),
             ("light line", lines.filter(has_text=TOOL_EDIT_LIGHT)),

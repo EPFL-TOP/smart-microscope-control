@@ -7053,6 +7053,11 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     assert snap.TOOL_EDIT_MAP_NAME == tool_page.EDIT_MAP_NAME
     assert snap.TOOL_EDIT_MAP_NAME != snap.IMAGE_FIGURE_NAME
     assert snap.TOOL_EDIT_STEP == field_editor.STEP_LABEL
+    # The step is a group of buttons, named as the page names them (m5 §39 D5): the walk picks
+    # one of the two others than the default, and puts the default back.
+    assert f"{max(field_editor.NUDGE_STEPS_UM):g} um" == snap.TOOL_EDIT_BIG_STEP
+    assert f"{field_editor.DEFAULT_NUDGE_UM:g} um" == snap.TOOL_EDIT_DEFAULT_STEP
+    assert snap.TOOL_EDIT_BIG_STEP != snap.TOOL_EDIT_DEFAULT_STEP
     assert snap.TOOL_EDIT_BUTTONS == (
         field_editor.NEXT_LABEL,
         field_editor.PREVIOUS_LABEL,
@@ -7119,7 +7124,7 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
         *snap.TOOL_EDIT_BUTTONS,
         snap.TOOL_SAVE_LIST,
         snap.TOOL_EDIT_BACK,
-        "step select's label",
+        "step's words",
         "problems line",
         "time line",
         "light line",
@@ -7167,7 +7172,9 @@ class _EditorPage:
     """The tool's editor as ``tool-edit``'s walk sees it: a frame title that follows the keys.
 
     Field ``k`` of ``n`` is shown; ``n`` and ``p`` change it, ``d`` deletes the field shown (the
-    next one is shown, the list one shorter), ``a`` adds one after it, and a click moves it.
+    next one is shown, the list one shorter), ``a`` adds one after it, a click or ``ArrowRight``
+    moves it and ``z`` puts it back. Only the walk's button shows the first field: a click on
+    another button (the step's) shows the field it showed.
     ``lag`` is how many rests a key's frame takes to reach the title (a browser's is never at
     once), and ``extent`` the frame's ``(dw, dh, sent_width)`` as BokehJS reads them.
     """
@@ -7219,6 +7226,8 @@ class _EditorPage:
             self.k += 1
             self.n += 1
             self.state = "added"
+        elif key == "ArrowRight":
+            self.state = "moved by (+50.0, +0.0) um"
 
     def _tap(self, x: float, y: float) -> None:
         self.order.append(f"tap:{x:g},{y:g}")
@@ -7229,7 +7238,8 @@ class _EditorPage:
 
         def click(**kw: Any) -> None:
             self.order.append(f"click:{name}")
-            self.k = 1
+            if name == "Look at the fields at the 40x":
+                self.k = 1
 
         button.click.side_effect = click
         return button
@@ -7364,11 +7374,21 @@ def test_the_edit_moved_state_clicks_right_of_the_centre_deletes_adds_and_walks_
     assert page.order[:3] == ["key:n", "point:79,48", "tap:700,400"]
     assert page.order[3:5] == ["key:d", "key:a"]
     # Back to field 1 by P, one press per field: the added one was field 3.
-    assert page.order[5:] == ["key:p", "key:p"]
+    assert page.order[5:7] == ["key:p", "key:p"]
+    # Then the step is picked by its button, the arrow is pressed while that button has the
+    # focus, and the field and the step are put back (m5 §39 D5).
+    assert page.order[7:] == [
+        f"click:{snap.TOOL_EDIT_BIG_STEP}",
+        "key:ArrowRight",
+        "key:z",
+        f"click:{snap.TOOL_EDIT_DEFAULT_STEP}",
+    ]
     steps = dict(readings)
     assert snap.TOOL_EDIT_MOVED in steps["click"]
     assert snap.TOOL_EDIT_ADDED in steps["A"]
     assert ", field 1 of " in steps["P to the first"]
+    assert snap.TOOL_EDIT_MOVED in steps["arrow after the step"]
+    assert ", field 1 of " in steps["arrow after the step"]
 
 
 def _group_page(snap: Any, **groups: Any) -> Any:
