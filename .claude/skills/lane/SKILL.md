@@ -67,6 +67,19 @@ tracking issue (where the lane is). Memory keeps nothing of it.
    note's **Next** and end: never work around a refusal, never retry the step
    by hand.
 
+   **A fix round is followed by its re-review.** After `develop <n> fix-round`
+   the `## Review addressed` on the PR makes `lane.py` print `NEXT: session
+   review <pr>` (the PR was `changes requested`, then addressed): run it, even
+   when the fix round's last lines raise a doubt about its own work (a count not
+   reached, a state that failed in some runs). That doubt is for the re-review to
+   judge and for **For /point**, never a stop of the lane: a stop is what the
+   paragraph above lists. The re-review's verdict is a `## Review` on the pull
+   request (`gh pr review <pr> --comment`), which is where `point.py` and the lead
+   read it; your note repeats the verdict and never stands for it. #1087 was
+   merged while its last review on GitHub read `changes requested, then
+   addressed: needs a re-review`: the lane had stopped on the fix round's doubt
+   and the second review was never made.
+
    **A step that changed nothing is not run twice.** `lane.py` derives every
    state from GitHub, so a subagent that returned without changing anything
    there (a refused command, a crash before the `Starting` comment, a review
