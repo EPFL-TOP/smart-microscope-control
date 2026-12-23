@@ -55,7 +55,7 @@ from select_fields_seed import UPRIGHT, Seed, cell_at, seed_run
 from smc.data.draw import UNPLACED_GREY, Canvas, canvas_of
 from smc.hardware import Microscope
 from smc.hardware.backends import mm
-from smc.hardware.capabilities import Autofocus
+from smc.hardware.capabilities import Autofocus, XYStage
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.geometry import Matrix2
@@ -96,6 +96,7 @@ from smc.recipes.plate_to_nis import (
     OFFSET_NOT_MEASURED,
     WALL_MARGIN_UM,
 )
+from smc.recipes.plate_to_timelapse import PLACE_LOST
 from smc.recipes.shape import CHOICE_ASK, MARKS_ASK, action_name
 from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
 from smc.run.document import (
@@ -156,6 +157,7 @@ from smc.ui.tool import (
     request_card,
 )
 from smc.ui.tool_page import (
+    ARROW_STEPS_UM,
     BAND_IN_USE_CHANGED,
     BAND_IN_USE_MEASURED,
     BAND_NOT_TYPED,
@@ -203,6 +205,7 @@ from smc.ui.tool_page import (
     NO_MARK_TO_VISIT,
     NO_MOSAIC,
     NO_WELLS_YET,
+    PLACE_LOST_TITLE,
     PLATE_MAP_PX,
     PLATE_NOT_NAMED,
     QUESTION_CHANGED,
@@ -218,6 +221,7 @@ from smc.ui.tool_page import (
     ToolView,
     _chip_styles,
     shows_focus_again,
+    shows_the_arrows,
     shows_the_hint,
     shows_the_lock,
 )
@@ -1086,7 +1090,10 @@ def test_focus_again_shows_at_another_wells_plane_only(page: PlatePage) -> None:
     assert not view.focus_again_button.disabled
     assert seen_buttons(view, "Focus B2 again") == 1
     # Beside the one button, in its row.
-    assert view.button_row.objects == [view.button, view.focus_again_button]
+    assert view.button_row.objects[:2] == [view.button, view.focus_again_button]
+    # The third is the ended screen's, of a stand whose XY restarts (timelapse §4.5 D62).
+    assert view.button_row.objects[2:] == [view.ended_new_plate_button]
+    assert not view.ended_new_plate_button.visible
     # Enabled as the lock is: not while another activity goes.
     page.run("slow", [])
     assert Slow.started.wait(WAIT_S)
@@ -3072,9 +3079,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # the edge's select and the toggle, the marks screen's *Previous* and *Next* (timelapse
     # D52), then the field editor's eleven (m5 §36): *Look at the fields at the 40x*, its eight
     # buttons, its *Save* and *Back to the band*. The sheet's cards are built at a draw and
-    # walked by their own test.
+    # walked by their own test. The four XY arrows of ``find-plate`` and the ended screen's own
+    # *Start a new plate* (timelapse §4.5 D62) are the last five.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 47
+    assert len(ours) == 52
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -3263,8 +3271,7 @@ def test_the_done_screen_offers_start_a_new_plate_and_no_other_screen_does(
     # and in one place only of the layout (FM-174).
     assert not view.button.visible
     assert view.new_plate_button in view.done_screen.objects
-    labels = [b.label for b in view.layout.select(pn.widgets.Button)]
-    assert labels.count(LABEL_NEW_PLATE) == 1
+    assert seen_buttons(view, LABEL_NEW_PLATE) == 1
 
 
 def test_start_a_new_plate_makes_the_next_run_document_and_shows_the_plate_screen_with_no_well(
@@ -9576,3 +9583,341 @@ def test_the_going_headline_has_no_step_count(
     )
     assert "Step 9 of 17" not in headline(view)
     assert rail(view)[0] == "Step 9 of 17: The focus map at Nikon 10X S Fluor"
+
+
+# --- a stand whose XY restarts at each power-on (timelapse §4.5 D60, D62, #1153) -----------------
+
+LAPSE_KEYS = [step.key for step in PLATE_TO_TIMELAPSE.steps]
+
+
+def _sided(
+    right: str | None,
+    back: str | None,
+    *,
+    restarts: bool = True,
+    jog_um: float = 5000.0,
+) -> Profile:
+    """The recipes' profile with the stand's sides, its XY rule and its jog limit."""
+    base = _recipe_profile()
+    holder: dict[str, Any] = {"xy_restarts_at_power_on": restarts}
+    if right is not None and back is not None:
+        holder |= {"right": right, "back": back, "directions_measured": "a test"}
+    return base.model_copy(
+        update={
+            "holder": HolderSection.model_validate(holder),
+            "safety": base.safety.model_copy(update={"max_jog_um": jog_um}),
+        }
+    )
+
+
+@pytest.fixture
+def zeiss_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """A closed page whose stand has the Zeiss's sides and an XY that restarts."""
+    yield from _closed_page(tmp_path, _sided("+X", "-Y"))
+
+
+def reach_lapse(page: PlatePage, step: str) -> None:
+    for key in LAPSE_KEYS[: LAPSE_KEYS.index(step)]:
+        stamp_lapse(page, "started", key)
+        stamp_lapse(page, "ended", key, how="done")
+
+
+def ask_lapse(page: PlatePage, step: str) -> None:
+    """``step`` of the time-lapse recipe reached and its question asked."""
+    reach_lapse(page, step)
+    _asks_lapse(page, step)
+
+
+def _asks_lapse(page: PlatePage, step: str) -> None:
+    """``step`` started, its actions before the question done, and the question asked."""
+    stamp_lapse(page, "started", step)
+    (recipe_step,) = [s for s in PLATE_TO_TIMELAPSE.steps if s.key == step]
+    for action in recipe_step.actions:
+        name = action_name(action)
+        if name.startswith("ask "):
+            break
+        stamp_lapse(page, "started", step, name)
+        stamp_lapse(page, "ended", step, name, how="done")
+    stamp_lapse(page, "asked", step, f"ask {step}", text="Do it.")
+
+
+def _xy(page: PlatePage) -> tuple[float, float]:
+    at = page.session._stand().require(XYStage).position_um()
+    return (at.x_um, at.y_um)
+
+
+def _press_arrow(view: ToolView, name: str) -> tuple[float, float]:
+    """How far one press of the arrow took the stage."""
+    before = _xy(view.page)
+    view.arrow_buttons[name].clicks += 1
+    assert view.page.join(WAIT_S), "the jog did not end"
+    after = _xy(view.page)
+    return (after[0] - before[0], after[1] - before[1])
+
+
+def test_the_xy_arrows_are_drawn_at_find_plate_only(zeiss_page: PlatePage) -> None:
+    page = zeiss_page
+    connect(page)
+    ask_lapse(page, "find-plate")
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "find-plate")
+    assert view.arrows.visible
+    assert view.controls.visible
+    assert not view.lock_button.visible
+    # The Z buttons' hint would contradict the card: nothing is focused here.
+    assert not view.focus_line.visible
+    assert "smc-image-room" in view.image_view.panel().css_classes
+    # The room stays from tick to tick: the choice's own rule does not take it back.
+    view.tick()
+    assert "smc-image-room" in view.image_view.panel().css_classes
+
+    stamp_lapse(page, "answered", "find-plate", "ask find-plate")
+    stamp_lapse(page, "ended", "find-plate", how="done")
+    _asks_lapse(page, "focus-map")
+    update(view)
+
+    assert view.state.ask == "focus-map"
+    assert view.controls.visible
+    assert not view.arrows.visible
+    assert "smc-image-room" not in view.image_view.panel().css_classes
+    # An arrow a stale tab still draws moves nothing (FM-169).
+    assert _press_arrow(view, "Right") == (0.0, 0.0)
+    assert view.message.object == QUESTION_CHANGED
+
+
+def test_shows_the_arrows_at_one_question() -> None:
+    assert shows_the_arrows("find-plate")
+    for other in (
+        None,
+        "",
+        "focus-map",
+        "focus-eye",
+        "well-plane B3",
+        "marks",
+        "choice",
+    ):
+        assert not shows_the_arrows(other), other
+    assert not shows_the_hint("find-plate")
+
+
+@pytest.mark.parametrize(
+    ("right", "back", "ways"),
+    [
+        # The Zeiss (#1037), the Ti2 (session 5), and a stand that states no side.
+        (
+            "+X",
+            "-Y",
+            {"Left": (-1, 0), "Right": (1, 0), "Back": (0, -1), "Front": (0, 1)},
+        ),
+        (
+            "-X",
+            "-Y",
+            {"Left": (1, 0), "Right": (-1, 0), "Back": (0, -1), "Front": (0, 1)},
+        ),
+        (
+            None,
+            None,
+            {"X -": (-1, 0), "X +": (1, 0), "Y -": (0, -1), "Y +": (0, 1)},
+        ),
+    ],
+)
+def test_each_arrow_drives_the_way_its_name_says_on_this_stand(
+    tmp_path: Path,
+    right: str | None,
+    back: str | None,
+    ways: dict[str, tuple[int, int]],
+) -> None:
+    for page in _closed_page(tmp_path, _sided(right, back)):
+        connect(page)
+        ask_lapse(page, "find-plate")
+        view = shown(page)
+
+        assert [button.label for button in view.arrow_buttons.values()] == list(ways)
+        for name, (x, y) in ways.items():
+            assert _press_arrow(view, name) == (1000.0 * x, 1000.0 * y), name
+        view.arrow_step.value = 100.0
+        first = next(iter(ways))
+        assert _press_arrow(view, first) == (100.0 * ways[first][0], 0.0)
+
+
+def test_the_sides_of_the_two_stands_are_the_ones_the_arrow_test_uses() -> None:
+    folder = Path(__file__).resolve().parents[2] / "profiles"
+    for name, sides in (("zeiss-observer7", ("+X", "-Y")), ("nikon-ti2", ("-X", "-Y"))):
+        holder = Profile.load(folder / f"{name}.toml").holder
+        assert (holder.right, holder.back) == sides, name
+
+
+@pytest.mark.parametrize(
+    ("limit_um", "steps", "first"),
+    [
+        (5000.0, [100.0, 1000.0, 5000.0], 1000.0),
+        (2000.0, [100.0, 1000.0], 1000.0),
+        (500.0, [100.0], 100.0),
+        (50.0, [50.0], 50.0),
+    ],
+)
+def test_no_arrow_step_is_above_the_jog_limit(
+    tmp_path: Path, limit_um: float, steps: list[float], first: float
+) -> None:
+    assert ARROW_STEPS_UM == (100.0, 1000.0, 5000.0)
+    for page in _closed_page(tmp_path, _sided("+X", "-Y", jog_um=limit_um)):
+        view = ToolView(page)
+        assert list(view.arrow_step.options.values()) == steps
+        assert view.arrow_step.value == first
+
+
+def test_the_arrows_drive_during_live_and_wait_for_a_stand(
+    zeiss_page: PlatePage,
+) -> None:
+    page = zeiss_page
+    ask_lapse(page, "find-plate")
+    view = shown(page)
+    assert all(arrow.disabled for arrow in view.arrow_buttons.values())
+    connect(page)
+    page.live(True)
+    view.tick()
+    assert page.is_live
+    assert not any(arrow.disabled for arrow in view.arrow_buttons.values())
+    before = _xy(page)
+
+    view.arrow_buttons["Back"].clicks += 1
+
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline and _xy(page) == before:
+        time.sleep(0.02)
+    assert _xy(page) == (before[0], before[1] - 1000.0)
+    assert page.is_live
+    page.live(False)
+    assert page.join(WAIT_S)
+
+
+def _fail_register(page: PlatePage) -> None:
+    reach_lapse(page, "register")
+    stamp_lapse(page, "started", "register")
+    stamp_lapse(page, "ended", "register", how="refused", text="found no well of row D")
+
+
+def test_the_ended_screen_of_a_stand_whose_xy_restarts_offers_a_new_plate_beside_try_again(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    page = zeiss_page
+    connect(page)
+    _fail_register(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert view.button.visible
+    assert view.button.label == LABEL_TRY_AGAIN
+    assert seen_buttons(view, LABEL_NEW_PLATE) == 1
+    assert not view.ended_new_plate_button.disabled
+    old = page.run_doc
+
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert page.run_doc != old
+    assert view.state.screen == "plate"
+    assert not view.ended_new_plate_button.visible
+
+
+def test_the_ended_screens_new_plate_waits_for_resume_on_a_halted_stand(
+    zeiss_page: PlatePage,
+) -> None:
+    page = zeiss_page
+    connect(page)
+    _fail_register(page)
+    page.stop()
+    view = shown(page)
+    assert view.ended_new_plate_button.disabled
+    assert view.ended_new_plate_button.description == SCAN_HALTED
+    old = page.run_doc
+
+    view.ended_new_plate_button.clicks += 1  # a disabled button still calls (FM-169)
+
+    assert page.run_doc == old
+    assert view.message.object == SCAN_HALTED
+
+
+def test_a_stand_that_keeps_its_origin_has_no_new_plate_on_its_ended_screen(
+    tmp_path: Path,
+) -> None:
+    # D62: nothing changes there, and a press a stale tab sends starts no plate.
+    profile = _recipe_profile()
+    for page in _closed_page(tmp_path, profile):
+        connect(page)
+        _fail_register(page)
+        view = shown(page)
+        assert view.state is not None
+        assert view.state.screen == "ended"
+        assert seen_buttons(view, LABEL_NEW_PLATE) == 0
+        old = page.run_doc
+
+        view.on_new_plate()
+
+        assert page.run_doc == old
+
+
+def test_a_lost_place_is_the_ended_screen_with_a_new_plate_in_place_of_the_button(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    # D60: the plate was found, then the stand was connected again; the question that waits
+    # must not be answered, and the one way out is a new plate.
+    page = zeiss_page
+    ask_lapse(page, "focus-eye")
+    view = shown(page)
+    # A closed stand first: its button is the way to the connection that decides.
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == ("focus", LABEL_CONNECT)
+    connect(page)
+    view.tick()
+
+    assert (view.state.screen, view.state.label) == ("ended", None)
+    assert not view.button.visible
+    assert seen_buttons(view, LABEL_NEW_PLATE) == 1
+    assert view.ended_title.object == PLACE_LOST_TITLE
+    assert view.ended_outcome.object == PLACE_LOST
+    assert not view.arrows.visible
+    stamped = events(page)
+    view.on_button()
+    assert events(page) == stamped
+    old = page.run_doc
+
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert page.run_doc != old
+    assert view.state.screen == "plate"
+
+
+def test_a_plate_found_on_this_connection_is_not_lost(zeiss_page: PlatePage) -> None:
+    page = zeiss_page
+    connect(page)
+    ask_lapse(page, "focus-eye")
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-eye")
+    assert view.button.visible
+
+
+def test_a_well_is_clicked_on_the_plate_screen_while_nothing_says_where_the_plate_is(
+    zeiss_page: PlatePage,
+) -> None:
+    # The wells are chosen before the plate is found: the map is drawn unplaced, and a tap on it
+    # is a well all the same.
+    page = zeiss_page
+    connect(page)
+    page.choose_plate("24-well")
+    reach_lapse(page, "plate-on")
+    stamp_lapse(page, "started", "plate-on")
+    stamp_lapse(page, "asked", "plate-on", "ask plate-on", text="Do it.")
+    view = shown(page)
+    assert page.view().pose.kind == "unplaced"
+
+    view.on_tap(tap(view, "B2"))
+
+    assert page.selection == ("B2",)

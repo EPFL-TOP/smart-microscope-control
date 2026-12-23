@@ -89,6 +89,8 @@ from smc.plugins.slots import (
 from smc.recipes import RECIPES, Recipe, lacks_line, timeline_summary
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
 from smc.recipes.plate_to_timelapse import (
+    FIND_PLATE,
+    PLACE_LOST,
     PLATE_TO_TIMELAPSE,
     timelapse_companion,
     timelapse_notes,
@@ -193,6 +195,8 @@ from smc.ui.plate_page import (
     NO_LABEL,
     TICK_MS,
     TextPane,
+    _default_step,
+    _steps,
     plate_drawing,
     progress_field,
     progress_imaged,
@@ -241,6 +245,7 @@ from smc.ui.tool import (
     still_line,
     tool_mode,
     tool_state,
+    xy_arrows,
 )
 from smc.ui.well_choice import (
     BAND_COLOUR,
@@ -270,6 +275,8 @@ from smc.ui.well_mosaic import (
 )
 
 __all__ = [
+    "ARROW_STEPS_UM",
+    "ARROW_STEP_NAME",
     "BAND_INPUT_NAME",
     "BAND_LABEL",
     "BENCH_URL",
@@ -301,6 +308,7 @@ __all__ = [
     "ToolView",
     "build",
     "shows_focus_again",
+    "shows_the_arrows",
     "shows_the_hint",
     "shows_the_lock",
 ]
@@ -371,6 +379,14 @@ WELL_MAP_NAME = "smc-tool-well"
 
 #: The Z buttons, in µm: the operator focuses by eye with them (the drive bar's steps).
 JOG_STEPS_UM = (10, 1, -1, -10)
+#: The XY arrows' steps, in µm, and the one chosen at first (timelapse §4.5 D62): 5 mm crosses a
+#: 24-well plate's well in four presses, 100 um centres one. None above ``[safety] max_jog_um``.
+ARROW_STEPS_UM = (100.0, 1000.0, 5000.0)
+ARROW_STEP_FIRST_UM = 1000.0
+#: The class name by which ``/ui-check`` and the tests find the step's select.
+ARROW_STEP_NAME = "smc-tool-arrow-step"
+#: The title of the ended screen when the plate's place is lost (D60); ``PLACE_LOST`` is under it.
+PLACE_LOST_TITLE: Final = "The plate's place is not known any more"
 
 #: What the lines say where the recipe's own words do not reach (the plate screen's card, when
 #: no question waits, is ``smc.ui.tool.CHOOSE_AND_CLICK``).
@@ -639,9 +655,19 @@ def shows_the_hint(ask: str | None) -> bool:
     the version 6 question of a left-out well) the hint says how to judge it. At a
     ``well-plane <well>`` question the autofocus is locked and the card says to turn the knob
     (§30.13 D63): the Z buttons move a drive the relock undoes (#839), so a hint that tells to
-    focus with them would contradict the card.
+    focus with them would contradict the card. At ``find-plate`` nothing is focused: the card
+    says to bring a well under the objective (timelapse §4.5 D58).
     """
-    return not (ask or "").startswith(_ASK_PREFIX_PLANE)
+    return ask != FIND_PLATE and not (ask or "").startswith(_ASK_PREFIX_PLANE)
+
+
+def shows_the_arrows(ask: str | None) -> bool:
+    """Whether the question ``ask`` offers the XY arrows (timelapse §4.5 D62): ``find-plate`` only.
+
+    Everywhere else the recipe drives XY, and a stage moved by hand would be focused or
+    marked where nothing expects it.
+    """
+    return ask == FIND_PLATE
 
 
 def shows_focus_again(ask: str | None, first: str | None) -> bool:
@@ -1552,6 +1578,23 @@ class ToolView:
             step: pn.widgets.Button(label=f"Z {step:+d}") for step in JOG_STEPS_UM
         }
         self.lock_button = pn.widgets.Button(label="Lock the autofocus", visible=False)
+        #: The XY arrows of ``find-plate`` (timelapse §4.5 D62), each with the way it drives.
+        holder = page.session.profile.holder
+        self._arrow_ways = dict(xy_arrows(holder.right, holder.back))
+        self.arrow_buttons = {
+            name: pn.widgets.Button(label=name) for name in self._arrow_ways
+        }
+        limit_um, _z_limit_um = page.jog_limits_um()
+        offered = tuple(s for s in ARROW_STEPS_UM if s <= limit_um) or (limit_um,)
+        steps = _steps(offered, limit_um)
+        self.arrow_step = pn.widgets.Select(
+            label="",
+            options=steps,
+            value=_default_step(steps, ARROW_STEP_FIRST_UM),
+            width=110,
+            align="center",
+            css_classes=[ARROW_STEP_NAME],
+        )
         #: Beside the one button at another well's plane question only (m5 §30.13.8 D89): the
         #: way back to the first well's focus, which every other well is measured from.
         self.focus_again_button = pn.widgets.Button(
@@ -1600,6 +1643,16 @@ class ToolView:
         self.new_plate_button = pn.widgets.Button(
             label=LABEL_NEW_PLATE,
             color="primary",
+            sizing_mode="stretch_width",
+            max_width=ACTION_MAX_PX,
+            height=48,
+        )
+        #: The same on the ended screen of a stand whose XY restarts (timelapse §4.5 D62): beside
+        #: the one button, and in its place when the plate's place is lost. A button of its own,
+        #: since a Panel object is in one place only (FM-174).
+        self.ended_new_plate_button = pn.widgets.Button(
+            label=LABEL_NEW_PLATE,
+            visible=False,
             sizing_mode="stretch_width",
             max_width=ACTION_MAX_PX,
             height=48,
@@ -1721,6 +1774,8 @@ class ToolView:
             self.z_buttons[step].on_click(
                 self._guarded(lambda event, dz=step: self.page.jog_z(float(dz)))
             )
+        for name, arrow in self.arrow_buttons.items():
+            arrow.on_click(self._guarded(lambda event, name=name: self.on_arrow(name)))
         self.previous_button.on_click(
             self._guarded(lambda event: self.on_mark_step(-1))
         )
@@ -1735,7 +1790,8 @@ class ToolView:
         self.image_view.on_enlarge(self._on_image_enlarged)
         self.resume_button.on_click(self._guarded(lambda event: self.on_resume()))
         self.button.on_click(self._guarded(lambda event: self.on_button()))
-        self.new_plate_button.on_click(self._guarded(lambda event: self.on_new_plate()))
+        for new_plate in (self.new_plate_button, self.ended_new_plate_button):
+            new_plate.on_click(self._guarded(lambda event: self.on_new_plate()))
         self.folder_button.on_click(self._guarded(lambda event: self.on_use_folder()))
         self.suggestion_button.on_click(
             self._guarded(lambda event: self.on_suggestion())
@@ -1823,6 +1879,10 @@ class ToolView:
             self.lock_button,
             visible=False,
         )
+        #: Under the Z row, and in the enlarged view with it: the light is looked for there too.
+        self.arrows = pn.Row(
+            *self.arrow_buttons.values(), self.arrow_step, visible=False
+        )
         # The two screens that end the recipe's work say it by their border and tint (m5 §30.15
         # D105): a step that did not finish is ``stopped``, a finished recipe ``done``. Nothing
         # else in them changes.
@@ -1864,7 +1924,10 @@ class ToolView:
         # The one button and *Focus {first} again* side by side (m5 §30.13.8 D89): the second
         # is hidden at every other question, and the first then takes the row's width.
         self.button_row = pn.Row(
-            self.button, self.focus_again_button, sizing_mode="stretch_width"
+            self.button,
+            self.focus_again_button,
+            self.ended_new_plate_button,
+            sizing_mode="stretch_width",
         )
         self.left = pn.Column(
             self.state_panel.panel,
@@ -1897,7 +1960,12 @@ class ToolView:
                     self.shift_applied,
                     self.image_stop_button,
                 ],
-                below=[self.controls, self.sheet_box, self.choice_below],
+                below=[
+                    self.controls,
+                    self.arrows,
+                    self.sheet_box,
+                    self.choice_below,
+                ],
             ),
             sizing_mode="stretch_width",
             visible=False,
@@ -2031,6 +2099,28 @@ class ToolView:
             lacking=bool(self._lacks),
             marked=any(mark.ticked for mark in self.page.marks()),
             route_problem=route_problem,
+            place_lost=self.page.session.place_lost(recipe, timeline),
+        )
+
+    def _new_plate_offered(self, state: ToolState) -> bool:
+        """Whether the ended screen offers *Start a new plate* (timelapse §4.5 D62): on a stand whose XY restarts, where a plate shown wrong or a place lost has no other way out.
+
+        Not where the stand lacks what the recipe needs: a new plate would lack it too. One
+        rule for the button drawn and the press judged (FM-169).
+        """
+        return (
+            state.screen == "ended"
+            and self.page.session.profile.holder.xy_restarts_at_power_on
+            and not self._lacks
+        )
+
+    def _place_lost(self, state: ToolState) -> bool:
+        """Whether the ended screen is the lost place's (D60), from what the last refresh read."""
+        recipe = self.page.recipe_for(self._timeline)
+        return (
+            state.screen == "ended"
+            and recipe is not None
+            and self.page.session.place_lost(recipe, self._timeline)
         )
 
     def _route_of(self, doc: RunDocument) -> tuple[RouteResult | None, str | None]:
@@ -2147,11 +2237,17 @@ class ToolView:
         The page's own refusal (an activity goes, the folder could not be made) is the line.
         The view reads the new document before it asks the question, because forgetting the last
         document also forgets the count a press keeps (``_press``).
+
+        On a stand whose XY restarts the ended screen offers it too (timelapse §4.5 D62). A halted
+        stand there is resumed first: the new plate's question could not be posted.
         """
-        _status, _timeline, state = self._read()
-        if state.screen != "done":
+        status, _timeline, state = self._read()
+        if state.screen != "done" and not self._new_plate_offered(state):
             self.refresh()
             self.tick()
+            return
+        if state.screen == "ended" and status.halted:
+            self._warn(SCAN_HALTED)
             return
         self.page.new_plate()
         self.refresh()
@@ -2300,6 +2396,22 @@ class ToolView:
             self.tick()
             return
         self.page.autofocus(True)
+
+    def on_arrow(self, name: str) -> None:
+        """An XY arrow: one jog by the chosen step, at ``find-plate`` only (timelapse §4.5 D62, FM-169).
+
+        ``PlatePage.jog_xy`` is the bench's: between two frames of Live, with the layer's jog
+        limit and its refusals.
+        """
+        _status, _timeline, state = self._read()
+        if state.screen != "focus" or not shows_the_arrows(state.ask):
+            self._warn(QUESTION_CHANGED)
+            self.refresh()
+            self.tick()
+            return
+        way = self._arrow_ways[name]
+        step_um = float(self.arrow_step.value)
+        self.page.jog_xy(way[0] * step_um, way[1] * step_um)
 
     def on_focus_again(self) -> None:
         """*Focus {first} again*: the first well's focus taken again, at another well's plane question only (m5 §30.13.8 D89).
@@ -4124,7 +4236,7 @@ class ToolView:
                     self.shift_switch.value = SHIFT_SWITCH[0]
                 for widget in (self.shift_switch, self.shift_edge, self.shift_applied):
                     widget.visible = False
-                self.image_view.make_room_below(False)
+                self._make_room_below()
                 return False
             keys = [(c.well, c.side) for c in choices]
             if not (self._shift_edge_chosen and self._shift_edge in keys):
@@ -4153,7 +4265,7 @@ class ToolView:
             self.shift_switch.visible = True
             self.shift_edge.visible = self._shift_view
             self.shift_applied.visible = self._shift_view and has_shift
-            self.image_view.make_room_below(self._shift_view)
+            self._make_room_below()
             return self._shift_view
         finally:
             self._syncing_shift = False
@@ -4216,6 +4328,10 @@ class ToolView:
             "" if scan is None or route is None else self._shift_line(scan, route),
         )
 
+    def _make_room_below(self) -> None:
+        """The picture shorter while the shift's lines or the XY arrows are under it: one rule for both, so that neither takes the other's room at the next tick."""
+        self.image_view.make_room_below(self._shift_view or bool(self.arrows.visible))
+
     def _forget_the_shift_view(self) -> None:
         """The second view's state and widgets back to the fields' (leaving the choice, a new document): FM-151.
 
@@ -4239,7 +4355,7 @@ class ToolView:
             self._syncing_shift = False
         for widget in (self.shift_switch, self.shift_edge, self.shift_applied):
             widget.visible = False
-        self.image_view.make_room_below(False)
+        self._make_room_below()
         _say(self.shift_words, "")
 
     def on_shift_switch(self, value: str) -> None:
@@ -4304,6 +4420,8 @@ class ToolView:
             status.connected,
             # Any tab's new plate (#858): every tab draws the new document and forgets the last.
             page.run_doc,
+            # The place found places the map (timelapse §4.5 D57), and a Disconnect loses it.
+            page.session.plate_centre_um,
             # A mark placed or removed, by any tab (timelapse D27, D28): one ``stat`` of the
             # document, the marks read again only when it changed (``StandSession.marks``).
             page.marks(),
@@ -4640,6 +4758,8 @@ class ToolView:
         self.done_screen.visible = screen == "done"
         self.right.visible = halves or picture
         self.controls.visible = screen in ("focus", "marks")
+        self.arrows.visible = screen == "focus" and shows_the_arrows(state.ask)
+        self._make_room_below()
         self.maps.visible = halves
         self.marks_screen.visible = screen == "marks"
         self.sheet_box.visible = screen == "marks"
@@ -4898,6 +5018,8 @@ class ToolView:
             text = (
                 lacks_line(self._lacks_title, self._lacks)
                 if self._lacks
+                else ""
+                if self._place_lost(state)
                 else "This step did not finish."
             )
         else:
@@ -4920,6 +5042,13 @@ class ToolView:
                 button.label = state.label
             button.disabled = bool(why)
             button.description = why or None
+        running = status.running
+        new_plate_waits = (f"{running} is running" if running is not None else "") or (
+            SCAN_HALTED if status.halted else ""
+        )
+        self.ended_new_plate_button.visible = self._new_plate_offered(state)
+        self.ended_new_plate_button.disabled = bool(new_plate_waits)
+        self.ended_new_plate_button.description = new_plate_waits or None
 
     def _draw_controls(self, status: PageStatus, state: ToolState) -> None:
         """The focus screen's buttons: each as the stand lets it be pressed now, the lock at its question only."""
@@ -4932,6 +5061,8 @@ class ToolView:
             button.disabled = not connected or not (idle or live)
             # The marks screen's row is *Live* and *End Live* only: Z is the field's (D27).
             button.visible = state.screen == "focus"
+        for arrow in self.arrow_buttons.values():
+            arrow.disabled = not connected or not (idle or live)
         self.lock_button.visible = shows_the_lock(state.ask)
         self.lock_button.disabled = not connected or not (idle or live)
         first = self._first_well()
@@ -5021,6 +5152,10 @@ class ToolView:
                     name=timeline.recipe, version=timeline.version
                 ),
             )
+            return
+        if self._place_lost(state):
+            _say(self.ended_title, PLACE_LOST_TITLE)
+            _say(self.ended_outcome, PLACE_LOST)
             return
         recipe = status.recipe
         title = (
