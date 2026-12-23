@@ -61,6 +61,7 @@ from smc.hardware.capabilities import (
     FocusStabilized,
     FocusStep,
     ObjectiveTurret,
+    ZStage,
 )
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import Profile
@@ -1282,6 +1283,48 @@ def test_the_walk_that_does_not_focus_the_40x_stops_at_calibrate_scan_and_goes_o
         ("ended", "done"),
     ]
     assert sum(1 for e in _events(page) if e.kind == "asked") == 5
+
+
+@ROUGH_ONLY
+@pytest.mark.parametrize("offset", [0.0, 3000.0], ids=["floor", "unseen"])
+def test_the_rough_stands_dry_run_recipe_ends_after_the_map(
+    walk: Walk,
+    make_page: Callable[..., PlatePage],
+    opened: list[Microscope],
+    offset: float,
+) -> None:
+    # #1132: the rough stand declares engage_drives_z_to_offset, as the Ti2-E does, and a dry
+    # run locks nothing by hand, so the map's engage, which only repeats a lock, refused every
+    # dry run there (at the offset's floor, or at an offset never seen locked) before the
+    # recipe's own end (m2 §12.15 D35, m5 §28.13 D87).
+    asks = walk.asks
+    page = make_page(dry_run=True, profile=walk.profile)
+    assert _click(page) == f"Run the recipe: {asks['plate-on']}"
+    page.choose_plate(walk.plate)
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {asks['focus-map']}"
+    [stand] = opened
+    core = _fake_core(stand)
+    core.setAutoFocusOffset(offset)
+    z_before = stand.require(ZStage).position_um()
+    core.log.clear()
+
+    outcome = _click(page)
+
+    end = RECIPE_DRY_RUN_END.format(scan=walk.scan_objective)
+    assert outcome == f"Run the recipe: {end}"
+    [engaged] = [
+        e
+        for e in _events(page)
+        if e.step == "map" and e.action == "engage" and e.kind == "ended"
+    ]
+    assert engaged.how == "done"
+    assert engaged.text.endswith(
+        "; a real run goes on only from a lock made by hand in B2"
+    )
+    assert stand.require(ZStage).position_um() == z_before
+    assert stand.require(Autofocus).is_engaged() is False
+    assert "enableContinuousFocus(True)" not in core.log
 
 
 # --- the registration at a lower objective (m5 §28.12, #846) --------------------------------
