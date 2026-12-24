@@ -63,6 +63,7 @@ __all__ = [
     "COARSE_SIGMA_UM",
     "FINE_SIGMA_UM",
     "HALF_SHARE",
+    "MIN_PIXEL_RATIO",
     "MIN_TEXTURE_PX",
     "MIN_TEXTURE_RATIO",
     "PEAK_EXCLUSION_UM",
@@ -70,6 +71,7 @@ __all__ = [
     "EdgeOverlay",
     "TextureShift",
     "edge_overlay",
+    "finer_origin",
     "texture_shift",
 ]
 
@@ -85,6 +87,13 @@ COARSE_SIGMA_UM: Final = 6.0
 #: The target's grid spans this share of its frame's shorter side: just inside half of it,
 #: so that the grid holds no pixel outside a frame the camera has turned by a few degrees.
 HALF_SHARE: Final = 0.45
+#: The origin's pixel is at least this share of the target's (m3 §34.10 D25): the target's
+#: template spans ``2 * HALF_SHARE`` of the target's shorter side and is looked for in the
+#: origin's frame, which holds it only when the origin's pixel is not finer. Measured on
+#: synthetic frames of 512 px, the target at 0.5 µm: 0.99 of it gave the shift, 0.95 and 0.92
+#: no second match to compare the best with, 0.9 and below no placement at all. Two
+#: objectives of one magnification pass: their calibrations differ by a percent or two.
+MIN_PIXEL_RATIO: Final = 0.95
 #: A template of fewer lines (columns for an X side, rows for a Y side) is no template.
 MIN_TEXTURE_PX: Final = 16
 #: The best match must be this many times the next, as ``camera-calibration``'s bound for the
@@ -138,6 +147,25 @@ class EdgeOverlay:
 
 def _refused(problem: str) -> TextureShift:
     return TextureShift(shift_xy_um=None, peak=None, ratio=None, problem=problem)
+
+
+def finer_origin(origin_px_um: float, target_px_um: float) -> str | None:
+    """Why an origin of this pixel cannot be measured against a target of that one, else ``None`` (m3 §34.10 D25).
+
+    The target's texture is cut from the target's frame and looked for in the origin's, which
+    must be at least as wide: an origin below ``MIN_PIXEL_RATIO`` of the target's pixel is one
+    objective of a higher magnification than the target, and every edge of such a run turns the
+    turret and walks before it says it has no placement. ``objective-shift`` asks this before
+    anything turns or moves, ``texture_shift`` before anything is sampled.
+    """
+    # `not >=`: a pixel size that is not a number is refused too (FM-104).
+    if not origin_px_um >= MIN_PIXEL_RATIO * target_px_um:
+        return (
+            f"the origin's pixel ({origin_px_um:.3g} µm) is finer than the target's "
+            f"({target_px_um:.3g} µm), so the target's texture cannot be looked for in "
+            "the origin's frame: give the objective of the lower magnification as origin"
+        )
+    return None
 
 
 def _determinant(matrix: Matrix2, name: str) -> float:
@@ -309,9 +337,10 @@ def texture_shift(
     along ``side``'s outward direction. ``search_um`` is how far the content may lie from
     where the readbacks put it, never more than the origin's frame holds.
 
-    A frame that shows too little of the well inside the wall, a field whose best match is
-    not ``MIN_TEXTURE_RATIO`` times the next, and a match that lies wholly outside the
-    origin's frame give ``shift_xy_um`` ``None`` with the ``problem``: no shift, never zero.
+    An origin whose pixel is finer than the target's (``finer_origin``), a frame that shows too
+    little of the well inside the wall, a field whose best match is not ``MIN_TEXTURE_RATIO``
+    times the next, and a match that lies wholly outside the origin's frame give
+    ``shift_xy_um`` ``None`` with the ``problem``: no shift, never zero.
 
     Raises:
         ValueError: A frame that is not 2-D or holds a value that is not finite, a matrix
@@ -330,6 +359,9 @@ def texture_shift(
 
     origin_px_um = math.sqrt(abs(origin_det))
     target_px_um = math.sqrt(abs(target_det))
+    finer = finer_origin(origin_px_um, target_px_um)
+    if finer is not None:
+        return _refused(finer)
     step = max(origin_px_um, target_px_um)
     half = math.floor(HALF_SHARE * min(target.shape) * target_px_um / step)
     size_target = 2 * half + 1

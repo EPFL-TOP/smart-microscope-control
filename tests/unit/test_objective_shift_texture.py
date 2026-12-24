@@ -32,6 +32,7 @@ from smc.plugins.objective_shift.algorithm import fit_two_centres
 from smc.plugins.objective_shift.texture import (
     MIN_TEXTURE_RATIO,
     TextureShift,
+    finer_origin,
     texture_shift,
 )
 from smc.plugins.plate_walls.algorithm import OUTWARD, find_wall, wall_points_um
@@ -286,6 +287,127 @@ def test_the_wall_left_in_the_template_does_not_tell(
     assert got.shift_xy_um is None
     assert got.problem is not None
     assert "does not tell" in got.problem
+
+
+def test_a_finer_origin_is_refused_before_anything_is_sampled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m3 §34.10 D25: the 40x as origin and the 10x as target. The target's texture cannot be
+    # looked for in a frame a quarter as wide, and saying so costs no warp.
+    origin, origin_matrix, origin_at, target, target_matrix, target_at = _scene()
+
+    def _never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("sampled a frame")
+
+    monkeypatch.setattr(texture_module, "_on_grid", _never)
+
+    got = texture_shift(
+        target,
+        target_matrix,
+        target_at,
+        origin,
+        origin_matrix,
+        origin_at,
+        side="-X",
+        target_wall_um=_wall_points("-X", WALL_TARGET_UM),
+        search_um=60.0,
+    )
+
+    assert got.shift_xy_um is None
+    assert got.ratio is None
+    assert got.problem == (
+        "the origin's pixel (0.25 µm) is finer than the target's (1 µm), so the "
+        "target's texture cannot be looked for in the origin's frame: give the "
+        "objective of the lower magnification as origin"
+    )
+
+
+def test_an_origin_a_percent_finer_than_the_target_is_measured() -> None:
+    # Two objectives of one magnification: their calibrations differ by a percent or two, and
+    # the origin's pixel a little under the target's is no refusal.
+    shift = (3.0, -4.0)
+    wall_um = 500.0
+    origin_matrix = _matrix(0.495, 0.0, mirrored=True)
+    target_matrix = _matrix(0.5, 2.0, mirrored=True)
+    frames = [
+        _render(
+            _dots(1),
+            matrix,
+            (0.0, 0.0),
+            moved_um=moved,
+            side="-X",
+            wall_um=wall_um,
+            seed=seed,
+        )
+        for matrix, moved, seed in (
+            (origin_matrix, (0.0, 0.0), 11),
+            (target_matrix, shift, 12),
+        )
+    ]
+
+    got = texture_shift(
+        frames[0],
+        origin_matrix,
+        (0.0, 0.0),
+        frames[1],
+        target_matrix,
+        (0.0, 0.0),
+        side="-X",
+        target_wall_um=_wall_points("-X", wall_um),
+        search_um=20.0,
+    )
+
+    assert got.problem is None, got.problem
+    assert got.shift_xy_um == pytest.approx(shift, abs=0.1)
+
+
+def test_the_finest_origin_taken_is_095_of_the_targets_pixel() -> None:
+    assert finer_origin(0.95, 1.0) is None
+    for origin_px_um in (0.949, math.nan):
+        problem = finer_origin(origin_px_um, 1.0)
+        assert problem is not None
+        assert "is finer than the target's" in problem
+    assert finer_origin(1.0, math.nan) is not None
+
+
+def test_a_detail_only_the_target_resolves_does_not_move_the_shift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m3 §34.10 D26: a grating of 0.95 µm, 600 counts, in the target's frame only. The target is
+    # sampled at the origin's 1 µm: without D13's smoothing the grating aliases into the band
+    # the two frames are matched in.
+    origin, origin_matrix, origin_at, target, target_matrix, target_at = _scene()
+    (m00, m01), (m10, m11) = target_matrix
+    cols, rows = np.meshgrid(np.arange(SHAPE[1]), np.arange(SHAPE[0]))
+    d_col = cols - (SHAPE[1] - 1) / 2.0
+    d_row = rows - (SHAPE[0] - 1) / 2.0
+    # The grating is part of the content: it moves with it, by the shift.
+    x = target_at[0] + m00 * d_col + m01 * d_row - SHIFT_UM[0]
+    y = target_at[1] + m10 * d_col + m11 * d_row - SHIFT_UM[1]
+    grating = 600.0 * np.cos(2.0 * np.pi * x / 0.95) * np.cos(2.0 * np.pi * y / 0.95)
+    scene = (
+        origin,
+        origin_matrix,
+        origin_at,
+        target + grating,
+        target_matrix,
+        target_at,
+    )
+
+    got = _texture(scene)
+
+    assert got.problem is None, got.problem
+    assert got.shift_xy_um == pytest.approx(SHIFT_UM, abs=0.5)
+    assert got.ratio is not None
+    assert got.ratio >= 2.0
+
+    # What the smoothing is for: the same scene sampled without it tells nothing.
+    monkeypatch.setattr(texture_module, "_smoothed", lambda pixels, *args: pixels)
+    unsmoothed = _texture(scene)
+
+    assert unsmoothed.shift_xy_um is None
+    assert unsmoothed.problem is not None
+    assert "does not tell" in unsmoothed.problem
 
 
 @pytest.mark.parametrize("side", ["+X", "-X", "+Y", "-Y"])
