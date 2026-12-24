@@ -979,7 +979,7 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   **ticked** marks: the 49th tick, and a click that would place a 49th ticked mark, are refused with
   `TOO_MANY_MARKS`.
 - **D49. Version 3's steps.** Version 2's thirteen, and `proposals` between `map` and `marks` (*`ASK_MARKS`' first line amended
-  by [m5 §41](m5-web-ui.md) D8*):
+  by §4.6 D71*):
 
   | # | Key | Title | Actions | Closed when |
   |---|---|---|---|---|
@@ -1008,7 +1008,7 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   `A10` before `B1`), in a well by the mark's number. The sheet (D53) and Next and Previous follow it, and
   `_timelapse_pairs` gives the ticked ones in it: one function that the recipe and the page both import, so that
   the two orders cannot part. Version 2 gave the marks in the order they were placed.
-- **D52. Visited by Next and Previous.** (*Amended by [m5 §41](m5-web-ui.md): the keys, one row with Drive, one status line.*)
+- **D52. Visited by Next and Previous.** (*Amended by §4.6: the keys, one row with Drive, one status line.*)
   On the marks screen, beside Drive: buttons `Previous` and `Next`, and a
   line `MARK_AT = "{name}: {i} of {n}, {state}"` (`state` is `to image` or `not to image`). Next goes to the
   mark after the current one in D51's order (the first when none is current), Previous to the one before; at an
@@ -1018,7 +1018,7 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   A visit refused (Live, an activity) says why in the line, as Drive's does, and the current mark does not change.
   The keyboard of the owner's note is a follow-up after #1074, which builds `smc.ui.keys.KeyListener` (m5 §36
   D9): `N` and `P` as Next and Previous, `Space` is not used (a focused button takes it); one owner per step.
-- **D53. The sheet of thumbnails.** (*Its place and its scroll amended by [m5 §41](m5-web-ui.md) D1: the left column.*)
+- **D53. The sheet of thumbnails.** (*Its place and its scroll amended by §4.6 D64: the left column.*)
   Under the well's mosaic, a `pn.FlexBox` of one card per mark, in D51's order:
   the crop of the well's picture centred on the mark (`smc.ui.marks.thumbnail(grey, canvas, flips, x_um, y_um,
   *, side_um=THUMB_SIDE_UM, out_px=THUMB_PX) -> NDArray[uint8]`, `THUMB_SIDE_UM = 1600` (a 10x field at the Zeiss
@@ -1168,6 +1168,122 @@ No detection of a power-on, no origin given to the stage and no read of `GetMeas
 stand); no `find-plate` in `PLATE_TO_NIS`; no XY soft limits at the Zeiss: `plate-walls` still walks to the far
 corners with no travel checked, and its record says so. A stage moved by hand at power-on, or a plate moved on the
 stage after the registration, is not seen.
+
+### 4.6 The objects chosen on the large mosaic, with the editor's keys (#1144)
+
+Fixed by #1144's plan (design session, 2026-12-24), from F10 and F15 of the newcomer's walk (#1072) and the owner's idea of
+2026-12-16 (a review mode at the keyboard). It amends §4.4 D49, D52, D53 and D54 above, [m5](m5-web-ui.md) §36 D9 and, for
+one line of `ASK_MARKS`, m5 §30.15 D101. **Merging this section decides it.** Read first the key map and what `D` does not do (D66).
+It changes no recipe step, no plugin, no file of a run folder, nothing under the layer and nothing under `src/smc/selection/`.
+
+#### 4.6.1 What was measured (2026-12-24, planning #1144)
+
+On `main` `9e383ac6`, Panel 1.12.0, macOS, Chromium headless: `/ui-check` on `demo-zeiss` and `demo-sample`, then throwaway
+prototypes, reverted. Figures are px from the window's top at 1280 wide.
+
+- **Today** the well's mosaic is 390 px high at 800 and 360 px at 620 (`SHEET_ROOM_PX` 260 comes off the picture for the sheet
+  under it), the sheet runs under the window on `demo-zeiss`, and the well select reads `B3, B2`.
+- **Panel's `max_height` with `scroll=True` does not bound a column**: it resolves to `min(300px, 100%)`, and a column of 48 cards
+  was 2150 px high. A `max-height` and `overflow-y: auto` in `styles` bounds it to 300.
+- **With the sheet in the left column** (Drive, Previous and Next on one row, a keys line, one status line) the picture is 650 px
+  at 800 and 470 px at 620; the first card is at y 386 to 585, inside both windows.
+- **A window resized from 800 to 620 keeps the picture's ranges** and cuts the well at the bottom; a page loaded at 620 draws it
+  whole. Today's behaviour for every picture of the tool; the stand's window is 620 from its start.
+- **The keys and the focus.** After a mouse click on a card's checkbox a key was not sent: the listener takes every `INPUT` for a
+  field that takes text. With the rule of D68, `n` is sent from a focused checkbox and a focused select (the select's value does
+  not change), an arrow is not sent from a select, and nothing is sent from a number field.
+
+#### 4.6.2 Decisions
+
+- **D64. The sheet stands in the left column**, under the marks screen's controls and over the two maps; nothing but *Live* and
+  *End Live* is under the mosaic. The mosaic's box is the fit rule's alone (`calc(100vh - FRAME_BELOW_PX)`), and
+  `ImageView.make_room_for_sheet` and `sheet_room_px` are removed: they had no other user. The sheet's box (the ticked line and
+  the cards) scrolls on its own: `styles` `max-height: max(250px, calc(100vh - 380px))` and `overflow-y: auto`, never Panel's
+  `max_height` with `scroll`. The maps stay last (m5 §30 D24), under the window when the sheet is long.
+- **D65. The controls on one row**: *Drive*, `Previous (P)`, `Next (N)`, the editor's two labels (`field_editor.PREVIOUS_LABEL`,
+  `NEXT_LABEL`; the marks screen's own two constants go). Under it `MARK_KEYS_LINE = "Keys: N next, P previous, K keep, D drop,
+  Esc leave the review"`, then the status line (D69). `MARKS_HINT` is removed: the request card says the same two clicks.
+- **D66. One key map for the marks screen** (`MARK_KEYS`, `smc.ui.marks`), read as m5 §36 D9 reads the editor's (letters without
+  their case, no modifier, no repeat, no `Space`, no `Enter`):
+
+  | Key | Action |
+  |---|---|
+  | `N`, `PageDown` | the next object: the stage goes there, as *Next* |
+  | `P`, `PageUp` | the previous object |
+  | `K` | keep: the current object is ticked |
+  | `D`, `Delete` | drop: the current object is unticked |
+  | `Escape` | leave the review: no object is current, *Drive* goes off, nothing moves |
+
+  `K` and `D` move nothing and do not go on to the next object. **`D` never removes a mark**: a click on its circle does, as
+  today. A second `K` or `D` changes nothing. With no current object, `K` and `D` change nothing and the line says `press N to go
+  to the first object`. #1131 asked for `K` as a toggle; `K` and `D` replace it, so that a key pressed twice cannot undo itself.
+  **A key while a visit runs** (`goto-point`) is dropped, not queued, and the line says `Still going to {name}` (m5 §36 D9's
+  `BUSY`); the two buttons say the same. `Escape` is not dropped. While Live goes, `N` and `P` are refused as *Next* is, in the
+  words `... press End Live, then go to it again` (they said "click the mark again").
+- **D67. The choice screen's wells** (`WELL_KEYS`, `smc.ui.well_choice`): with the editor closed, `N` / `PageDown` and `P` /
+  `PageUp` show the next and the previous well of the well select, in its order; at an end nothing changes, as the editor's
+  `N` at its last field. Nothing moves. `CHOICE_KEYS_LINE = "Keys: N next well, P previous well"` stands in the choice's column
+  when the select has two wells or more. The done screen has no key.
+- **D68. What keeps a key.** A field that takes text (an `INPUT` that is not a checkbox, a `TEXTAREA`, an editable element) keeps
+  every key. A focused `SELECT` keeps the keys whose name is longer than one character (the arrows, `Escape`, `PageUp`,
+  `PageDown`, `Delete`), which are its own; a letter goes to smc. A focused checkbox or button keeps none. One listener a view
+  (m5 §36 D9); the server acts by the screen it reads then (FM-169): the editor, the choice, the marks, else nothing.
+- **D69. One status line** under the controls, `mark_note`; `mark_at_line` and `marks_line` are removed (the list of a well's
+  marks is the circles and the cards). It says, first of these that there is:
+  1. the last action's words (`Going to B2_1`, `Still going to ...`, `B2_1 is the last one`, `B2_1 will not be imaged`, a click's
+     line, a refusal);
+  2. with a current object, `MARK_AT` (`B2_1: 1 of 6, to image`);
+  3. with marks and none current, `press N to go to the first object`;
+  4. with no mark, `NO_MARK_TO_VISIT`.
+  A drive that ends `done` clears the words, so that the line says where the stage is: **no `assumed: ...` in the tool** (the
+  run's record and the log keep it, and the strip says the autofocus is off). A drive that ends otherwise says `{name} was not
+  reached: {why}`, `{why}` the run's own words without their title.
+- **D70. The well select of the marks screen lists the wells in plate order**, the sheet's and `N`'s (D51), by
+  `smc.run.document.well_sort_key`, made public. The choice screen's select keeps the route's order.
+- **D71. `ASK_MARKS`' first line** reads `the objects found, if any, are circled on each well's mosaic, each with a card`: the
+  cards are not under the mosaic any more, and on a well where nothing was found the old line said circles that are not there.
+  The words change, the recipe's version does not.
+- **D72. `/ui-check`** gains four states on the third server, 43 to 47: `tool-lapse-focus` (the time-lapse recipe's focus
+  question as it opens: on `demo-zeiss` the focus by eye) and `tool-lapse-going` (its scan going, read from the page's progress
+  line), both before `tool-marks`; `tool-marks-620` (the window at 1280 x 620 and **the page loaded again**, so that the picture
+  is drawn for that height, then back to 800 and loaded again) after it; `tool-mark-keys` after `tool-mark-visited` (with a
+  card's checkbox focused: `N`, `K`, `D`, each waited for on the status line). `tool-mark-driven` presses `Escape` first.
+
+#### 4.6.3 Interface
+
+```python
+# smc/ui/marks.py (additive, pure; MARK_AT, MARK_TO_IMAGE, MARK_NOT_TO_IMAGE and NO_MARK_TO_VISIT move here)
+MARK_KEYS: Final[Mapping[str, str]]  # key -> next, previous, keep, drop, leave
+
+
+def mark_standing_line(marks: Sequence[Mark], current: str | None) -> str: ...
+# "" when the drive ended done; else "<name> was not reached: <why>"
+def drive_end_words(name: str, outcome: str | None, *, title: str) -> str: ...
+
+
+# smc/ui/well_choice.py
+WELL_KEYS: Final[Mapping[str, str]]  # key -> next, previous
+
+
+# smc/ui/controller.py: PlatePage
+def clear_current_mark(self) -> None: ...
+
+
+# smc/run/document.py
+def well_sort_key(well: str) -> tuple[int, str, int, str]: ...  # was _well_sort_key
+```
+
+`ToolView`'s one `KeyListener` gets the union of `EDIT_KEYS`, `MARK_KEYS` and `WELL_KEYS`.
+
+#### 4.6.4 What this does not do
+
+- No hover between a card and its circle (D53 stands), no arrow on the marks screen, no wrap at an end, no `L` on the
+  marks screen (#1144 names no key for Live), and no change of the choice select's order.
+- No reframing of a picture when the window is resized: today's behaviour, and the stand's window is fixed.
+- #1131 is covered whole by D65, D66 and D72; nothing is left of it.
+
+**Not verified (for the owner, at the rehearsal of #1071)**: the keys on the stand's browser on Windows, and the sheet's scroll
+with the number of embryos of a real plate.
 
 ## 5. Tests (by issue)
 
