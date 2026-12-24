@@ -948,6 +948,27 @@ class Microscope:
         """
         return self._safety.read_z_frame()
 
+    def check_z_target_um(self, z_um: float) -> None:
+        """Raise what ``ZStage.move_to_um(z_um)`` would raise now, and send nothing (m4 §15.4 D10).
+
+        For a plugin whose move has a part before Z: it asks here, so that a Z
+        the layer would refuse does not leave XY moved. It is a question, not
+        the guard: ``move_to_um`` still judges the move when it is sent.
+
+        Raises:
+            SafetyRefusedError: The frame of Z is in doubt, or the target is
+                outside the soft limits or not finite; never forceable.
+        """
+        self._safety.check_z_absolute_target_um(float(z_um))
+
+    def z_limits_lacking(self) -> str:
+        """Why ``ZStage.limits_um()`` is ``None``, for a refusal's text (m4 §15.4 D12).
+
+        The profile sets none, or it does and the frame of Z is in doubt: the
+        two ask different things of the operator.
+        """
+        return self._safety.z_limits_lacking()
+
     # --- where the plate lies ------------------------------------------------
 
     @property

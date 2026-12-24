@@ -57,7 +57,8 @@ from smc.hardware.errors import (
     SafetyRefusedError,
 )
 from smc.hardware.profile import Profile
-from smc.testing import FakeCore, FakeDevice
+from smc.hardware.safety import Safety
+from smc.testing import FakeCore, FakeDevice, FakeProperty
 
 Z0 = 4269.44
 TEN_X = 1  # the Nosepiece position of "10x"
@@ -928,6 +929,41 @@ def test_a_first_lock_with_every_condition_missing_names_all_five_in_order() -> 
                 missing="[safety] autofocus_offset_soft_limits, a focus drive to "
                 "read, [safety] max_engage_excursion_um, [safety] "
                 "z_away_from_sample and [safety] z_soft_limits_um"
+            )
+        )
+        assert stand.core.log == []
+
+
+def test_one_engage_reads_the_z_soft_limits_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The property reads the stand: a second read could take from the guard the limits
+    # that allowed the first lock (m4 §15.4 D15). Four reads before #1096.
+    reads: list[tuple[float, float] | None] = []
+
+    def counting(self: Safety) -> tuple[float, float] | None:
+        reads.append(self.declared_z_soft_limits_um)
+        return reads[-1]
+
+    with _stand(_first_lock(), offset=FLOOR) as stand:
+        _plane_follows_the_offset(stand)
+        monkeypatch.setattr(Safety, "z_soft_limits_um", property(counting))
+        assert stand.af.engage() is True
+    assert reads == [LIMITS["z_soft_limits_um"]]
+
+
+def test_limits_declared_and_not_in_force_are_named_so_in_a_first_locks_refusal() -> (
+    None
+):
+    core = _ti2_core()
+    core._devices["ZDrive"].properties["Frame"] = FakeProperty("in doubt")
+    with _stand(_first_lock(), offset=FLOOR, core=core) as stand:
+        assert stand.z.limits_um() is None
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage()
+        assert str(refused.value) == _unseen_at(
+            advice=NO_FIRST_LOCK.format(
+                missing="[safety] z_soft_limits_um in force (the frame of Z is in doubt)"
             )
         )
         assert stand.core.log == []
