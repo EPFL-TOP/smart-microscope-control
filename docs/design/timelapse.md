@@ -548,6 +548,8 @@ class GotoPointResult(PluginResult):
   layer's; an engaged autofocus switched off and read back before the move (FM-223, m3 §5.6 D1), with goto-well's
   helper made public in `goto_well.py` as `switch_off_before_move(microscope, ctx, where: str)` (goto-well passes
   its well; its words and tests unchanged); then, with `z_um`, `ZStage.move_to_um(z_um, keep_autofocus=False)`.
+  A Z the layer would refuse is refused before the switch-off and the XY move, and while the frame of Z is in
+  doubt a Z the drive already reads is not sent (m4 §15.4 D11, #1096).
   Nothing caught: a refusal, a halt and a fault reach the runner (FM-64). A dry run says `dry run: the stage did
   not move; x_um and y_um are the target`. `requires = (XYStage,)`, `provides = "goto-point"`, `reads = ()`.
 
@@ -709,7 +711,7 @@ At the Zeiss (docs/hardware/zeiss-observer7.md, sessions 2 and 3):
 - DF2 at the 10x: residuals 0.25 to 0.38 µm, stabilize 0.34 to 0.43 s; **at the 5x it answers `True` and can leave
   2 to 4 µm** (#970).
 - Z has two frames (#968): while it is *in doubt* (a process opened before the first turn after a power-on),
-  every absolute Z move is refused, `goto-point`'s included; a jog and a scan's read of Z are not.
+  every absolute Z move is refused, `goto-point`'s included (whole, before XY moves: m4 §15.4 D11); a jog and a scan's read of Z are not.
 
 On `demo-zeiss`, 2026-12-21 (`main` `c548c12`, the worktree's `.venv`, Python 3.13), with a prototype of this
 section in place of version 1's two shared steps:
