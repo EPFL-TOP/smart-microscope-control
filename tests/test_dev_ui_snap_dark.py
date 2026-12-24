@@ -17,6 +17,9 @@ from typing import Any
 
 import pytest
 
+from smc.plugins.kept_times import read_times
+from smc.recipes.plate_to_nis import PLATE_TO_NIS
+
 ROOT = Path(__file__).resolve().parents[1]
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
@@ -308,7 +311,8 @@ def _seeding(
     ran: list[tuple[Any, ...]] = []
     outcomes = iter(statuses if statuses is not None else ["done", "done"])
     profile = SimpleNamespace(
-        recipe=SimpleNamespace(scan_objective=FORTY, map_label=map_label)
+        microscope=SimpleNamespace(name="demo-sample"),
+        recipe=SimpleNamespace(scan_objective=FORTY, map_label=map_label),
     )
     monkeypatch.setattr(smc.hardware.profile.Profile, "load", lambda path: profile)
     monkeypatch.setattr(smc.hardware.Microscope, "open", lambda loaded: stand)
@@ -352,6 +356,15 @@ def test_seeding_keeps_a_calibration_at_the_scan_objective_and_at_the_map_object
     # The demo moves at 10 mm/s: the seed asks the simulator for a fast stage.
     assert stand.properties == [("XY", "Velocity", "100000")]
     assert stand.closed
+    # The times made up for the picture (m5 §40.4), which the rail of `tool-going-scan` draws.
+    kept = read_times(
+        profile="demo-sample",
+        recipe=PLATE_TO_NIS.name,
+        recipe_version=PLATE_TO_NIS.version,
+    )
+    assert kept is not None
+    assert kept.wells == 2
+    assert kept.seconds == {step.key: 60.0 for step in PLATE_TO_NIS.steps}
 
 
 def test_seeding_a_stand_whose_xy_has_no_velocity_writes_no_property(
@@ -383,6 +396,14 @@ def test_a_seed_whose_calibration_ended_badly_says_which_and_closes_the_stand(
     assert f"camera-calibration at {FORTY} ended failed: it did not settle" in err
     assert len(ran) == 1  # the second objective is not tried after the first failed
     assert stand.closed
+    assert (
+        read_times(
+            profile="demo-sample",
+            recipe=PLATE_TO_NIS.name,
+            recipe_version=PLATE_TO_NIS.version,
+        )
+        is None
+    )
 
 
 def test_a_profile_that_names_no_map_objective_seeds_nothing(

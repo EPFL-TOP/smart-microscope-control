@@ -934,6 +934,7 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     # starts (m5 §38, #1072): the facts `rail:` and `suggestion button:` find them by these.
     assert snap.TOOL_RAIL_CLASS == tool_page.RAIL_NAME
     assert snap.TOOL_RAIL_WORDS_CLASS == tool_page.RAIL_WORDS_NAME
+    assert snap.TOOL_RAIL_TIME_CLASS == tool_page.RAIL_TIME_NAME
     assert snap.TOOL_SUGGESTION_CLASS == tool_page.SUGGESTION_NAME
     assert tool_page.SUGGESTION_LABEL.format(name="x").startswith(
         snap.TOOL_SUGGESTION_VERB
@@ -8468,7 +8469,12 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
     assert all(r.reached for r in records)
     # Every tool state says how wide its page is and what the rail says (m5 §38.4): the fake
     # page answers neither (``evaluate`` is no pair, and it draws no rail).
-    look = ["page width: ?", "rail: not on the page"]
+    look = [
+        "page width: ?",
+        "rail: not on the page",
+        "rail time: not on the page",
+        "tab title: ?",
+    ]
     button = "button: Connect the stand (enabled)"
     # The two focus states say how many *Whole plate* buttons the screen draws (#911).
     folder = [
@@ -8575,10 +8581,39 @@ def test_a_reading_of_the_look_that_fails_is_a_question_mark_and_never_a_state_n
 
     monkeypatch.setattr(snap, "_page_width", refuses)
     monkeypatch.setattr(snap, "_rail_words", lambda page: "Done: 17 of 17 steps")
+    monkeypatch.setattr(snap, "_rail_time", refuses)
+    monkeypatch.setattr(snap, "_tab_title", lambda page: "smc: done")
     assert snap._look_readings(MagicMock()) == [
         ("page width", "? (the page went away)"),
         ("rail", "Done: 17 of 17 steps"),
+        ("rail time", "? (the page went away)"),
+        ("tab title", "smc: done"),
     ]
+
+
+def test_the_rails_time_and_the_tabs_title_read_as_they_are_drawn(snap) -> None:
+    # m5 §40 D4, D7: the done screen draws no time, a page without a rail is said, and the
+    # title is the browser's own.
+    page = MagicMock()
+    page.locator.return_value.count.return_value = 0
+    assert snap._rail_time(page) == "not on the page"
+    host = MagicMock()
+    host.count.return_value = 1
+    host.first.locator.return_value.count.return_value = 0
+    page.locator.return_value = host
+    assert snap._rail_time(page) == "none"
+    host.first.locator.return_value.count.return_value = 1
+    host.first.locator.return_value.first.inner_text.return_value = (
+        "  about 4 min\n left  "
+    )
+    assert snap._rail_time(page) == "about 4 min left"
+    page.locator.assert_called_with(f".{snap.TOOL_RAIL_CLASS}")
+    host.first.locator.assert_called_with(f".{snap.TOOL_RAIL_TIME_CLASS}")
+
+    page.title.return_value = "smc: waiting for you"
+    assert snap._tab_title(page) == "smc: waiting for you"
+    page.title.return_value = None
+    assert snap._tab_title(page) == "?"
 
 
 def test_every_step_of_the_chain_is_started_with_the_stands_own_environment(
