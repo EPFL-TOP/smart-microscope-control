@@ -3,13 +3,19 @@
 One ``KeyListener`` per view (FM-151), placed in its layout. Its ESM adds a ``keydown``
 listener on ``document`` and removes it when the component is removed, so a closed tab's
 keys never reach a dead view. A key is sent only when it is in ``keys``, no ``Ctrl``,
-``Alt`` or ``Meta`` is held, and the focus is not in a field that takes text: Bokeh's
-widgets live in shadow roots, so the element is ``composedPath()[0]``, not
-``event.target`` (measured in Chromium, m5 §36.1). Letters are sent in lower case, so
-``Shift`` + ``z`` is ``z``. Only the arrows and ``PageUp``/``PageDown`` have their default
-action prevented: the page would scroll under the editor. A key held down sends once: its
-repeats (``event.repeat``, the system's typematic rate, which a lagging remote desktop
-triggers on a tap) would each delete, add or move again once the field before is shown.
+``Alt`` or ``Meta`` is held, and the focus is not where the key belongs to the widget
+(timelapse §4.6 D68): a field that takes text (an ``INPUT`` that is not a checkbox, a
+``TEXTAREA``, an editable element) keeps every key; a focused ``SELECT`` keeps the keys whose
+name is longer than one character (the arrows, ``Escape``, ``PageUp``, ``Delete``), which are
+its own, and passes letters; a focused checkbox or button keeps none, so a click on a card's
+box does not end the keyboard review. Bokeh's widgets live in shadow roots, so the element is
+``composedPath()[0]``, not ``event.target`` (measured in Chromium, m5 §36.1). Letters are sent
+in lower case, so ``Shift`` + ``z`` is ``z``. Only the arrows and ``PageUp``/``PageDown`` have
+their default action prevented (the page would scroll under the editor), and a letter taken
+from a ``SELECT``: the browser would jump to the option that starts with it (a plate of 384
+wells has rows ``N`` and ``P``). A key held down sends once: its repeats (``event.repeat``,
+the system's typematic rate, which a lagging remote desktop triggers on a tap) would each
+delete, add or move again once the field before is shown.
 
 The message is data from the browser and is validated before any callback sees it
 (FM-125): a malformed one, or a key not in the list, is dropped.
@@ -33,7 +39,6 @@ _PREVENTED = ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "Page
 
 _ESM = """
 const PREVENTED = new Set(__PREVENTED__);
-const TYPED = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
 export function render({ model, el }) {
   el.style.display = "none";
@@ -42,14 +47,17 @@ export function render({ model, el }) {
       return;
     }
     const origin = event.composedPath()[0];
-    if (origin && (TYPED.has(origin.tagName) || origin.isContentEditable)) {
+    const typed = origin && (origin.isContentEditable || origin.tagName === "TEXTAREA"
+      || (origin.tagName === "INPUT" && origin.type !== "checkbox")
+      || (origin.tagName === "SELECT" && event.key.length !== 1));
+    if (typed) {
       return;
     }
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (!model.keys.includes(key)) {
       return;
     }
-    if (PREVENTED.has(key)) {
+    if (PREVENTED.has(key) || (origin && origin.tagName === "SELECT")) {
       event.preventDefault();
     }
     if (event.repeat) {
