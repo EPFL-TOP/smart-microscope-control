@@ -160,12 +160,13 @@ them if it is not the one you run on.
     change touches the CLI or its tests, run them once more as CI does,
     `GITHUB_ACTIONS=1 .venv/bin/pytest tests/test_cli.py` (FM-72: typer then
     forces colour; #84's first push failed every CI job on this).
-    **The full suite takes 4 to 8 minutes** (measured 2026-12-17 with `-n auto`
-    on an 18-core Mac: 16152 passed, 154 skipped, 2 xfailed in 478.90 s, 7 min
-    59 s, on `main` at 4b7143b at a load of 3, and 16197 passed in 261.57 s, 4
-    min 21 s, on a branch of it an hour later at another load; 5 min 20 s in
-    #926's Report and 7 min 21 s in #973's: it grows with the suite and moves with
-    the machine's load, so plan for 8).
+    **The full suite takes 5 to 20 minutes; plan for 20** (`-n auto` on an
+    18-core Mac: the Reports of #1056 to #1153 since 2026-12-18 give 276 s as
+    the shortest and, since 2026-12-22, 873 s to 1042 s; 1101 s, 18 min 20 s, on
+    `main` on 2026-12-24 beside two `/ui-check` runs. It grows with the suite and
+    moves with the machine's load, other sessions' runs included). **Slow is not
+    stuck**: the end can be silent for minutes, one worker finishing while the
+    others idle, and the tail grows by a few bytes per 100 s (#1111, #1113).
     **A foreground call ends, whatever it is doing, at 120 s, or at 180 s when
     it carries an explicit `timeout`: the harness then moves it to the
     background** (measured 2026-12-17: a 150 s call with no `timeout`, a 200 s
@@ -184,12 +185,16 @@ them if it is not the one you run on.
     pytest-run.txt --every 5 --timeout 100`. Exit 0 and the summary line: the
     suite passed. Exit 1: it failed or errored (its summary line says how).
     Exit 2 and a line that starts `log ...: still`: it is not over, call it
-    again (about five calls for 8 minutes, not a hundred `tail` calls, #988). A
-    log whose size is the same in two calls in a row is a run that died and has
-    no summary line to wait for: say so, never a third call. No Monitor (an
-    event is delivered only between calls, #547), no `pgrep -f` (it matches its
-    own command line and never ends: write `[p]ytest`, #732) and no `timeout`
-    command (the macOS sandbox has none, #716).
+    again (about twelve calls for 20 minutes, not a hundred `tail` calls, #988).
+    A log whose size is the same in two calls in a row is silent, not yet dead:
+    run `lsof pytest-run.txt` once (macOS and Linux; on Windows `Get-CimInstance
+    Win32_Process -Filter "Name='python.exe'"` and look for this worktree's
+    `.venv`). A `pytest` process still holds the file: it runs, go on calling.
+    Nothing does: the run died with no summary line to wait for: say so, no
+    further call. In Windows PowerShell 5.1 `>` writes UTF-16, which the wait
+    reads. No Monitor (an event is delivered only between calls, #547), no `pgrep
+    -f` (it matches its own command line and never ends: write `[p]ytest`, #732)
+    and no `timeout` command (the macOS sandbox has none, #716).
     **A run on GitHub** (CI, a repeat-test run) is waited for with the same
     bounded call: `python scripts/dev/wait_for_run.py <run-id> --every 30
     --timeout 100`, again while it exits 2 with a line that starts `run ...:
@@ -221,25 +226,33 @@ them if it is not the one you run on.
     count=50 -f os=<the job's os> -f python=<its python> -f mode=<parallel; serial
     for a wallclock test>`, the run found with `gh run list --workflow
     repeat-test.yml --branch <branch> --event workflow_dispatch --limit 1 --json
-    databaseId,url`, waited for with `python scripts/dev/wait_for_run.py <id>` in the
-    background, started again when it ends `still` (not in a lane: a subagent is not
-    woken by it, so start the run, put its URL in the Report under *Not verified* and
-    stop there). The
-    Report carries `<F> failed of <N>` with the run's URL. When the failure rate is
-    not known, the same run on `main` first (`--ref main`, the baseline): 0 of 50
-    after a fix says little when `main` also gives 0 of 50, and the Report says so.
-    A count that is not 0 is not a fix: `## Plan deviation`. The workflow runs only
-    once its file is on `main`.
+    databaseId,url`. A top-level session waits with `python
+    scripts/dev/wait_for_run.py <id>` in the background, started again when it ends
+    `still`. **In a lane** (a subagent is not woken by it) the `mode=parallel` run of
+    50 is waited for, with the bounded call of a run on GitHub above (`--every 30
+    --timeout 100`, again while `still`, 20 minutes at most): its test step took 4.5
+    to 6 min and the whole job 6 to 8 (2026-12-23, the walk of #1151), a macOS
+    runner queuing 10 min first that day. A `mode=serial` run (50 of the
+    `cells_live` walks: 37 to 46 min, 2026-12-14), a larger count, or a run still
+    `still` after 20 minutes is left: put its URL in the Report under *Not verified*
+    and go on. A job `cancelled` with no step run had no runner: `gh run rerun <id>
+    --failed` once. The Report carries `<F> failed of <N>` with the run's URL.
+    When the failure rate is not known, the same run on `main` first (`--ref
+    main`, the baseline): 0 of 50 after a fix says little when `main` also gives
+    0 of 50, and the Report says so. A count that is not 0 is not a fix: `## Plan
+    deviation`. The workflow runs only once its file is on `main`.
 11. **An `area: ui` issue only**: look at the page you changed, with
     **`/ui-check`** (`scripts/dev/ui_snap.py`, from the worktree's `.venv`,
     `--out` your scratchpad) **on both demo stands**, `demo-sample` and then
-    `--stand demo-zeiss` (the Zeiss-like one: 36 states and 20 of them, sixteen
-    named with their reason, #893, #868). Read the viewport PNGs of the states the
-    change touches and `summary.txt` of each; a server error line or a state
-    not reached that the skill does not list is a finding to fix or to put
-    in the Report. The tests build the page and
-    never open a session, so a handler that fails only in one passes them all
-    (FM-161). It never replaces a test: it is for looking.
+    `--stand demo-zeiss` (the Zeiss-like one: 23 of the 43 states reached, the
+    20 others named with their reason, #893, #868). A `demo-sample`
+    run takes 7 to 12 minutes and a `demo-zeiss` one 2 to 4: wait for each on its
+    `<out>/progress.log` (`/ui-check`, *Run*). Read the viewport PNGs of the
+    states the change touches and `summary.txt` of each, and compare the two `summary.txt` of before and after a change with
+    `scripts/dev/ui_compare.py`; a server error line or a state not reached that
+    the skill does not list is a finding to fix or to put in the Report. The
+    tests build the page and never open a session, so a handler that fails only
+    in one passes them all (FM-161). It never replaces a test: it is for looking.
 12. Run **`/adversarial-review $ARGUMENTS`**: cheap reviewer agents attack
     the change for its risk level, a verifier reproduces or refutes each
     finding, and you fix what is confirmed and in scope. Re-run step 10.

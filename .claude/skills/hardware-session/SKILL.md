@@ -376,8 +376,9 @@ only when that note ends on `Next: /hardware-session <stand> rehearse` (*Before*
    verdict of its own: it is the session's translation.
 4. **The tool half**, through the page, as `/ui-check` drives it: `scripts/dev/ui_snap.py
    --stand <the profile>`, once, in the background with its output in a file, and
-   waited for with the bounded call of `/develop` step 10. It takes about 12 minutes:
-   start it first and read the CLI lines while it runs. Each tool step of the checklist
+   waited for with the bounded call of `/develop` step 10 on its
+   `<out>/progress.log` (`/ui-check`, *Run*). It takes about 12 minutes: start it
+   first and read the CLI lines while it runs. Each tool step of the checklist
    is matched to the state that does it. A step that no state reaches is walked by a
    Playwright script written for the occasion in the scratchpad, with `ui_snap.py`'s
    helpers, and **its text is quoted in the post**, so that the lead reads what was

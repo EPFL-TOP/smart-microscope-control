@@ -1935,6 +1935,8 @@ def test_a_missing_browser_says_what_to_run(snap) -> None:
     assert hint is not None
     assert "python -m playwright install chromium" in hint
     assert "--with-deps" in hint
+    # An install from a worktree into the shared cache removes the build the others use (#1155).
+    assert "PLAYWRIGHT_BROWSERS_PATH" in hint
     assert snap.browser_hint("BrowserType.launch: Target closed") is None
 
 
@@ -2217,7 +2219,7 @@ def _output_names(snap) -> list[str]:
         for suffix in (".png", "-full.png", "-FAILED.png")
     ]
     logs = ["server.log", "tool-server.log", "tool-dry-server.log", "chain.log"]
-    return [*names, "summary.txt", *logs]
+    return [*names, "summary.txt", "progress.log", *logs]
 
 
 def test_clear_outputs_removes_every_fixed_name_and_nothing_else(
@@ -3220,6 +3222,7 @@ def test_a_short_page_state_connects_forgets_the_outcome_shrinks_then_opens_its_
 
 def test_a_short_page_state_puts_the_runs_viewport_back_after_its_photograph(
     snap,
+    tmp_path,
 ) -> None:
     page = MagicMock()
     snap._after_short(page, SimpleNamespace(viewport=(1600, 1000)))
@@ -3232,7 +3235,7 @@ def test_a_short_page_state_puts_the_runs_viewport_back_after_its_photograph(
         f"resize:{size['height']}"
     )
     drive_page.screenshot.side_effect = lambda **kw: order.append(Path(kw["path"]).name)
-    _drive(snap, Path("."), drive_page, lambda steps: None)
+    _drive(snap, tmp_path, drive_page, lambda steps: None)
     first = order.index("stand-620.png")
     assert order[first - 1] == "resize:620"
     assert order[first : first + 3] == [
@@ -10135,3 +10138,154 @@ def test_the_visited_state_ticks_a_card_in_each_well_presses_next_and_reads_wher
         ("line of the visit", "B2_1: 1 of 2, to image"),
         ("line over the sheet", "2 of 6 ticked: images them"),
     ]
+
+
+# --- a run says where it is (#1155) ------------------------------------------
+
+
+def _progress_lines(out: Path) -> list[str]:
+    log = out / "progress.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+
+def _as_lines(records: list[Any]) -> list[str]:
+    return [
+        f"{r.name}: reached" if r.reached else f"{r.name}: not reached: {r.reason}"
+        for r in records
+    ]
+
+
+def test_each_bench_state_is_a_line_of_progress_log_before_the_next_is_read(
+    snap, tmp_path
+) -> None:
+    """A run takes about twelve minutes and its output stayed empty to the end (#1155)."""
+    page = _fake_page()
+    before: dict[str, int] = {}
+    page.screenshot.side_effect = lambda **kw: before.__setitem__(
+        Path(kw["path"]).name, len(_progress_lines(tmp_path))
+    )
+    records, _, _ = _drive(snap, tmp_path, page, lambda steps: None)
+    assert _progress_lines(tmp_path) == _as_lines(records)
+    reached = [(i, r.name) for i, r in enumerate(records) if r.reached]
+    assert len(reached) > 5
+    # When state i is photographed, the log holds exactly the i states that ended.
+    assert [before[f"{name}.png"] for _, name in reached] == [i for i, _ in reached]
+
+
+def test_a_bench_state_that_fails_or_cannot_be_reached_is_a_line_too(
+    snap, tmp_path
+) -> None:
+    page = _fake_page(fails_on_fill=True)
+    context = MagicMock()
+    context.new_page.return_value = page
+    records, _, _ = snap.drive(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[
+            snap.StatePlan("empty", False, "no page to draw"),
+            snap.StatePlan("wells-selected", True),
+        ],
+        stand_name="demo-sample",
+        results=True,
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert [r.reached for r in records] == [False, False]
+    assert _progress_lines(tmp_path) == _as_lines(records)
+
+
+def test_every_tool_state_is_a_line_reached_or_not(snap, monkeypatch, tmp_path) -> None:
+    context = MagicMock()
+    context.new_page.return_value = _fake_page()
+
+    def fails(page: Any, stand: Any) -> list:
+        raise snap.ChainFailedError("the plate list was not found")
+
+    monkeypatch.setattr(
+        snap,
+        "TOOL_ACTIONS",
+        {"tool-focus-enlarged": fails, "tool-closed": lambda page, stand: []},
+    )
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[
+            snap.StatePlan("tool-closed", True),
+            snap.StatePlan("tool-focus-enlarged", True),
+            snap.StatePlan("tool-ask-plane", True),
+            snap.StatePlan("tool-lacks", False, "nothing lacks"),
+        ],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert [r.reached for r in records] == [True, False, False, False]
+    assert _progress_lines(tmp_path) == _as_lines(records)
+
+
+def test_the_states_of_a_server_that_never_serves_are_lines_of_progress_log(
+    snap, monkeypatch, tmp_path
+) -> None:
+    _serve_all(snap, monkeypatch, tmp_path, tool_failure="the server exited 2")
+    lines = _progress_lines(tmp_path / "out")
+    for name in snap.TOOL_SCAN_STATES:
+        assert f"{name}: not reached: the server exited 2" in lines
+    assert lines[-1].startswith("ui-check: ")
+    assert "states reached; server: " in lines[-1]
+
+
+def test_a_progress_log_that_cannot_be_written_is_a_note_and_the_run_goes_on(
+    snap, tmp_path, capsys
+) -> None:
+    (tmp_path / "progress.log").mkdir()  # a directory takes no line, on any system
+    snap._progress(tmp_path, "empty: reached")
+    said = capsys.readouterr().out
+    assert "empty: reached" in said
+    assert "note: could not write" in said
+
+
+def test_a_reason_of_several_lines_is_one_line_of_progress_log(snap, tmp_path) -> None:
+    # The wait reads the last line: a reason split over two would be read as its tail.
+    snap._progress(tmp_path, "tool-choice: not reached: a\nb\r\nc")
+    assert _progress_lines(tmp_path) == ["tool-choice: not reached: a b c"]
+
+
+@pytest.mark.parametrize(
+    ("ends", "code"),
+    [
+        (0, 0),
+        (3, 3),
+        (KeyboardInterrupt(), 130),
+        (RuntimeError("boom"), 1),
+        (SystemExit(1), 1),
+    ],
+    ids=["clean", "to-read", "ctrl-c", "error", "no-playwright"],
+)
+def test_a_run_ends_its_progress_log_with_its_exit_code(
+    snap, monkeypatch, tmp_path, ends, code
+) -> None:
+    """``wait_for_run.py --log`` ends on this line, so a run that died says so too (#1155)."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "progress.log").write_text("ui-check: exit 0\n", encoding="utf-8")
+    monkeypatch.setattr(snap, "stand_profile", lambda name: Path("/p"))
+    monkeypatch.setattr(snap, "load_playwright", lambda: SimpleNamespace())
+
+    def session(*args: Any) -> int:
+        if isinstance(ends, BaseException):
+            raise ends
+        return ends
+
+    monkeypatch.setattr(snap, "_session", session)
+    before = signal.getsignal(signal.SIGINT)
+    argv = ["--stand", "demo", "--out", str(out)]
+    try:
+        if isinstance(ends, (RuntimeError, SystemExit)):
+            with pytest.raises(type(ends)):
+                snap.main(argv)
+        else:
+            assert snap.main(argv) == code
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert _progress_lines(out) == [f"ui-check: exit {code}"]

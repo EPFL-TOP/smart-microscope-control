@@ -36,9 +36,21 @@ It is **once per Playwright version**, not once per PC: each version wants its
 own chromium build, a fresh worktree's `.venv` may hold a newer Playwright than
 the cache was filled for, and the install then **removes the older build** from
 the shared cache, which breaks `/ui-check` in every worktree that still has the
-older Playwright (#410, #382). When the script says the browser is missing, run
-the install with that worktree's own `.venv/bin/python`, and expect another
-worktree to need it again.
+older Playwright (#410, #382).
+
+**So a worktree never installs into the shared cache** (#1155). When the script
+says the browser is missing in a worktree, install into a folder of that
+worktree, and give the same `PLAYWRIGHT_BROWSERS_PATH` to **each later run**
+there (a variable does not last from one call to the next):
+
+```text
+env PLAYWRIGHT_BROWSERS_PATH=<worktree>/.venv/ms-playwright .venv/bin/python -m playwright install chromium
+env PLAYWRIGHT_BROWSERS_PATH=<worktree>/.venv/ms-playwright .venv/bin/python scripts/dev/ui_snap.py --out <scratchpad>/ui-check
+```
+
+(PowerShell: `$env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\.venv\ms-playwright"`
+before both.) The folder goes with the worktree. A run that finds its browser in
+the shared cache needs none of this: run first, install only when it says so.
 
 On a bare Linux add `--with-deps` to the second command. The script says what to run
 when the package or the browser is missing, and does not start a server before it
@@ -99,6 +111,19 @@ showed the same; the PNGs of both are read all the same.
 .venv/bin/python scripts/dev/ui_snap.py --out <scratchpad>/ui-check
 ```
 
+**Waiting for it** (a foreground call ends at 120 s, and a subagent is not woken
+by a background command): `rm -f <out>/progress.log` (the script removes it too,
+but a wait started before that would read the old end line), start the run with
+`run_in_background`, and wait with `python scripts/dev/wait_for_run.py --log
+<out>/progress.log --every 5 --timeout 100`, again while it says `still`. The
+script writes one line there as each state ends and, last, `ui-check: exit
+<code>`: the wait exits 0 for code 0 only, so a run that names a state not
+reached (exit 3, below) ends the wait with exit 1, under the line that counts the
+states. A silent two minutes is not a hang (the longest silence of two
+`demo-sample` runs of 2026-12-24 was 116 s, before `tool-marks`, while the third
+server walks the recipe to its marks): `pgrep -fl "ui_snap[.]py"` says whether it
+still runs.
+
 (Windows: `.venv\Scripts\python`.) About 12 minutes on macOS for `demo-sample` (the 43 states, 42 reached; on 2026-12-21 #1074's three editor states add about half a minute after the choice; under 12 minutes with #1068's `tool-mark-visited` and #1067's `tool-mark-driven`, which add a few seconds each to the time-lapse server; the one of #868 adding nothing there, the two of #1042 adding a few seconds each beside the walk, the two of #1056 a few seconds each as well: they press two buttons on the choice the previous state left; with the time-lapse server's walk of about 1 minute added on 2026-12-15;
 measured on 2026-12-14: the choice states wait for the recipe to go from the map to the question of the
 fields, about two minutes, and `tool-choice-band` for a second choice; 205 s with 29 states on
@@ -114,9 +139,9 @@ parameter: there is no `--profile`, because the page can move a stage, and the s
 `demo-sample`, `demo`, `demo-zeiss`, `demo-sample-rough` and `demo-zeiss-rough`, the repository's own files (a `.cfg` only where every device it
 loads is a fake's: `[fake_mtb]` and `[sample]` in the profile, the `.cfg` beside it), and the bench always
 with `--dry-run`.
-The twenty-six `tool-*` states (the operator's tool at `/`) are served by **three more servers**, one
+The 26 `tool-*` states (the operator's tool at `/`) are served by **three more servers**, one
 after the other, each on a port of its own, with its own run document and stand data (never the
-developer's). After the bench's seventeen, on the stand that images a sample **and whose first
+developer's). After the bench's 17, on the stand that images a sample **and whose first
 recipe can run** (`demo-sample`; on `demo-zeiss` that recipe is refused, #868, so this server is
 not started and its states are named, while the third one is, for the time-lapse recipe is not
 refused there, #1067; m5 §30.8 D22, #888): a **server without `--dry-run`** (the repository's profile by its
@@ -204,7 +229,7 @@ clicks B2's mark (or its first circle) again (#1067, #1068). It adds about 1 min
 | `tool-mark-visited` | goes on from `tool-marks`, on the same third server (timelapse §4.4 D52, D53, #1068): the first card of each well is **ticked** where it is not yet (a click on the card's checkbox, `input[type=checkbox]`, then a poll for the line over the sheet to change), *Next* is pressed and a poll waits for the page's line `B2_1: 1 of 6, to image` (the stage went to the first object: `Go to a mark done in ...` follows). On `demo-sample` the two clicked marks are ticked already and no box is pressed (`boxes ticked by the walk: 0`). The photograph: the first object's circle **cyan and bracketed** (`[B2_1]`) on the mosaic, the other two amber, the first card with the border of the current one, two boxes ticked, the line over the sheet `2 of 6 ticked`, the button enabled (blue). `summary.txt` says `boxes ticked by the walk:`, `line of the visit:`, `line over the sheet:` and the well select. The parts: STOP, *Next*, the well select, the whole plate, the picture and the sheet's first card. Read it for the current object (the brackets and the border agree), the colours of the circles and the card under the picture in the window | `demo-sample`, `demo-zeiss` (#1068), after `tool-marks`; on `demo` named `not reached`, `NO_SAMPLE_TO_REGISTER` |
 | `tool-mark-driven` | goes on from `tool-marks`, on the same third server (timelapse §4.3 D44, #1067): the well select goes back to B2, ***Drive* (a click on a mark moves the stage there)** is pressed and read armed (`bk-active`), a rest of `SETTLE_MS` for the server to take the toggle (the page says nothing when Drive is armed, so there is no line to wait for; a click that reaches the server first unmarks the mark as with Drive off, `B2_1 removed`: the first run of #1067 found it, and the state now fails at once on that line), and the click on the picture is made at **the same point that placed B2's mark** (kept by `tool-marks`), then a **poll** (never a delay, FM-162) until the page says how the drive ended, the line `Go to a mark done ...` (the run's own outcome, which replaces `Going to B2_1`), and *Drive* has gone off again; a click that misses every mark leaves `Drive is on: click a mark to go to it` and fails the state at once, and a drive that ends stopped or failed fails it with the page's words. The photograph: the marks screen after the drive: *Drive* off, the well select on B2, the whole plate and the mosaic with B2's circle. `summary.txt` says `Drive after the press:` (`armed`), `Drive after the click:` (`disarmed`), `line after the click on B2's mark:` (the outcome line), the *Chosen: go on* button, `right view:`, `well select:`, `cards in the sheet:` and `line over the sheet:`. On `demo-zeiss` there is no kept click (the marks were proposed, not clicked), so the click is made on **the first circle of the mosaic**, at the place BokehJS draws it (`_first_spot_offset`, `spot_offset`). On `demo-zeiss-rough` it is named `not reached`: the drive is refused while Z's frame is in doubt (#1096). The parts: STOP, *Drive*, the well select, the whole plate and the picture. Read it for the line that says the stage went to the mark: that line and the picture are what an operator reads | `demo-sample`, `demo-zeiss` (#1067), after `tool-marks`; on `demo` named `not reached`, `NO_SAMPLE_TO_REGISTER` |
 
-The nine dry-run tool states (`tool-closed` to `tool-dry-end`) are one page walked in order on one server:
+The 11 dry-run tool states (`tool-closed` to `tool-dry-end`) are one page walked in order on one server:
 a state that goes on from another (`tool-folder-refused`, `tool-folder-used` and `tool-focus` from `tool-wells`, `tool-focus-short`, `tool-focus-condenser` and `tool-dry-end` from `tool-focus`) is
 named `not reached: needs <state>` when that one was not reached, and the others stand alone, so that a
 failed `tool-closed-short` does not stop `tool-wells`. On `--stand demo` the seven that go on from *Connect the
@@ -300,11 +325,17 @@ the script reads.
    state the change touches. Start here. `<state>-full.png` is the whole page and is
    shown too small to read: use it for the part below the fold only.
 3. **`summary.txt`** for what a PNG cannot give: the strip, the outcome, the
-   checklist and the result cards as text, the step shown (`step:`, the button of the class `smc-step-shown`; with the expert view on, none is), what is on screen (`on screen:` says for the strip's STOP, the step bar, the map, the image and the last control of the drive bar whether each is wholly in the viewport and where; for `stand-620`, `plate-620` and `stand-failed-620` it says it for STOP, the step bar, the screen's title and its first action (and the two Stand states for the **first line** of their calibration pane, `calibration numbers, first line` or `calibration failed, first line`, then the seed they ran: `calibration seed:` or `failing calibration seed:`), and for `wells-laid-out`, `wells-timed`, `scanned` and `results-all` for the frame's parts and the screen's title and its first action; `wells-timed` also says `time (autofocus default|off|required):`, the Wells screen's `Time` line read under each mode, `scanned` says `progress:` and `result:`, the progress lines and the result line, and `results-all` says `row <name>:` for each of the five rows, then `chain:` and `files:`; the twenty-two `tool-*` states say it for the header's STOP, the screen's button, its figures (the **drawn** ones: the page holds the plate map hidden on the focus screen), **Z +1**, **Lock the autofocus**, the folder row and its line, or the done line and the written line, as the table says (`tool-shift` and `tool-shift-620` say it for the choice's left column, the switch, the edge select and the toggle of the image's bar, the picture, the legend, the edge's words and the hint), and the eleven dry-run ones add `button:` (the tool's one button as the page draws it; on the dry run's end the done screen's own *Start a new plate*, said to be the screen's own and not the recipe's, #910; `none` on `tool-lacks`, whose card offers no button, #868); **every `tool-*` state** says `page width: <scrollWidth> of <innerWidth>` (the document's width against the window's, read before the state's own after-hook: `1280 of 1280` is a page that fits, a larger first number is a page wider than its window, a finding, m5 §38 D1.5, #1072's F1) and `rail: <words>` (the header's rail, `Step 9 of 17: The focus map at Nikon 10X S Fluor`, `From the plate to the NIS list: 17 steps` before the first press, `Done: 17 of 17 steps`, or `not on the page`; the PNG shows its bar), `rail time: <words>` (the time left on the rail's bar line, `about 17 min left (last run: 2 wells)` or `time left not known yet`, `none` on the done screen, `not on the page`; the times behind it are **made up for the picture** by the scan server's seed, `ui_snap_dark.py seed`, so a time on the simulated stand says nothing of a real run, and the states of the other servers read `time left not known yet` since no run of theirs is kept, m5 §40.4) and `tab title: <title>` (`smc: working`, `smc: waiting for you`, `smc: stopped` or `smc: done`; `Panel Application` would be a `TurnNotice` that did not run); **every** state ends its `on screen:` lines with `offsets block: shown`, `hidden`, `not on this screen` or `?` (the browser refused the read), from the block's *Measure the offsets* button counted with the hidden ones: `hidden` is the block on a screen that draws it while the page does not offer it, `not on this screen` a screen that does not draw it at all (Panel draws only the screen shown), and the dry-run states of the Plate and expert screens are `hidden`: a `shown` there would be the regression, m5 §18.6 D23; never an assertion, read it), the Wells box, how the
+   checklist and the result cards as text, the step shown (`step:`, the button of the class `smc-step-shown`; with the expert view on, none is), what is on screen (`on screen:` says for the strip's STOP, the step bar, the map, the image and the last control of the drive bar whether each is wholly in the viewport and where; for `stand-620`, `plate-620` and `stand-failed-620` it says it for STOP, the step bar, the screen's title and its first action (and the two Stand states for the **first line** of their calibration pane, `calibration numbers, first line` or `calibration failed, first line`, then the seed they ran: `calibration seed:` or `failing calibration seed:`), and for `wells-laid-out`, `wells-timed`, `scanned` and `results-all` for the frame's parts and the screen's title and its first action; `wells-timed` also says `time (autofocus default|off|required):`, the Wells screen's `Time` line read under each mode, `scanned` says `progress:` and `result:`, the progress lines and the result line, and `results-all` says `row <name>:` for each of the five rows, then `chain:` and `files:`; the `tool-*` states say it for the header's STOP, the screen's button, its figures (the **drawn** ones: the page holds the plate map hidden on the focus screen), **Z +1**, **Lock the autofocus**, the folder row and its line, or the done line and the written line, as the table says (`tool-shift` and `tool-shift-620` say it for the choice's left column, the switch, the edge select and the toggle of the image's bar, the picture, the legend, the edge's words and the hint), and the 11 dry-run ones add `button:` (the tool's one button as the page draws it; on the dry run's end the done screen's own *Start a new plate*, said to be the screen's own and not the recipe's, #910; `none` on `tool-lacks`, whose card offers no button, #868); **every `tool-*` state** says `page width: <scrollWidth> of <innerWidth>` (the document's width against the window's, read before the state's own after-hook: `1280 of 1280` is a page that fits, a larger first number is a page wider than its window, a finding, m5 §38 D1.5, #1072's F1) and `rail: <words>` (the header's rail, `Step 9 of 17: The focus map at Nikon 10X S Fluor`, `From the plate to the NIS list: 17 steps` before the first press, `Done: 17 of 17 steps`, or `not on the page`; the PNG shows its bar), `rail time: <words>` (the time left on the rail's bar line, `about 17 min left (last run: 2 wells)` or `time left not known yet`, `none` on the done screen, `not on the page`; the times behind it are **made up for the picture** by the scan server's seed, `ui_snap_dark.py seed`, so a time on the simulated stand says nothing of a real run, and the states of the other servers read `time left not known yet` since no run of theirs is kept, m5 §40.4) and `tab title: <title>` (`smc: working`, `smc: waiting for you`, `smc: stopped` or `smc: done`; `Panel Application` would be a `TurnNotice` that did not run); **every** state ends its `on screen:` lines with `offsets block: shown`, `hidden`, `not on this screen` or `?` (the browser refused the read), from the block's *Measure the offsets* button counted with the hidden ones: `hidden` is the block on a screen that draws it while the page does not offer it, `not on this screen` a screen that does not draw it at all (Panel draws only the screen shown), and the dry-run states of the Plate and expert screens are `hidden`: a `shown` there would be the regression, m5 §18.6 D23; never an assertion, read it), the Wells box, how the
    server stopped, the server's error lines and the browser's. The map and the image
    are **canvas**: they are in the PNGs only.
 4. **`server.log`** (the server's stdout and stderr as it wrote them) when the
    summary counts `server errors`, and `chain.log` when a step failed.
+5. **Before and after a change**, or two stands: `python scripts/dev/ui_compare.py
+   <before>/summary.txt <after>/summary.txt` (`--texts` for the text panes too):
+   the states whose reached changed, and the lines of each state that differ, with
+   paths, dates, times and free disk masked. Exit 0 no difference, 1 a
+   difference, 2 a file it cannot read. It compares what the two files say; the
+   PNGs are still to be looked at.
 
 ## Cite a finding
 
@@ -385,7 +416,7 @@ would not choose) is reported as what it shows, not as a defect.
   `demo-sample`'s or `demo-zeiss`'s (or their rough copies'), and `tool-marks` on `demo-zeiss-rough` presses the page's arrows to find the plate (at most 20 mm on a fake stage); the dry-run `tool-*` states press its one button, *Live*, *Set condenser* and, in the two
   folder states, *Use this folder* with a folder typed, in dry run, where the stage does not move: the folder it
   writes is a folder of the run's own scratch directory, never a folder of the developer's); start the page on any
-  other stand, or without `--dry-run` (the exceptions: the first tool server, of the two scan
+  other stand, or without `--dry-run` (the exceptions: the first tool server, of the 12 scan
   `tool-*` states, and below, a simulated stand in a live walk where the owner wants the Run
   buttons pressed); run two sessions on the same page.
 - Compare a PNG with another, or put one in a test.
@@ -471,9 +502,8 @@ window, Live, Drive).
 3. **It opens `http://localhost:<port>/bench`**, the plate page (the bench), as the
    command prints it: the websocket accepts `localhost` only, not `127.0.0.1`. The
    operator's tool is at `http://localhost:<port>/` (`docs/ui/tool.md`); `ui_snap.py`
-   walks twenty-six states of it (`tool-focus-enlarged`, `tool-ask-plane`, `tool-going-scan`, `tool-well-mosaic`, `tool-going-offline`, `tool-choice`, `tool-choice-band`, `tool-shift`, `tool-shift-620`, `tool-edit`, `tool-edit-moved` and `tool-edit-620` on a simulated stand,
-   `tool-closed`, `tool-closed-short`, `tool-wells`, `tool-folder-refused`, `tool-folder-used`, `tool-focus`, `tool-focus-short`, `tool-focus-condenser` and `tool-dry-end` in dry run,
-   see the table above), so a live walk of the tool starts from what they photograph.
+   walks 26 states of it (the table's `tool-*` rows, on a simulated stand
+   and in dry run), so a live walk of the tool starts from what they photograph.
 4. **It drives the page with the MCP's own tools.** What can be inspected: buttons,
    inputs, selects, tabs and the `pre` text panes, in Panel's shadow DOM (whether
    Claude in Chrome's page snapshot does not pierce it; see above). What cannot: the plate map and

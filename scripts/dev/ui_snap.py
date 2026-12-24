@@ -114,6 +114,11 @@ the tab's title says whose turn it is. ``tool-folder-refused`` presses the sugge
 the refusal draws (``suggestion button:``, ``suggestion pressed:``), and ``tool-lacks`` reads the
 closing step of the card that names the recipe to choose instead.
 
+A run takes about twelve minutes. Each state is a line as it ends, on stdout and in
+``<out>/progress.log``, and the last line is ``ui-check: exit <code>``: a session waits for it with
+``wait_for_run.py --log <out>/progress.log``. Two runs of one commit's ``summary.txt`` are compared
+with ``ui_compare.py``.
+
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
 served); 2 refused (the guard, or a bad option); 3 the PNGs are written and
@@ -762,6 +767,13 @@ TOOL_FIELDS_TITLE_PART = "fields and their route"
 TOOL_SERVER_LOG = "tool-server.log"
 TOOL_DRY_SERVER_LOG = "tool-dry-server.log"
 TOOL_LAPSE_SERVER_LOG = "tool-lapse-server.log"
+#: The file in ``--out`` that a session waits on (``wait_for_run.py --log``): a line per state as
+#: it ends and, last, ``ui-check: exit <code>``. A run takes about twelve minutes and said nothing
+#: until its end, so a wait could only say ``still`` (#1025, #1067, #1113). The script writes the
+#: file itself: no shell redirect, which PowerShell 5.1 would write as UTF-16.
+PROGRESS_LOG = "progress.log"
+#: The last line of every run that passed the guard; ``wait_for_run.py`` matches it.
+END_LINE = "ui-check: exit {code}"
 #: The plate screen's recipe select (``tool_page.RECIPE_SELECT_NAME``, which a test pins this to)
 #: and the titles of the two recipes it offers (``PLATE_TO_NIS.title`` and
 #: ``PLATE_TO_TIMELAPSE.title``, pinned the same way): the control is found by its class name and
@@ -1421,7 +1433,9 @@ def browser_hint(message: str) -> str | None:
         return None
     return (
         "the browser is not installed: run: python -m playwright install chromium "
-        "(on Linux add --with-deps)"
+        "(on Linux add --with-deps). In a git worktree set PLAYWRIGHT_BROWSERS_PATH to a "
+        "folder of its own first, on the install and on each run, or the install removes "
+        "the build the other worktrees use (/ui-check, 'Once per PC')"
     )
 
 
@@ -3026,6 +3040,7 @@ def clear_outputs(out: Path) -> None:
             _remove(path)
     for name in (
         "summary.txt",
+        PROGRESS_LOG,
         "server.log",
         TOOL_SERVER_LOG,
         TOOL_DRY_SERVER_LOG,
@@ -3074,7 +3089,7 @@ def drive(
     while remaining:
         plan = remaining.pop(0)
         if not plan.reachable:
-            records.append(StateRecord(plan.name, False, plan.reason))
+            records.append(_noted(out, StateRecord(plan.name, False, plan.reason)))
             continue
         try:
             # An action may hand back what it read and the photograph cannot show
@@ -3114,7 +3129,7 @@ def drive(
             if plan.name == "well-framed":
                 with contextlib.suppress(pw.Error):
                     _whole_plate_if_framed(page)
-            records.append(StateRecord(plan.name, False, reason))
+            records.append(_noted(out, StateRecord(plan.name, False, reason)))
             if isinstance(exc, ChainFailedError) and plan.name == "after-density":
                 later = plan_states(stand_name, results=results, chain_failure=reason)
                 # The tool's states are walked on their own server (``drive_tool``).
@@ -3123,15 +3138,18 @@ def drive(
                 ]
             continue
         records.append(
-            StateRecord(
-                plan.name,
-                True,
-                None,
-                step,
-                wells,
-                texts,
-                on_screen,
-                state_facts(plan.name, texts, readings),
+            _noted(
+                out,
+                StateRecord(
+                    plan.name,
+                    True,
+                    None,
+                    step,
+                    wells,
+                    texts,
+                    on_screen,
+                    state_facts(plan.name, texts, readings),
+                ),
             )
         )
     return records, errors, warnings
@@ -5806,11 +5824,11 @@ def drive_tool(
     reached: set[str] = set()
     for plan in plans:
         if not plan.reachable:
-            records.append(StateRecord(plan.name, False, plan.reason))
+            records.append(_noted(out, StateRecord(plan.name, False, plan.reason)))
             continue
         needs = TOOL_NEEDS.get(plan.name)
         if needs is not None and needs not in reached:
-            records.append(StateRecord(plan.name, False, f"needs {needs}"))
+            records.append(_noted(out, StateRecord(plan.name, False, f"needs {needs}")))
             continue
         try:
             readings = list(TOOL_ACTIONS[plan.name](page, stand) or [])
@@ -5838,19 +5856,22 @@ def drive_tool(
             if plan.name in TOOL_SHORT_STATES:
                 with contextlib.suppress(pw.Error):
                     _after_short(page, stand)
-            records.append(StateRecord(plan.name, False, reason))
+            records.append(_noted(out, StateRecord(plan.name, False, reason)))
             continue
         reached.add(plan.name)
         records.append(
-            StateRecord(
-                plan.name,
-                True,
-                None,
-                step,
-                wells,
-                texts,
-                on_screen,
-                state_facts(plan.name, texts, readings),
+            _noted(
+                out,
+                StateRecord(
+                    plan.name,
+                    True,
+                    None,
+                    step,
+                    wells,
+                    texts,
+                    on_screen,
+                    state_facts(plan.name, texts, readings),
+                ),
             )
         )
     # The scan server's last act: the recipe goes on after the map by itself, so a STOP stands
@@ -5926,6 +5947,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _say(text: str = "") -> None:
     print(text, flush=True)
+
+
+def _progress(out: Path, text: str) -> None:
+    """Say ``text`` on stdout and keep it in ``<out>/progress.log``, as one line.
+
+    A file that will not take the line (Windows holds it for a viewer, FM-24) is a note and
+    the run goes on: the state is read from ``summary.txt``, and the wait from the last line.
+    """
+    line = " ".join(text.splitlines())
+    _say(line)
+    try:
+        with (out / PROGRESS_LOG).open("a", encoding="utf-8") as log:
+            log.write(line + "\n")
+    except OSError as exc:
+        _say(f"note: could not write {out / PROGRESS_LOG} ({exc})")
+
+
+def _noted(out: Path, record: StateRecord) -> StateRecord:
+    """``record``, said as a line of progress where its state ends, so that a wait sees it."""
+    said = "reached" if record.reached else f"not reached: {record.reason}"
+    _progress(out, f"{record.name}: {said}")
+    return record
 
 
 def _remove_work(work: Path, keep: bool) -> None:
@@ -6032,6 +6075,7 @@ def _serve_and_drive(
             outcome = stop_server(server)
     server_log = _read_log(log)
     if failure is not None:
+        _progress(out, f"ui-check: {_first_line(failure)}")
         print(f"error: {failure}", file=sys.stderr)
         print(f"server: {outcome.text}", file=sys.stderr)
         return 1
@@ -6093,11 +6137,6 @@ def _serve_and_drive(
         encoding="utf-8",
     )
     code = exit_code(records, outcome, errors, browser_errors)
-    for record in records:
-        if record.reached:
-            _say(f"{record.name}: reached")
-        else:
-            _say(f"{record.name}: not reached: {record.reason}")
     for name in STATE_NAMES:
         for path in _outputs(out, name):
             if path.is_file():
@@ -6113,18 +6152,21 @@ def _serve_and_drive(
         if path.is_file():
             _say(str(path))
     reached = sum(1 for record in records if record.reached)
-    _say(
+    _progress(
+        out,
         f"ui-check: {reached} of {len(records)} states reached; server: {outcome.text}; "
         f"{len(errors)} server error line(s); {len(browser_errors)} browser error(s); "
-        + ("nothing to read" if code == 0 else "read summary.txt and the PNGs")
+        + ("nothing to read" if code == 0 else "read summary.txt and the PNGs"),
     )
     return code
 
 
-def _not_reached(plans: Sequence[StatePlan], reason: str) -> list[StateRecord]:
+def _not_reached(
+    plans: Sequence[StatePlan], reason: str, out: Path
+) -> list[StateRecord]:
     """Each plan as a record not reached: its own reason when it was not reachable, else ``reason``."""
     return [
-        StateRecord(p.name, False, p.reason if not p.reachable else reason)
+        _noted(out, StateRecord(p.name, False, p.reason if not p.reachable else reason))
         for p in plans
     ]
 
@@ -6153,7 +6195,7 @@ def _serve_tool(
     ends the run.
     """
     if not any(p.reachable for p in plans):
-        return _not_reached(plans, ""), [], Counter(), None
+        return _not_reached(plans, "", out), [], Counter(), None
     tool_work = work / ("tool-dry" if dry_run else "tool-lapse" if lapse else "tool")
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
@@ -6170,7 +6212,7 @@ def _serve_tool(
             # The wells' embryos are on the mosaics only when the wells are scanned whole (D54).
             profile = embryo_profile(profile, tool_work)
     except ChainFailedError as exc:
-        return _not_reached(plans, exc.args[0]), [], Counter(), None
+        return _not_reached(plans, exc.args[0], out), [], Counter(), None
     stand = Stand(
         sys.executable,
         profile,
@@ -6193,7 +6235,7 @@ def _serve_tool(
                 stand.run_chain([CALIBRATION_STEP])
         except ChainFailedError as exc:
             reason = f"the tool's calibration seed failed: {exc.args[0]}"
-            return _not_reached(plans, reason), [], Counter(), None
+            return _not_reached(plans, reason, out), [], Counter(), None
     port = free_port()
     log = out / (
         TOOL_DRY_SERVER_LOG
@@ -6240,7 +6282,8 @@ def _serve_tool(
         finally:
             outcome = stop_server(server)
     if failure is not None:
-        return _not_reached(plans, _first_line(failure)), errors, warnings, outcome
+        records = _not_reached(plans, _first_line(failure), out)
+        return records, errors, warnings, outcome
     return records, errors, warnings, outcome
 
 
@@ -6267,18 +6310,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    pw = load_playwright()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     clear_outputs(out)
-    work = Path(tempfile.mkdtemp(prefix="smc-ui-check-"))
+    code = 1  # what an error that nothing catches ends the script with
+    work: Path | None = None
     try:
-        return _session(args, pw, profile, out, work)
+        pw = load_playwright()
+        work = Path(tempfile.mkdtemp(prefix="smc-ui-check-"))
+        code = _session(args, pw, profile, out, work)
     except KeyboardInterrupt:
         print("interrupted: the server was stopped", file=sys.stderr)
-        return 130
+        code = 130
     finally:
-        _remove_work(work, args.keep_work)
+        if work is not None:
+            _remove_work(work, args.keep_work)
+        _progress(out, END_LINE.format(code=code))
+    return code
 
 
 if __name__ == "__main__":
