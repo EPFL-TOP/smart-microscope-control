@@ -16272,7 +16272,8 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   reference here.) The step is a `Select` of `NUDGE_STEPS_UM = (2.0, 10.0, 50.0)`, default 10. A key or a click that
   arrives while a field's activity runs is **dropped, not queued**, and the time line says `BUSY` (`Still going to
   {name}`): a held arrow cannot pile up moves. *Amended by §39 D5: the step is a button group, since a focused
-  `Select` keeps the arrows.*
+  `Select` keeps the arrows. Amended by [timelapse §4.6](timelapse.md) D68: a focused checkbox keeps no key, and a focused
+  `Select` passes letters.*
 - **D10. What the two images show.** The 40x frame, titled `FIELD_TITLE` (`{name}, field {k} of {n} in {well}:
   {state}`, the state `as proposed`, `moved by ({dx:+.1f}, {dy:+.1f}) um`, `added` or `not a field`), with two
   overlays in the frame's pixels: **Others** (`outlines`, `OVERLAP_COLOUR = "#ff1744"`): every other field's
