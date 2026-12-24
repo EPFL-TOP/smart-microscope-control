@@ -6630,7 +6630,16 @@ class StandSession:
                 return f"{RUN_THE_RECIPE}: {text}"
             timeline = self._recipe_event(recipe, "started", step.key, name)
             at.action = name
-            self._publish_recipe(recipe, at, f"{name}…")
+            # m3 §34.10 D24: why the usable record the document holds is not taken, read once
+            # before the action, since the run replaces the record. Said on the line while it
+            # runs (the going screen draws that line, FM-381) and at the head of what it came to.
+            why = (
+                action.not_taken(facts)
+                if isinstance(action, Run) and action.not_taken is not None
+                else None
+            )
+            head = "" if why is None else f"{why}; "
+            self._publish_recipe(recipe, at, f"{head}{name}…")
             # The press's pairs go to the first action run, the position's ``Run``, and to
             # that run only (D90): the next resume runs with the recipe's pairs alone.
             pressed = redo and isinstance(action, Run)
@@ -6639,6 +6648,7 @@ class StandSession:
             how, outcome = self._recipe_action(
                 step, action, facts, timeline, loaded, event, extra=run_extra
             )
+            outcome = f"{head}{outcome}"
             timeline = self._recipe_event(
                 recipe, "ended", step.key, name, how=how, text=outcome
             )

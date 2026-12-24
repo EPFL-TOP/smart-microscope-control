@@ -14,7 +14,9 @@ droplets of the same frames put it at (+17, -38) µm: the wall is a soft dark ba
 (phase contrast) and a sharp edge further out at the 40× (DIC), so the two objectives do not
 see it at one place, and the difference of the two circles fitted to their walls is the
 difference of the imaging modes. A record written by that code (it has no `measured_from`)
-is **never applied** to a list: run `objective-shift` again.
+is **never applied** to a list: run `objective-shift` again. The recipe *From the plate to
+the NIS list* does so by itself when its shift step starts again on such a record, and says why
+while it measures (a step that already ended is not opened again).
 
 **The tool turns the turret over a loaded plate, once per edge.** It refuses to turn
 anything unless you give `confirm_turns=true`, on every stand: check that both objectives
@@ -88,7 +90,8 @@ image the cells' own plane.
 | no well measured, or wells that disagree | `done`, `shift_xy_um` none, `problem` says why: the list is written **not corrected** |
 
 A dry run, no `confirm_turns`, an objective not on the turret, a well not on the plate, a
-calibration missing or of another objective are refused before anything turns. A turn the
+calibration missing or of another objective, an origin whose pixel is finer than the target's
+are refused before anything turns. A turn the
 layer refuses, a turret that reads another label after it, a Z still moving, **a Z that
 does not come back** within 5 µm of that objective's first Z in the run, a move refused or
 a frame of another shape fail the run where it is: nothing is turned or moved back, and two
@@ -122,7 +125,7 @@ it draws no wall. The picture is the evidence that the shift coincides the textu
 
 | Parameter | Default | |
 |---|---|---|
-| `origin` | | the map's objective, by turret label; the one with the larger pixel (the 10×): the texture is cut from the target's frame and looked for in the origin's, which must be wider than the template, so a finer origin than the target gives each edge the problem *the origin's frame holds no placement of the target's texture* |
+| `origin` | | the map's objective, by turret label; the one with the larger pixel (the 10×): the texture is cut from the target's frame and looked for in the origin's, which must be wider than the template, so an origin whose calibrated pixel is below 0.95 of the target's is **refused before anything turns or moves** (two objectives of one magnification pass) |
 | `target` | | the scan's objective |
 | `wells` | | 1 to 4 wells, JSON list |
 | `sides` | `["+Y", "-X"]` | two stage directions, not opposite |

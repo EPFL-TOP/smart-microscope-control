@@ -84,7 +84,7 @@ from smc.plugins.objective_shift.algorithm import (
     fit_two_centres,
     plate_shift,
 )
-from smc.plugins.objective_shift.texture import texture_shift
+from smc.plugins.objective_shift.texture import finer_origin, texture_shift
 from smc.plugins.objectives import log_frame, plate_for_objective, shift_between
 from smc.plugins.plate_registration.algorithm import DIAMETER_TOLERANCE
 from smc.plugins.plate_walls.algorithm import (
@@ -280,13 +280,13 @@ class ObjectiveShiftPlugin:
         Raises:
             PluginRunError: A dry run, no ``confirm_turns``, a plate of square wells, an
                 objective not on the turret or both the same, a well not on the plate, a
-                calibration missing, doubled, of another objective or unfit, a walk too
-                long or leaving the soft limits, on Windows a run folder too long for the
-                frames, an autofocus that could not be switched off (nothing turned or
-                moved); or, the turret and the stage then where they were left: a turn the
-                layer refused, a turret that reads another label after it, a Z still
-                moving or not back within ``Z_RETURN_UM``, a move the layer refused, a
-                frame of another shape.
+                calibration missing, doubled, of another objective or unfit, an origin whose
+                pixel is finer than the target's, a walk too long or leaving the soft limits,
+                on Windows a run folder too long for the frames, an autofocus that could not
+                be switched off (nothing turned or moved); or, the turret and the stage
+                then where they were left: a turn the layer refused, a turret that reads
+                another label after it, a Z still moving or not back within ``Z_RETURN_UM``,
+                a move the layer refused, a frame of another shape.
             MicroscopeHaltedError, MotionStoppedError: The stand was stopped; the stage
                 and the turret are where they are.
             StopRequested: The operator stopped it; they are where they are.
@@ -369,6 +369,17 @@ class ObjectiveShiftPlugin:
             shape=shape,
             diameter_um=diameter_um,
         )
+        # The target's texture is looked for in the origin's frame, which cannot hold it when the
+        # origin's pixel is finer: refused here, not edge by edge after the turns and the walks.
+        finer = finer_origin(
+            calibrations[params.origin][0].pixel_size_um,
+            calibrations[params.target][0].pixel_size_um,
+        )
+        if finer is not None:
+            raise PluginRunError(
+                _NAME,
+                f"origin {params.origin}, target {params.target}: {finer}",
+            )
         limit_lines = check_soft_limits(
             _NAME, xy, refs, radius_um=radius_um, search_um=search_um
         )
