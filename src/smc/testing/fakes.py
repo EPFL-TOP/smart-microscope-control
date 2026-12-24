@@ -19,9 +19,11 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
   ``State`` and ``Label`` are properties; the dedicated calls
   (``setExposure``, ``setState``, ``getStateLabel``) read and write those
   same properties, so ``Properties`` and the capabilities never disagree.
-* **Motion is instant.** A device reads busy only while its label is in
-  ``busy_devices``, and ``stop()`` does not take it out: a stuck device
-  stays stuck (FM-17).
+* **Motion is instant**, but for an XY stage a test asked to travel
+  (``make_xy_travel``; the demo's XY crosses at 10 mm/s, m1 §8 D23). A device
+  reads busy while its label is in ``busy_devices`` or, for such a stage, until
+  it arrives. ``stop()`` does not take a label out of ``busy_devices``: a stuck
+  device stays stuck (FM-17).
 * **The Nikon quirk** (FM-12): with ``quirk_z_move_disables_autofocus``, a
   ``setPosition`` on the focus device switches continuous focus off, as
   moving the Z drive does with PFS on the Nikon stands. The demo keeps it on.
@@ -94,6 +96,7 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -123,6 +126,22 @@ _NO_AUTOFOCUS_OFFSET = "Error (code 43)"
 
 #: One preset's settings: ``(device, property, value)``, in the order applied.
 Settings = list[tuple[str, str, str]]
+
+#: The demo XY stage's speed property (mm/s), which an XY that travels gains.
+_VELOCITY = "Velocity"
+#: The least speed the demo holds, in mm/s: a set of 0, -1 or a text that is no
+#: number read back ``0.1000`` (measured 2026-12-24).
+_MIN_VELOCITY_MM_S = 0.1
+
+
+@dataclass(slots=True)
+class _Travel:
+    """The move of one XY stage that travels (``make_xy_travel``): from where, since when, for how long."""
+
+    clock: Callable[[], float]
+    start: tuple[float, float] = (0.0, 0.0)
+    began: float = 0.0
+    takes: float = 0.0  # seconds; 0 is a stage that reads its target
 
 
 @dataclass(slots=True)
@@ -256,6 +275,15 @@ class FakeCore:
       or a Z move switches it off; the one after locks as ever (session 10, a
       lock that never read locked, #1045 F19, #1070). Assumed shape: that the
       first switch-on is the one refused.
+    * ``make_xy_travel(label, *, velocity_mm_s=10.0, clock=time.monotonic)``: an
+      XY stage takes time to travel, as the demo's does (m1 §8 D23). It gains the
+      demo's writable ``Velocity`` (mm/s, read at each move, held at least 0.1);
+      a set goes in a straight line from where the stage reads, position reads
+      and snaps see the point on the line, ``deviceBusy`` is true until it
+      arrives, a new set starts from where it reads, and ``stop()`` holds it
+      there; a label in ``stop_refused`` raises and goes on to its target.
+      ``_xy[label]`` stays the target. Off until asked: ``demo_like()`` moves at
+      once.
     """
 
     def __init__(
@@ -349,6 +377,9 @@ class FakeCore:
             for d in self._devices.values()
             if d.type == DeviceType.XYStage
         }
+        #: XY stage label -> its move under way, for the stages that travel
+        #: (``make_xy_travel``); ``_xy`` keeps holding the target.
+        self._travel: dict[str, _Travel] = {}
         self._z: dict[str, float] = {
             d.label: 0.0 for d in self._devices.values() if d.type == DeviceType.Stage
         }
@@ -973,7 +1004,67 @@ class FakeCore:
             )
         self._locks_to_refuse = times
 
+    def make_xy_travel(
+        self,
+        label: str,
+        *,
+        velocity_mm_s: float = 10.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Make the XY stage ``label`` take time to travel, at a ``Velocity`` as the demo's has (m1 §8 D23).
+
+        ``demo_like()``'s XY has arrived when the call returns, so no scan over it
+        is ever caught in a move: a STOP in a rehearsal, or in ``/ui-check``'s
+        walk of the rough stand, lands after the scan has ended. The demo's XY
+        crosses at 10 mm/s and reads the point it is at (measured 2026-12-24:
+        a 30 000 µm move read 10 051 µm at 1.01 s, and ``stop()`` held it
+        there). This gives the stage the same property, mm/s, writable, read at
+        each set and held at least 0.1, so a caller that hurries the demo's stage
+        hurries this one the same way. A second call starts over: the stage reads
+        its target.
+
+        Args:
+            label: A loaded XY stage.
+            velocity_mm_s: The speed until ``Velocity`` is set; the demo's 10 mm/s.
+            clock: Seconds, monotonic; a test's own.
+
+        Raises:
+            RuntimeError: ``label`` names no loaded XY stage (MMCore's messages).
+            ValueError: ``velocity_mm_s`` is not a finite number above 0 (a
+                boolean is refused).
+        """
+        device = self._typed(label, DeviceType.XYStage)
+        if (
+            isinstance(velocity_mm_s, bool)
+            or not math.isfinite(velocity_mm_s)
+            or velocity_mm_s <= 0
+        ):
+            raise ValueError(
+                f"make_xy_travel: velocity_mm_s must be a finite number above 0, got "
+                f"{velocity_mm_s!r}"
+            )
+        speed = max(_MIN_VELOCITY_MM_S, float(velocity_mm_s))
+        device.properties[_VELOCITY] = FakeProperty(f"{speed:.4f}")
+        self._travel[label] = _Travel(clock)
+
     # --- helpers -------------------------------------------------------------
+
+    def _xy_now(self, label: str) -> tuple[float, float]:
+        """Where XY stage ``label`` reads: its target, or the point a travel is at."""
+        target = self._xy[label]
+        travel = self._travel.get(label)
+        if travel is None:
+            return target
+        elapsed = travel.clock() - travel.began
+        if travel.takes <= 0.0 or elapsed >= travel.takes:
+            return target
+        done = max(elapsed, 0.0) / travel.takes
+        (x0, y0), (x1, y1) = travel.start, target
+        return (x0 + (x1 - x0) * done, y0 + (y1 - y0) * done)
+
+    def _travelling(self, label: str) -> bool:
+        travel = self._travel.get(label)
+        return travel is not None and travel.clock() - travel.began < travel.takes
 
     def _record(self, name: str, *args: object) -> None:
         self.log.append(f"{name}({', '.join(map(repr, args))})")
@@ -1165,12 +1256,22 @@ class FakeCore:
         """``[x, y]`` of ``label``, or of the XY slot's device when omitted, as MMCore."""
         label = self._slot_label("xy_stage", label)
         self._typed(label, DeviceType.XYStage)
-        return list(self._xy[label])
+        return list(self._xy_now(label))
 
     def setXYPosition(self, label: str, x_um: float, y_um: float) -> None:
         self._record("setXYPosition", label, x_um, y_um)
         self._typed(label, DeviceType.XYStage)
-        self._xy[label] = (float(x_um), float(y_um))
+        target = (float(x_um), float(y_um))
+        travel = self._travel.get(label)
+        if travel is not None:
+            # From where it reads now, so read before the target is replaced; the
+            # speed is the one the property holds at this set.
+            travel.start = self._xy_now(label)
+            travel.began = travel.clock()
+            held = self._devices[label].properties[_VELOCITY].value
+            takes = math.dist(travel.start, target) / (_held_velocity(held) * 1000.0)
+            travel.takes = takes if math.isfinite(takes) else 0.0
+        self._xy[label] = target
 
     def getPosition(self, label: str | None = None) -> float:
         """The position of ``label``, or of the focus slot's device when omitted."""
@@ -1237,15 +1338,16 @@ class FakeCore:
             self._refused_on.discard(autofocus)
 
     def deviceBusy(self, label: str) -> bool:
-        """Busy only while the label is in ``busy_devices``: motion is instant."""
+        """Busy while the label is in ``busy_devices``, or an XY that travels has not arrived."""
         self._device(label)
-        return label in self.busy_devices
+        return label in self.busy_devices or self._travelling(label)
 
     def stop(self, label: str) -> None:
         """Accepted for a stage; ``busy_devices`` is left alone, so a stuck device stays stuck.
 
-        A label in ``stop_refused`` raises the Ti2-E's refusal instead, measured
-        in session 1 for its XY stage, Z drive and PFS offset (#208).
+        An XY that travels (``make_xy_travel``) holds where it reads. A label in
+        ``stop_refused`` raises the Ti2-E's refusal instead, measured in session
+        1 for its XY stage, Z drive and PFS offset (#208), and the move goes on.
         """
         self._record("stop", label)
         device = self._device(label)
@@ -1255,6 +1357,10 @@ class FakeCore:
             )
         if device.type not in (DeviceType.Stage, DeviceType.XYStage):
             raise RuntimeError(f'Cannot stop "{label}": not a stage')
+        travel = self._travel.get(label)
+        if travel is not None:
+            self._xy[label] = self._xy_now(label)
+            travel.takes = 0.0
 
     # --- camera --------------------------------------------------------------
 
@@ -1267,7 +1373,7 @@ class FakeCore:
             self._image = np.zeros(self.image_shape, dtype=_dtype(self.bit_depth))
             return
         xy_label, z_label = self._slots["xy_stage"], self._slots["focus"]
-        x_um, y_um = self._xy[xy_label] if xy_label else (0.0, 0.0)
+        x_um, y_um = self._xy_now(xy_label) if xy_label else (0.0, 0.0)
         z_um = self._z[z_label] if z_label else 0.0
         self._image = self.frame_source(x_um, y_um, z_um)
 
@@ -1402,6 +1508,8 @@ class FakeCore:
                 self._set_position(device, device.state_labels.index(text))
             elif device.type == DeviceType.Camera and name == "Exposure":
                 self._store(device, name, f"{float(text):.4f}")
+            elif name == _VELOCITY and device.label in self._travel:
+                self._store(device, name, f"{_held_velocity(text):.4f}")
             else:
                 self._store(device, name, text)
         except ValueError:
@@ -1672,6 +1780,7 @@ class FakeCore:
     def _forget(self, label: str) -> None:
         self._devices.pop(label, None)
         self._xy.pop(label, None)
+        self._travel.pop(label, None)
         self._z.pop(label, None)
         self._open.pop(label, None)
         self._continuous.pop(label, None)
@@ -1690,6 +1799,15 @@ class FakeCore:
         for slot, named in self._slots.items():
             if named == label:
                 self._slots[slot] = ""
+
+
+def _held_velocity(text: str) -> float:
+    """What the demo holds of a ``Velocity`` it is sent: at least 0.1 mm/s, and 0.1 for a text that is no number."""
+    try:
+        number = float(text)
+    except ValueError:
+        return _MIN_VELOCITY_MM_S
+    return max(_MIN_VELOCITY_MM_S, number)
 
 
 def _check_every(knob: str, every: int | None) -> None:

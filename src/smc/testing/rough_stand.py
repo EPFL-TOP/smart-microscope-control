@@ -295,8 +295,9 @@ NIKON_TI2: tuple[Misbehaviour, ...] = (
         name="offset-constant-per-plate",
         does=(
             "the lock drives Z by a law of the offset whose constant is the kept one "
-            "moved by the plate's shift, so the first lock lands about 10 µm under the "
-            "focus on a plate and 60 µm out on another"
+            "moved by the plate's shift, so a lock at the kept law's offset is off by "
+            "that shift; the layer's probe lock reads this plate's constant, so its "
+            "second lock ends about 10 µm under the focus on either plate"
         ),
         measured=(
             "the constant of the offset law moved by -66 to +57 µm between four plates "
@@ -526,15 +527,16 @@ def _plate_of(section: RoughSection) -> Plate:
 
 
 def rough_core(section: RoughSection) -> FakeCore:
-    """``FakeCore.demo_like()``, the Nikon quirk off, the pixel size on the turret, then every entry not in ``section.off``.
+    """``FakeCore.demo_like()``, the Nikon quirk off, the pixel size on the turret and the XY's travel, then every entry not in ``section.off``.
 
     The quirk is off first because it is the demo's own behaviour and ``z-move-unlocks``
     is the entry that turns it on, so that naming it in ``off`` gives the kind stand's
     Z. The camera follows the turret as the real demo's does (D8): ``demo_like()`` reads
     1.0 µm per pixel at all six positions, so a frame under the 40x was the 10x's field
-    at the 10x's scale. That one is the demo's own behaviour too, not an entry, and no
-    name in ``off`` can switch it off. A new core each call: a Disconnect and a Connect
-    start from the knobs' start.
+    at the 10x's scale. The XY takes time to travel as the demo's does, at its 10 mm/s
+    (D23), so that a STOP can land in the map's scan. Those two are the demo's own
+    behaviour too, not entries, and no name in ``off`` can switch them off. A new core
+    each call: a Disconnect and a Connect start from the knobs' start.
 
     Raises:
         ProfileError: ``section.off`` names no entry of the catalogue, or
@@ -553,6 +555,9 @@ def rough_core(section: RoughSection) -> FakeCore:
     core = FakeCore.demo_like()
     core.quirk_z_move_disables_autofocus = False
     core.make_pixel_size_follow("Objective", _DEMO_PIXEL_SIZES_UM)
+    # The demo's own XY, not a misbehaviour of the Ti2-E: no entry of the catalogue, so
+    # ``[rough] off`` cannot name it (D23), and ``demo_like()`` keeps moving at once.
+    core.make_xy_travel("XY")
     for entry in CATALOGUES[section.like]:
         if entry.name not in off:
             entry.apply(core, section)

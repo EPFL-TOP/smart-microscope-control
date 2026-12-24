@@ -8,6 +8,7 @@ the inventory, the slots and the State labels may not.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -67,6 +68,33 @@ def _outcome(call: Any) -> tuple[str, object]:
         return ("returned", call())
     except Exception as exc:
         return (type(exc).__name__, str(exc))
+
+
+def test_a_travelling_fake_xy_is_busy_and_stops_as_the_demos_does(
+    demo_core: Any,
+) -> None:
+    # m1 §8 D23, measured 2026-12-24 (#1156): the demo's XY crosses at its Velocity, reads
+    # the point it is at, is busy until it arrives, and a stop holds it there. A 50 mm move
+    # at 1 mm/s takes 50 s, so no stall of the runner can end it before the stop.
+    fake = FakeCore.demo_like()
+    fake.make_xy_travel("XY")
+    for core in (fake, demo_core):
+        for value, held in (("0", "0.1000"), ("-1", "0.1000"), ("abc", "0.1000")):
+            core.setProperty("XY", "Velocity", value)
+            assert core.getProperty("XY", "Velocity") == held, value
+        core.setProperty("XY", "Velocity", "1.0")
+        assert core.getProperty("XY", "Velocity") == "1.0000"
+        core.setXYPosition("XY", 50000.0, 0.0)
+        time.sleep(0.2)
+        assert core.deviceBusy("XY") is True
+        x_um, _ = core.getXYPosition("XY")
+        assert 0.0 < x_um < 50000.0
+        core.stop("XY")
+        stopped = list(core.getXYPosition("XY"))
+        assert core.deviceBusy("XY") is False
+        time.sleep(0.05)
+        assert list(core.getXYPosition("XY")) == stopped
+        assert 0.0 < stopped[0] < 50000.0
 
 
 def test_fake_and_demo_agree_on_an_empty_autofocus_slot(demo_core: Any) -> None:
