@@ -6757,6 +6757,9 @@ def test_escape_leaves_the_review_and_moves_nothing(
     view, visited = _with_current(page, monkeypatch, 1)
     view.drive_toggle.value = True
     assert "[B2_1]" in _circles(view)
+    # The last action's words go with the review: the line says to press N again.
+    _key(view, "k")
+    assert view.mark_note.object == "B2_1 will be imaged"
 
     _key(view, "Escape")
 
@@ -6828,6 +6831,85 @@ def test_a_key_of_a_tab_whose_marks_screen_is_over_does_nothing(
     assert _ticks(page)["B2_1"] is True
 
 
+def _hold_the_run_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every read of the run document fails: a sync client or a virus scanner holds it (FM-24)."""
+
+    def held(path: Path) -> RunDocument:
+        raise RunDocumentError(path, "the file is held by another program")
+
+    monkeypatch.setattr(RunDocument, "load_or_new", staticmethod(held))
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda view: _key(view, "n"),
+        lambda view: _key(view, "d"),
+        lambda view: view.on_mark_step(1),
+    ],
+    ids=["key-n", "key-d", "button-next"],
+)
+def test_a_key_or_a_button_on_a_held_run_document_says_why_and_writes_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, act: Callable[[ToolView], None]
+) -> None:
+    # An unreadable document reads as an empty one, whose screen is the plate's: a key that
+    # was dropped there with no word would leave the operator believing it was taken.
+    view, visited = _with_current(page, monkeypatch, 1)
+    with monkeypatch.context() as held:
+        _hold_the_run_document(held)
+        act(view)
+
+        assert view.mark_note.object.startswith("run document: ")
+        assert "held by another program" in view.mark_note.object
+
+    assert visited == ["B2_1"]
+    assert _ticks(page)["B2_1"] is True
+
+
+def test_a_well_key_on_a_held_run_document_says_why(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    with monkeypatch.context() as held:
+        _hold_the_run_document(held)
+        _key(view, "n")
+
+        assert view.message.object.startswith("run document: ")
+    assert view.choice_well.value == "A1"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_first_well_of_the_sheet_is_shown_when_the_marks_question_comes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A view that drew the scan's wells before the question holds the scan's first one (B3),
+    # and the sheet starts at B2 (the plate's order, D51).
+    view, _plan = _marks_view(
+        page, monkeypatch, wells=("B3", "B2"), before_the_question=lambda view: None
+    )
+    assert view.mosaic_well.value == "B2"
+
+    # The operator's own choice holds from then on.
+    view.on_mosaic_well("B3")
+    view.tick()
+    assert view.mosaic_well.value == "B3"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_well_the_operator_chose_before_the_marks_question_stays_shown(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(
+        page,
+        monkeypatch,
+        wells=("B3", "B2"),
+        before_the_question=lambda view: view._pick_well("B3"),
+    )
+
+    assert view.mosaic_well.value == "B3"
+
+
 @pytest.mark.usefixtures("a_marks_question")
 def test_the_marks_screen_has_one_status_line(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
@@ -6851,6 +6933,14 @@ def test_the_marks_screen_has_one_status_line(
     finish(page)
     update(view)
     assert view.mark_note.object == ""
+
+
+def test_the_row_of_drive_and_step_buttons_wraps_in_a_narrow_window(
+    page: PlatePage,
+) -> None:
+    # The column is half the window: below about 1094 px the row is wider than it, and Next
+    # was drawn under the picture, with no scroll to reach it (FM-385).
+    assert ToolView(page).visit_row.styles == {"flex-wrap": "wrap"}
 
 
 @pytest.mark.usefixtures("a_marks_question")
@@ -6918,6 +7008,29 @@ def test_n_and_p_go_through_the_choice_screens_wells_and_stop_at_each_end(
     # A key of the marks' table that the wells do not use changes nothing.
     _key(view, "d")
     assert view.choice_well.value == "A2"
+
+
+def test_the_done_screen_has_no_well_key(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch, asked=False)
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.choice_well.value == "A1"
+
+    _key(view, "n")
+
+    assert view.choice_well.value == "A1"
+    assert not view.choice_keys_line.visible
+
+
+def test_the_choices_keys_line_is_not_shown_for_a_single_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch, wells=("A1",), stops=(("A1", 0, 3),))
+    assert view.choice_well.value == "A1"
+
+    assert not view.choice_keys_line.visible
 
 
 def test_n_and_p_do_nothing_in_the_shift_view_whose_well_select_is_hidden(
@@ -7035,6 +7148,7 @@ def _the_choice(
     asked: bool = True,
     flips: MapFlips | None = None,
     missing: int = 0,
+    wells: tuple[str, ...] = CHOICE_WELLS,
 ) -> tuple[ToolView, Seed]:
     """The choice screen on a connected stand, drawn: a view that has read the document and ticked once.
 
@@ -7044,13 +7158,13 @@ def _the_choice(
     connect(page)
     cells = [
         cell_at(well, dx, dy)
-        for well in CHOICE_WELLS
+        for well in wells
         for dx, dy in ((0.0, 0.0), (100.0, -50.0), (-200.0, 300.0))
     ]
     seed = seed_run(
         page.run_doc.parent,
         cells=cells,
-        wells=CHOICE_WELLS,
+        wells=wells,
         write_frames=False,
         classes=("single",),
     )

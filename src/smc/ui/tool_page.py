@@ -1483,8 +1483,13 @@ class ToolView:
         self.next_button = pn.widgets.Button(
             label=EDIT_NEXT_LABEL, width=110, css_classes=[NEXT_NAME]
         )
+        # One row at the stand's 1280 px; a narrower window wraps it, rather than the
+        # column hiding *Next* under the picture.
         self.visit_row = pn.Row(
-            self.drive_toggle, self.previous_button, self.next_button
+            self.drive_toggle,
+            self.previous_button,
+            self.next_button,
+            styles={"flex-wrap": "wrap"},
         )
         self.mark_keys_line = _prose(MARK_KEYS_LINE)
         self.mark_note = _prose()
@@ -2838,6 +2843,8 @@ class ToolView:
         the current mark does not change (``PlatePage.visit_mark``). While a drive goes,
         nothing is queued and the line says so (``_say_still_going``).
         """
+        if self._shown == "marks" and self._say_unreadable():
+            return
         status, _timeline, state = self._read()
         if state.screen != "marks" or self._say_still_going(status):
             return
@@ -2852,6 +2859,22 @@ class ToolView:
         else:
             words = FIRST_MARK if step < 0 else LAST_MARK
             self._say_mark(words.format(name=current))
+
+    def _say_unreadable(self) -> bool:
+        """Whether the run document cannot be read, said on the marks screen's status line or else the warning line.
+
+        An unreadable document reads as an empty one, whose screen is the plate's: a key or a
+        button of the screen the tab shows would be dropped with no word, and the operator
+        would believe it was taken (FM-24, FM-229).
+        """
+        _doc, unreadable = self.page.session.document()
+        if unreadable is None:
+            return False
+        if self._shown == "marks":
+            self._say_mark(_unreadable_line(unreadable))
+        else:
+            self._warn(_unreadable_line(unreadable))
+        return True
 
     def _say_still_going(self, status: PageStatus) -> bool:
         """Whether a drive to a mark goes, whoever started it, and the line says so: a key or a button that comes meanwhile is dropped, not queued (timelapse §4.6 D66, m5 §36 D9)."""
@@ -3115,6 +3138,10 @@ class ToolView:
             )
             if self._right != wanted:
                 self._show_right(wanted)
+        if state.screen == "marks" and wells and not self._mosaic_chosen:
+            # The sheet starts at the plate's first well, and so does the picture until the
+            # operator chooses a well (D70), over the zoom's or the one the scan ended on.
+            self._mosaic_well = wells[0]
         halves = state.screen in ("focus", "going", "marks")
         offered = halves and ended is not None and (ended == "running" or bool(wells))
         self.right_view.visible = offered and state.screen != "marks"
@@ -3415,6 +3442,9 @@ class ToolView:
             action = EDIT_KEYS.get(press.key)
             if action is not None:
                 self.on_action(action, shift=press.shift)
+            return
+        table = {"choice": WELL_KEYS, "marks": MARK_KEYS}.get(self._shown or "", {})
+        if press.key in table and self._say_unreadable():
             return
         _status, _timeline, state = self._read()
         if state.screen == "choice":
