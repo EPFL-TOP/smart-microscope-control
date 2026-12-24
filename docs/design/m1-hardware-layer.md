@@ -2709,8 +2709,8 @@ a fake or a key of a table shows today.
   block; the third open connects (12 devices, one login), and no `mtb-login` thread
   is left once the hung fake's `login_released` is set. Through the page (Connect,
   Disconnect, Connect, Connect) the second Connect ends `connect: CoreError: could
-  not load ...; MTB STUCK: ...` on one line, the block's line breaks gone (#1102),
-  and the third connects.
+  not load ...; MTB STUCK: ...` with the block on its own lines (#1102; it was one
+  line when this was measured), and the third connects.
 - **A turn does not change the frame in the process** (#968: the `FakeMTB`'s
   `next_process()` is the next process's): no turn of the walk brings the absolute
   frame to the page that made it.
@@ -2813,8 +2813,8 @@ a fake or a key of a table shows today.
   refused in the layer's words, Z and XY unmoved (m4 §15.4 D11, #1096). (3) The XY entry removed and
   `z-frame-in-doubt` off: the walk reaches the marks and the click lands. (4) The
   hang through the page and through `smc doctor`, each ending in a result with the
-  diagnosis in the bound. The page's Connect outcome that flattens the recovery
-  block is a strict `xfail` naming #1102. A walk of the tool's states by
+  diagnosis in the bound. The page's Connect outcome keeps the recovery block's
+  line breaks (#1102, a strict `xfail` until then). A walk of the tool's states by
   `ui_snap.py --stand demo-zeiss-rough` is not part of this: the shipped stand
   stops at the plate, so the states after it are unreachable until #1038 is
   answered, and the isolated stands (D17) are the walk's.

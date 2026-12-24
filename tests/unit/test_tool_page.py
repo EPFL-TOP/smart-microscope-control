@@ -57,7 +57,7 @@ from smc.drive import ONE_SHOT_AUTOFOCUS
 from smc.hardware import Microscope
 from smc.hardware.backends import mm
 from smc.hardware.capabilities import Autofocus, XYStage
-from smc.hardware.errors import HardwareError
+from smc.hardware.errors import CoreError, HardwareError
 from smc.hardware.profile import (
     AutofocusSection,
     HolderSection,
@@ -4205,6 +4205,34 @@ def test_a_begin_press_on_a_run_document_that_cannot_be_read_says_why_and_writes
     # The line is kept by the guard, as the line of any handler that refuses and returns.
     view.tick()
     assert view.message.object.startswith("run document: ")
+
+
+def test_a_connect_the_recipe_could_not_make_is_said_line_for_line(
+    tmp_path: Path,
+) -> None:
+    # #1102: the operator has no terminal, and a block of commands to paste must be on the
+    # page line for line, not joined into one line that runs nothing.
+    def refusing() -> Microscope:
+        raise CoreError("MTB STUCK: paste these lines:\n$a | Stop-Service\n$a | x")
+
+    page = PlatePage.closed(_recipe_profile(), tmp_path / "run.json", opener=refusing)
+    try:
+        view = shown(page)
+        press(view)
+        assert page.join(WAIT_S), "the connect did not end"
+        view.tick()
+
+        assert view.message.object.endswith(
+            "connect: CoreError: MTB STUCK: paste these lines:\n"
+            "$a | Stop-Service\n"
+            "$a | x"
+        ), view.message.object
+        assert view.message.styles["white-space"] == "pre-wrap"
+        # the ``<pre>`` in the shadow root follows the sheet, not the host's style (#252).
+        assert "white-space: pre-wrap" in view.message.stylesheets[0]
+    finally:
+        page.close()
+        page.release()
 
 
 def test_a_stand_that_failed_to_connect_still_offers_connect_and_says_the_step_failed(

@@ -293,6 +293,62 @@ def test_the_connection_line_comes_back_after_a_connect_that_failed_and_goes_wit
         page.release()
 
 
+def test_the_run_line_draws_a_failed_connects_lines_apart(tmp_path: Path) -> None:
+    # #1102: the pane is `pre-wrap`, so the breaks of the outcome are the breaks on the screen.
+    def refusing() -> Microscope:
+        raise RuntimeError("MTB STUCK: paste these lines:\n$a | Stop-Service\n$a | x")
+
+    page = PlatePage.closed(Profile.demo(), tmp_path / "run.json", opener=refusing)
+    try:
+        view = PlatePageView(page)
+        view.connect_button.clicks += 1
+        assert page.join(5)
+        view.tick()
+        assert view.run_text.object == (
+            "connect: RuntimeError: MTB STUCK: paste these lines:\n"
+            "$a | Stop-Service\n"
+            "$a | x"
+        )
+        assert view.run_text.styles["white-space"] == "pre-wrap"
+        assert view.connection_text.object == CLOSED_TEXT
+    finally:
+        page.close()
+        page.release()
+
+
+def test_a_stop_note_goes_above_a_failed_connects_lines_so_the_commands_end_the_pane(
+    tmp_path: Path,
+) -> None:
+    # #1102: STOP pressed while the login hung. A note under the block would be selected and
+    # pasted with the last command, which the layer's text ends on for that reason.
+    entered, gate = threading.Event(), threading.Event()
+
+    def refusing() -> Microscope:
+        entered.set()
+        gate.wait(10)
+        raise RuntimeError("MTB STUCK: paste these lines:\n$a | Stop-Service\n$a | x")
+
+    page = PlatePage.closed(Profile.demo(), tmp_path / "run.json", opener=refusing)
+    try:
+        view = PlatePageView(page)
+        view.connect_button.clicks += 1
+        assert entered.wait(5)
+        page.stop()
+        gate.set()
+        assert page.join(5)
+        view.tick()
+        assert view.run_text.object == (
+            "connect told to stop; the stand is not connected: nothing to stop\n"
+            "connect: RuntimeError: MTB STUCK: paste these lines:\n"
+            "$a | Stop-Service\n"
+            "$a | x"
+        )
+    finally:
+        gate.set()
+        page.close()
+        page.release()
+
+
 def test_the_objective_select_follows_the_turret_of_a_second_connection(
     page: PlatePage,
 ) -> None:

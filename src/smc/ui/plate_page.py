@@ -576,11 +576,12 @@ def run_text(status: PageStatus) -> str:
                 else f"{progress.done}/{progress.total}"
             )
             lines.append(f"{status.running}: {counted} {progress.message}".rstrip())
-    if status.outcome is not None:
-        lines.append(status.outcome)
-    if status.stop_note is not None:
-        lines.append(status.stop_note)
-    return "\n".join(lines)
+    tail = [text for text in (status.outcome, status.stop_note) if text is not None]
+    if status.outcome is not None and "\n" in status.outcome:
+        # A failed Connect keeps its lines, and a stuck MTB's end on commands pasted as they
+        # are: nothing goes after them, so the STOP's note goes above (#1102).
+        tail.reverse()
+    return "\n".join(lines + tail)
 
 
 def card_text(card: ResultCard | None, *, stand: str | None = None) -> str:

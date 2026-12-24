@@ -1318,9 +1318,10 @@ it.
      connected`, and no thread starts.
   4. Otherwise it starts the `connect` activity, whose body:
      - calls `opener()`. An exception becomes the outcome `connect: <Type>:
-       <message on one line>`, kept as text (FM-98). That covers a
+       <message, line for line>`, kept as text (FM-98). That covers a
        `CoreError` from a stand that NIS-Elements holds, and a `ProfileError`
-       for a `[sample]` stand.
+       for a `[sample]` stand. The line breaks are kept (#1102): a stuck MTB's
+       diagnosis ends on PowerShell commands that are pasted as they are.
      - then takes `_lock`. **When the page was closed meanwhile** (`close()`
        gave up waiting for a slow open), it does not keep the facade: it releases
        it outside the lock, and the outcome is `connect: <stand> was opened after
@@ -6269,7 +6270,7 @@ the layer's own):
 
 | What happened | Where | The page says |
 | --- | --- | --- |
-| STOP, taken | the stop note under the outcome (`run_text`) | `[<Tool> told to stop; ]stopped: the stand is halted (Resume clears the halt)` |
+| STOP, taken | the stop note under the outcome (`run_text`; above an outcome of several lines, a failed Connect's, whose commands end the pane, #1102) | `[<Tool> told to stop; ]stopped: the stand is halted (Resume clears the halt)` |
 | STOP with nothing connected | the same | `[<Tool> told to stop; ]the stand is not connected: nothing to stop` |
 | STOP, refused as the profile declares | the same | `[prefix]the stand is halted (Resume clears the halt) and the autofocus (<label>) is switched off. <devices> refuse a stop on this stand: a move already sent finishes first[; a long one ends at the end of its current segment (at most <size> µm in XY, <size> µm in Z)]. Use the stand's own controls to stop a move that must not finish.` (§17.12 D25's fields; #544) |
 | STOP, failed (a device would not take it, not declared) | the same | `[prefix]the stop failed: <the facade's text, in the page's words>`, ending `then press Resume` (D36 for the per-device clause) |

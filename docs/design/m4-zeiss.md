@@ -504,7 +504,9 @@ def take_unreachable_diagnosis() -> str | None: ...
   `Restart-Service`), then those lines and nothing after them. The diagnosis (`take_unreachable_diagnosis`, for a stuck login or a
   refused one) is a first line that starts with `MTB STUCK`, then the block, so a
   `CoreError` is more than one line: the CLI's `_fail` prints it as it is, and the
-  page's `pre-wrap` panes keep the breaks. The same lines are in
+  page's `pre-wrap` panes keep the breaks, since the Connect outcome alone is not
+  made one line (#1102). The page says "run the command again" as "restart smc":
+  a login that did not return is final for the process. The same lines are in
   `docs/hardware/zeiss-observer7.md`, and a test compares them.
 - **A note of a stuck MTB (#1039).** The only thing that tells a stuck server from
   a healthy one before connecting is what the process that left it knew (MTB's pipe

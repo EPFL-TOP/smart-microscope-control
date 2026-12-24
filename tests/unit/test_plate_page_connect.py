@@ -432,8 +432,46 @@ def test_a_connect_that_fails_is_an_outcome_and_the_stand_stays_closed(
     page = _closed(run_doc, opener)
     page.connect()
     assert page.join(5)
-    assert _outcome(page) == "connect: CoreError: the adapter did not load"
+    assert _outcome(page) == "connect: CoreError: the adapter\ndid not load"
     assert not page.connected
+    assert page.activities_ended == 1
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_a_failed_connect_keeps_each_line_of_the_error_as_it_was_written(
+    run_doc: Path, ending: str
+) -> None:
+    # #1102: an error that ends in a block of commands (a stuck MTB's recovery) is pasted as
+    # it is, so a line keeps its own spaces and its indentation; only trailing blanks and the
+    # ends of the text go, and any line ending is one "\n".
+    message = ending.join(
+        ["", "the load failed; then:  ", "  if ($a)  { Stop-Process x }  ", "last", ""]
+    )
+    opener = Opener(fail_with=lambda: CoreError(message))
+    page = _closed(run_doc, opener)
+    page.connect()
+    assert page.join(5)
+    assert _outcome(page) == (
+        "connect: CoreError: the load failed; then:\n"
+        "  if ($a)  { Stop-Process x }\n"
+        "last"
+    )
+
+
+def test_a_failed_connect_whose_error_cannot_be_said_still_ends_the_activity(
+    run_doc: Path,
+) -> None:
+    # An adapter's error whose message cannot be built (FM-117) must not leave the
+    # outcome unsaid or the activity running.
+    class UnsayableError(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("no message")
+
+    opener = Opener(fail_with=UnsayableError)
+    page = _closed(run_doc, opener)
+    page.connect()
+    assert page.join(5)
+    assert _outcome(page) == "connect: UnsayableError: "
     assert page.activities_ended == 1
 
 

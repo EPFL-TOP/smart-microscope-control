@@ -28,6 +28,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import smc
+from smc.hardware.backends.zeiss_mtb import session as mtb_session
 from smc.hardware.errors import (
     DeviceTimeoutError,
     HardwareError,
@@ -2756,6 +2757,23 @@ def test_the_layers_own_stop_texts_say_no_api_call_once_the_page_has_said_them()
     halted = page_words(" ".join(str(MicroscopeHaltedError()).split()))
     assert halted == "the microscope was stopped; press Resume to continue"
     assert "`" not in halted
+
+
+def test_page_words_says_restart_smc_where_a_stuck_login_says_run_the_command_again() -> (
+    None
+):
+    # A login that did not return is final for the process (#1039), so "run the command
+    # again" is, on the page, a restart of smc (#1102). The layer's real diagnosis (FM-254):
+    # a rewording there fails here.
+    diagnosis = mtb_session._stuck_login_diagnosis(
+        "MTB STUCK: the login did not return"
+    )
+    said = page_words(diagnosis)
+    assert "run the command again" not in said
+    assert "wait a minute, restart smc and press Connect" in said
+    assert "close smc (this one cannot log in again)" in said
+    # The advice is in the line above the block: not one of its lines is touched.
+    assert said.endswith(f"\n{mtb_session.MTB_RECOVERY}")
 
 
 #: The stop family's call names the page says as its buttons (m5 §17.12.12 D36, D37): the

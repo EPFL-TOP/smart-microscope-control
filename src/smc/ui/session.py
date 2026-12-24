@@ -1035,14 +1035,31 @@ def jog_crossing(
 def _one_line(error: BaseException) -> str:
     """The message of ``error`` on one line, in the page's words; an error whose message cannot be built says nothing.
 
-    Every line the page builds from an error goes through here, so the layer's advice to a
-    program (``call resume()``) is said once as *press Resume* (``page_words``, FM-254).
+    Every line the page builds from an error goes through here (Connect's through
+    ``_keeping_lines``), so the layer's advice to a program (``call resume()``) is said
+    once as *press Resume* (``page_words``, FM-254).
     """
     try:
         return page_words(" ".join(str(error).split()))
     except (
         Exception
     ):  # a message that cannot be printed is not worth losing the outcome
+        return ""
+
+
+def _keeping_lines(error: BaseException) -> str:
+    """As ``_one_line``, with the message's line breaks kept: for the outcome of a Connect that failed (#1102).
+
+    A stuck MTB's diagnosis ends on PowerShell commands that are pasted as they are into the
+    stand's PC, and joined into one line they run nothing. The page's panes are
+    ``pre-wrap``, so the breaks are drawn and copied as they are. A line keeps its own spaces
+    (a command's, an indented one's); only its trailing blanks go, and any line ending is one
+    newline, as the CLI prints the same error.
+    """
+    try:
+        lines = str(error).strip().splitlines()
+        return page_words("\n".join(line.rstrip() for line in lines))
+    except Exception:  # as in ``_one_line``
         return ""
 
 
@@ -3865,7 +3882,8 @@ class StandSession:
         """Open the profile's stand on the worker, as the activity ``connect``.
 
         Its outcome is ``connect: <stand> connected, <n> devices``, or what the
-        opener raised, as one line (a stand that NIS-Elements holds). STOP pressed
+        opener raised, line for line (a stand that NIS-Elements holds, or a stuck
+        MTB's recovery commands). STOP pressed
         while it opens halts the new facade once it is kept. A connect that ends
         after ``close()`` gave up waiting releases what it opened: a stand is never
         left open with no owner. ``release()`` waits for it once more, bounded, and
@@ -3891,7 +3909,7 @@ class StandSession:
         except Exception as exc:
             # Text, never the error (FM-98): a CoreError from a stand another
             # program holds, a ProfileError from a `[sample]` stand.
-            return f"connect: {type(exc).__name__}: {_one_line(exc)}"
+            return f"connect: {type(exc).__name__}: {_keeping_lines(exc)}"
         with self._lock:
             closed = self._closed
             if not closed:
