@@ -167,16 +167,18 @@ def _calibration(objective: str | None) -> dict[str, Any]:
     ).model_dump(mode="json")
 
 
-def _shift_result(*, on_texture: bool = True) -> dict[str, Any]:
-    """An ``objective-shift`` record's result; ``on_texture=False`` as the code before #1043 wrote it, no ``measured_from``."""
+def _shift_result(
+    *, on_texture: bool = True, shift: tuple[float, float] | None = (16.0, -40.0)
+) -> dict[str, Any]:
+    """An ``objective-shift`` record's result; ``on_texture=False`` as the code before #1043 wrote it, no ``measured_from``; ``shift=None`` a run that measured none."""
     return ObjectiveShiftResult(
         origin=TEN_X,
         target=FORTY_X,
         wells=(),
-        shift_xy_um=(16.0, -40.0),
+        shift_xy_um=shift,
         spread_um=None,
         max_spread_um=5.0,
-        problem=None,
+        problem=None if shift is not None else "no well gave a shift",
         profile_xy_um=None,
         calibration_origin="the run document",
         calibration_target="calibrations/position-3.json",
@@ -906,6 +908,11 @@ def test_the_shift_step_takes_only_a_record_measured_on_the_texture() -> None:
     step = _step("shift")
     measured = _document(_record("objective-shift", result=_shift_result()))
     assert step.closed(_facts(document=measured)) is None
+    # A run on the texture that measured no shift closes too (m5 §30.12 D57): the list is
+    # written uncorrected and says so. Refused, each press would turn the turret again.
+    none = _document(_record("objective-shift", result=_shift_result(shift=None)))
+    assert step.closed(_facts(document=none)) is None
+    assert step.actions[0].not_taken(_facts(document=none)) is None
     again = SHIFT_AGAIN.format(words=SHIFT_NOT_ON_TEXTURE)
     assert again == (
         "the shift kept in this run document was not read on the texture both objectives "
