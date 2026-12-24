@@ -188,8 +188,9 @@ them if it is not the one you run on.
     again (about twelve calls for 20 minutes, not a hundred `tail` calls, #988).
     A log whose size is the same in two calls in a row is silent, not yet dead:
     run `lsof pytest-run.txt` once (macOS and Linux; on Windows `Get-CimInstance
-    Win32_Process -Filter "Name='python.exe'"` and look for this worktree's
-    `.venv`). A `pytest` process still holds the file: it runs, go on calling.
+    Win32_Process -Filter "Name='python.exe'" | Select-Object ProcessId,
+    CommandLine | Format-List`, and look for this worktree's `.venv` in a command
+    line). A `pytest` process still holds the file: it runs, go on calling.
     Nothing does: the run died with no summary line to wait for: say so, no
     further call. In Windows PowerShell 5.1 `>` writes UTF-16, which the wait
     reads. No Monitor (an event is delivered only between calls, #547), no `pgrep

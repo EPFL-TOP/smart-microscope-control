@@ -273,8 +273,12 @@ def test_a_lane_waits_for_the_parallel_repeat_run_and_leaves_the_others() -> Non
     # told a lane never to wait for.
     develop = skill("develop")
     assert "`mode=parallel` run of 50 is waited for" in develop
-    assert "A `mode=serial` run" in develop
-    assert "put its URL in the Report under *Not verified*" in develop
+    # The sentence whole: its verdict is *left*, not *waited for*.
+    assert (
+        "A `mode=serial` run (50 of the `cells_live` walks: 37 to 46 min,"
+        " 2026-12-14), a larger count, or a run still `still` after 20 minutes is"
+        " left: put its URL in the Report under *Not verified* and go on." in develop
+    )
     assert "gh run rerun <id> --failed" in develop
 
 
@@ -302,12 +306,10 @@ def test_the_ui_check_stand_table_says_the_states_each_stand_reaches() -> None:
         assert found is not None, stand
         reached, total = int(found.group(1)), int(found.group(2))
         assert total == len(snap.STATE_NAMES), stand
-        if stand == "demo-zeiss-rough":
-            # Its walk answers the misbehaviour it meets with one more state not reached,
-            # which no plan of the states says.
-            assert reached <= planned(snap, stand), stand
-        else:
-            assert reached == planned(snap, stand), stand
+        # The rough Zeiss's walk answers the misbehaviour it meets with one more state
+        # not reached (measured 2026-12-24), which no plan of the states says.
+        walk = 1 if stand == "demo-zeiss-rough" else 0
+        assert reached == planned(snap, stand) - walk, stand
 
 
 def test_develop_step_11_counts_the_zeiss_stand_as_the_script_does() -> None:

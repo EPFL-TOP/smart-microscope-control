@@ -10224,6 +10224,26 @@ def test_every_tool_state_is_a_line_reached_or_not(snap, monkeypatch, tmp_path) 
     assert _progress_lines(tmp_path) == _as_lines(records)
 
 
+def test_a_bench_server_that_never_serves_is_a_line_of_progress_log(
+    snap, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setattr(snap, "free_port", lambda: 1)
+    monkeypatch.setattr(
+        snap, "wait_for_serving", lambda server, log: "the server exited 2"
+    )
+    monkeypatch.setattr(snap.subprocess, "Popen", lambda *a, **kw: MagicMock())
+    stopped = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
+    monkeypatch.setattr(snap, "stop_server", lambda server: stopped)
+    args = snap.build_parser().parse_args(
+        ["--stand", "demo-sample", "--out", str(tmp_path)]
+    )
+    code = snap._serve_and_drive(
+        args, SimpleNamespace(), MagicMock(), Path("/p"), tmp_path, tmp_path
+    )
+    assert code == 1
+    assert _progress_lines(tmp_path) == ["ui-check: the server exited 2"]
+
+
 def test_the_states_of_a_server_that_never_serves_are_lines_of_progress_log(
     snap, monkeypatch, tmp_path
 ) -> None:
@@ -10233,6 +10253,25 @@ def test_the_states_of_a_server_that_never_serves_are_lines_of_progress_log(
         assert f"{name}: not reached: the server exited 2" in lines
     assert lines[-1].startswith("ui-check: ")
     assert "states reached; server: " in lines[-1]
+
+
+def test_an_earlier_progress_log_that_cannot_be_removed_is_emptied(
+    snap, tmp_path, monkeypatch, capsys
+) -> None:
+    """A viewer holds it open on Windows: its ``ui-check: exit 0`` must not end a wait."""
+    log = tmp_path / "progress.log"
+    log.write_text("ui-check: exit 0\n", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "progress.log":
+            raise PermissionError(13, "in use")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    snap.clear_outputs(tmp_path)
+    assert log.read_text(encoding="utf-8") == ""
+    assert "note: could not remove" in capsys.readouterr().out
 
 
 def test_a_progress_log_that_cannot_be_written_is_a_note_and_the_run_goes_on(
@@ -10270,7 +10309,14 @@ def test_a_run_ends_its_progress_log_with_its_exit_code(
     out.mkdir()
     (out / "progress.log").write_text("ui-check: exit 0\n", encoding="utf-8")
     monkeypatch.setattr(snap, "stand_profile", lambda name: Path("/p"))
-    monkeypatch.setattr(snap, "load_playwright", lambda: SimpleNamespace())
+
+    def load() -> Any:
+        # A PC without Playwright ends here, before the run has a browser or a folder.
+        if isinstance(ends, SystemExit):
+            raise ends
+        return SimpleNamespace()
+
+    monkeypatch.setattr(snap, "load_playwright", load)
 
     def session(*args: Any) -> int:
         if isinstance(ends, BaseException):

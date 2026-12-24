@@ -3047,6 +3047,14 @@ def clear_outputs(out: Path) -> None:
         "chain.log",
     ):
         _remove(out / name)
+    progress = out / PROGRESS_LOG
+    if progress.exists():
+        # Held open on Windows, so not removed: emptied, or the ``ui-check: exit 0``
+        # of the earlier run ends a wait that starts now.
+        try:
+            progress.write_text("", encoding="utf-8")
+        except OSError as exc:
+            _say(f"note: could not empty {progress} ({exc})")
 
 
 def drive(

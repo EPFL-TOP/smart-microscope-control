@@ -5,6 +5,7 @@ writer: a change of the layout that the comparison cannot read fails here.
 """
 
 import importlib.util
+import io
 import sys
 from collections import Counter
 from pathlib import Path
@@ -221,6 +222,112 @@ def test_states_that_appear_disappear_or_are_no_longer_reached_are_named(
     assert "states only before: expert" in said
     assert "states only after: turned" in said
     assert "snap: reached before, not reached after: needs empty" in said
+
+
+def test_states_reached_again_or_failing_for_another_reason_are_named(
+    compare, snap, tmp_path, capsys
+) -> None:
+    before = _write(
+        snap,
+        tmp_path / "before.txt",
+        [
+            _record(snap, "snap", reached=False, reason="needs empty"),
+            _record(snap, "expert", reached=False, reason="one thing"),
+        ],
+    )
+    after = _write(
+        snap,
+        tmp_path / "after.txt",
+        [
+            _record(snap, "snap"),
+            _record(snap, "expert", reached=False, reason="another thing"),
+        ],
+    )
+    code, said = _run(compare, capsys, before, after)
+    assert code == 1
+    assert "snap: reached after, not reached before: needs empty" in said
+    assert "expert: not reached for another reason: another thing" in said
+
+
+@pytest.mark.parametrize(
+    ("before_line", "after_line"),
+    [
+        (
+            "files go to /var/T/smc-ui-check-a1/plate",
+            "files go to /var/T/smc-ui-check-b2/plate",
+        ),
+        (
+            r"files go to C:\Users\Jo Doe\AppData\Local\Temp\smc-ui-check-a1\plate",
+            r"files go to C:\Users\Jo Doe\AppData\Local\Temp\smc-ui-check-b2\plate",
+        ),
+        ("-p /one/repo/profiles/demo.toml", "-p /two/repo/profiles/demo.toml"),
+        (r"-p C:\one\profiles\demo.toml", r"-p D:\two\profiles\demo.toml"),
+        (
+            "in /r/.claude/worktrees/agent-a1 now",
+            "in /r/.claude/worktrees/agent-b2 now",
+        ),
+        (
+            r"in C:\r\.claude\worktrees\agent-a1 now",
+            r"in C:\r\.claude\worktrees\agent-b2 now",
+        ),
+        ("done 2026-12-24 09:27", "done 2026-12-25 11:46:03 UTC"),
+        ("list /w/scan/0123456789ab/list", "list /w/scan/ba9876543210/list"),
+        (r"list C:\w\scan\0123456789ab\list", r"list C:\w\scan\ba9876543210\list"),
+        ("385.2 GB free", "360 GB free"),
+        ("17 of 72: B3_0016 (0:28 so far)", "17 of 72: B3_0016 (1:02 so far)"),
+        ("Field 72 of 72 (0.22 s)", "Field 72 of 72 (0.31 s)"),
+        ("Time: about 13 s", "Time: about 15 s"),
+        ("about 3 min left", "about 4 min left"),
+        ("each press: 1, 2", "each press: 3, 4"),
+        ("image: min 0, max 255", "image: min 3, max 251"),
+    ],
+    ids=[
+        "work",
+        "work-windows",
+        "profiles",
+        "profiles-windows",
+        "worktree",
+        "worktree-windows",
+        "date",
+        "scan-id",
+        "scan-id-windows",
+        "free-disk",
+        "so-far",
+        "seconds",
+        "estimate-s",
+        "estimate-min",
+        "each-press",
+        "min-max",
+    ],
+)
+def test_each_noise_of_two_runs_is_masked(
+    compare, snap, tmp_path, capsys, before_line, after_line
+) -> None:
+    runs = [
+        _write(snap, tmp_path / name, [_record(snap, "scanned", facts=[line])])
+        for name, line in (("a.txt", before_line), ("b.txt", after_line))
+    ]
+    code, said = _run(compare, capsys, *runs)
+    assert code == 0, said
+
+
+def test_a_difference_with_a_mark_is_printed_on_a_cp1252_console(
+    compare, snap, tmp_path, monkeypatch
+) -> None:
+    """A redirected stream on Windows cannot write the page's marks (FM-20)."""
+    runs = [
+        _write(
+            snap,
+            tmp_path / name,
+            [_record(snap, "scanned", facts=[f"button: \N{CHECK MARK} {word}"])],
+        )
+        for name, word in (("a.txt", "one"), ("b.txt", "two"))
+    ]
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert compare.main([str(run) for run in runs]) == 1
+    stream.flush()
+    assert b"+ button: ? two" in stream.buffer.getvalue()
 
 
 def test_the_panes_of_a_state_are_one_line_without_texts_and_the_lines_with_it(

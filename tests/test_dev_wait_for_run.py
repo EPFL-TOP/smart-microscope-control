@@ -541,4 +541,10 @@ def test_develop_says_how_to_tell_a_slow_suite_from_a_dead_one() -> None:
     assert "Slow is not stuck" in develop
     assert "lsof pytest-run.txt" in develop
     assert "silent, not yet dead" in develop
+    # The two verdicts of the check, each whole: running goes on, gone says so.
+    assert "A `pytest` process still holds the file: it runs, go on calling." in develop
+    assert (
+        "Nothing does: the run died with no summary line to wait for: say so, no"
+        " further call." in develop
+    )
     assert "never a third call" not in develop

@@ -111,9 +111,12 @@ showed the same; the PNGs of both are read all the same.
 .venv/bin/python scripts/dev/ui_snap.py --out <scratchpad>/ui-check
 ```
 
+(Windows: `.venv\Scripts\python`.)
+
 **Waiting for it** (a foreground call ends at 120 s, and a subagent is not woken
-by a background command): `rm -f <out>/progress.log` (the script removes it too,
-but a wait started before that would read the old end line), start the run with
+by a background command): `rm -f <out>/progress.log` (PowerShell: `Remove-Item
+-Force -ErrorAction SilentlyContinue <out>\progress.log`; the script removes it
+too, but a wait started before that would read the old end line), start the run with
 `run_in_background`, and wait with `python scripts/dev/wait_for_run.py --log
 <out>/progress.log --every 5 --timeout 100`, again while it says `still`. The
 script writes one line there as each state ends and, last, `ui-check: exit
@@ -122,9 +125,10 @@ reached (exit 3, below) ends the wait with exit 1, under the line that counts th
 states. A silent two minutes is not a hang (the longest silence of two
 `demo-sample` runs of 2026-12-24 was 116 s, before `tool-marks`, while the third
 server walks the recipe to its marks): `pgrep -fl "ui_snap[.]py"` says whether it
-still runs.
+still runs (Windows: the `Get-CimInstance` line of `/develop` step 10, with
+`ui_snap.py` in a command line).
 
-(Windows: `.venv\Scripts\python`.) About 12 minutes on macOS for `demo-sample` (the 43 states, 42 reached; on 2026-12-21 #1074's three editor states add about half a minute after the choice; under 12 minutes with #1068's `tool-mark-visited` and #1067's `tool-mark-driven`, which add a few seconds each to the time-lapse server; the one of #868 adding nothing there, the two of #1042 adding a few seconds each beside the walk, the two of #1056 a few seconds each as well: they press two buttons on the choice the previous state left; with the time-lapse server's walk of about 1 minute added on 2026-12-15;
+About 12 minutes on macOS for `demo-sample` (the 43 states, 42 reached; on 2026-12-21 #1074's three editor states add about half a minute after the choice; under 12 minutes with #1068's `tool-mark-visited` and #1067's `tool-mark-driven`, which add a few seconds each to the time-lapse server; the one of #868 adding nothing there, the two of #1042 adding a few seconds each beside the walk, the two of #1056 a few seconds each as well: they press two buttons on the choice the previous state left; with the time-lapse server's walk of about 1 minute added on 2026-12-15;
 measured on 2026-12-14: the choice states wait for the recipe to go from the map to the question of the
 fields, about two minutes, and `tool-choice-band` for a second choice; 205 s with 29 states on
 2026-12-11, `tool-well-mosaic` not reached since #988; 206 s on 2026-12-09, all 26 states, with three
