@@ -409,7 +409,10 @@ ticked: the time-lapse images them in this order`).
   that you do not want it.
 - **Drive**: switch it on, then click a mark: the stage goes to its X, Y and Z (`goto-point`, the
   autofocus switched off before the move as *Go to* does), and Drive switches itself off. A click
-  off every mark with Drive on moves nothing (`Drive is on: click a mark to go to it`). While Live
+  off every mark with Drive on moves nothing (`Drive is on: click a mark to go to it`). A mark
+  whose Z the stand will not take is refused before anything moves: the line says why, and the
+  stage stays where it is. On the Zeiss before its first objective turn (Z's frame in doubt), a
+  mark at the Z the drive already reads is reached in XY and Z is left where it is. While Live
   goes the drive is refused with what to press (`... press End Live, then click the mark again`);
   Drive stays on.
 - **Live** shows the camera's frames in place of the mosaic; *End Live* brings the mosaic back.

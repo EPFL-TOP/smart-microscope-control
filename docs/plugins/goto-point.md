@@ -32,9 +32,16 @@ is already in stage micrometres.
 2. **One absolute XY move.** It is not jog-guarded (crossing a plate is legitimate travel),
    and a target outside the profile's `xy_soft_limits_um` is refused by the layer and cannot
    be forced.
-3. **With `z_um`, one absolute Z move**, inside `z_soft_limits_um`. A Z asked of a stand with
-   no focus drive is refused before the XY move: `a Z was asked and this stand has no focus
-   drive: leave z_um out to move XY only`.
+3. **With `z_um`, one absolute Z move**, inside `z_soft_limits_um`. A Z the stand will not take
+   is refused before anything moves and before the autofocus is switched off, in dry run too:
+   - a stand with no focus drive: `a Z was asked and this stand has no focus drive: leave z_um
+     out to move XY only`;
+   - a Z outside the soft limits, in the layer's words;
+   - a stand whose frame of Z is in doubt (the Zeiss before its first objective turn after a
+     power-on): `Z move to ... refused: the frame of Z is in doubt ...`, with what to do. One
+     case goes: when the drive already reads the Z asked, within 0.5 µm, the stage moves in XY
+     and no Z is sent; an `assumed` line says `Z was not moved: it already reads ... µm, the ...
+     µm asked, and the frame of Z is in doubt, so an absolute Z move is refused`.
 
 A STOP pressed during the XY travel does not send the Z move.
 
@@ -44,7 +51,7 @@ A STOP pressed during the XY travel does not send the Z move.
 |---|---|
 | `target_um` | `(x, y, z)` as asked; `z` is `null` when no Z was asked. |
 | `x_um`, `y_um` | The stage's readback after arrival, read once. |
-| `z_um` | The focus drive's readback after arrival; `null` when Z was not moved. |
+| `z_um` | The focus drive's readback after arrival; `null` when Z was not moved: none was asked, or it was already there while the frame of Z is in doubt (an `assumed` line says so). |
 | `autofocus_switched_off` | `true` when an engaged autofocus was switched off before the move. |
 
 In a dry run nothing moves, the readbacks are the target, and the last `assumed` line says
