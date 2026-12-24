@@ -7,12 +7,12 @@ simulator stand in dry run, drives it with a headless Chromium through the state
 that matter, and writes a PNG of each, plus ``summary.txt`` with the texts a
 canvas hides. A session reads the PNGs with its Read tool (``/ui-check``).
 
-    python scripts/dev/ui_snap.py [--stand {demo-sample,demo,demo-zeiss,demo-sample-rough}] [--out DIR]
-                                  [--width 1280] [--height 800]
+    python scripts/dev/ui_snap.py [--stand {demo-sample,demo,demo-zeiss,demo-sample-rough,demo-zeiss-rough}]
+                                  [--out DIR] [--width 1280] [--height 800]
                                   [--no-results] [--keep-work]
 
 The page can move a stage, so the script takes no profile: ``--stand`` is one of
-the four demo stands, checked again against the repository's own file, which is
+the five demo stands, checked again against the repository's own file, which is
 passed by absolute path (a name is looked up in the working directory and in
 ``$SMC_PROFILES``, and an operator's directory can shadow it). ``demo-zeiss`` is the Zeiss-like
 one (m1 §8, #867): the Zeiss's Python devices over a fake MTB, a one-shot autofocus, and a 24-well
@@ -20,11 +20,18 @@ plate where ``demo-sample`` has 96 wells, so the states register and scan that p
 and the few it cannot give are named (``STAND_CANNOT``, and the tool's ended screen).
 ``demo-sample-rough`` is ``demo-sample`` over a ``FakeCore`` that misbehaves as the Ti2-E's do, every
 misbehaviour that has a fake switched on at once (m1 §8, #1066, #1070): the same plate, the same dark copy for
-the scan server, and the states it reaches are ``demo-sample``'s but those named not reached (below); its first
+the scan server, and every state ``demo-sample`` reaches. Its XY takes time to travel as the demo's does
+(m1 §8 D23, #1156), so the STOP catches the map's scan. Its first
 lock does not come, so the walk presses *Lock the autofocus* once more where the strip still reads
-``autofocus off`` (``FIRST_LOCK_REFUSED_STANDS``); a browser walk meets the misbehaviours
+``autofocus off`` (``FIRST_LOCK_REFUSED_STANDS``), and its 40x is sharp over a few um only, so at
+the question of the scan objective's focus the walk presses *Z +1* first (``FORTY_SHALLOW_STANDS``);
+a browser walk meets the misbehaviours
 as a person does, and the page's 1 s tick may consume a read that a misbehaviour owes, so a run can
-differ from the one before it (``FakeCore`` is not thread-safe beyond the GIL). The page is always
+differ from the one before it (``FakeCore`` is not thread-safe beyond the GIL). ``demo-zeiss-rough``
+is ``demo-zeiss`` over a ``FakeMTB`` that misbehaves as the Zeiss did (m1 §8 D24, #1069, #1156),
+served as shipped: its plate is not where the profile says, so the time-lapse recipe asks for one
+well first and the walk brings B2 with the page's arrows (``FINDS_PLATE_STANDS``), and what the
+stand refuses the run names with the page's words. The page is always
 served with ``--dry-run``. The chain of tools that fills the run document runs
 *without* it, on the demo's simulated stage: in dry run the stage does not move,
 every frame is plastic, and no state past the first three could be reached. The four
@@ -66,15 +73,13 @@ the recipe reads; ``demo-zeiss``'s autofocus focuses one shot at a time, which o
 recipe's map cannot use) reaches ``tool-lacks``, the
 card that names the lack with no button, and the tool's other states of that recipe are named not reached
 (``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. The
-time-lapse recipe is not refused on ``demo-zeiss`` (timelapse §4.3, #1067): its walk to the marks
+time-lapse recipe is not refused on ``demo-zeiss`` or ``demo-zeiss-rough`` (timelapse §4.3, #1067): its walk to the marks
 presses no *Lock the autofocus* and confirms no plane there (``ONE_SHOT_STANDS``), the operator's focus
 by eye being the question, and ``tool-marks``, ``tool-mark-visited`` and ``tool-mark-driven`` are
 reached on it, where the wells hold embryos (``embryos_per_well``) that the recipe finds: the
 tool has no preset control, so the third server serves a copy of the profile whose scan-plan
-suggestion is the pair of the ``zeiss-embryos`` preset (``embryo_profile``, §4.4 D54). On
-``demo-sample-rough`` (#1066) the nine states that go on from the STOP in the map's scan are named
-not reached too (``SCAN_ENDS_BEFORE_STOP``: its XY moves at once, so the scan has ended before the
-STOP reaches it). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
+suggestion is the pair of the ``zeiss-embryos`` preset (``embryo_profile``, §4.4 D54). The two folder
+states (m5 §33 D13, #950) type a folder in the plate screen's row **without
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
@@ -144,7 +149,14 @@ DEFAULT_OUT = ROOT / ".claude" / "ui-check"
 
 #: The stands the script may serve, a constant and not a parameter (#268). ``demo-sample-rough`` is
 #: ``demo-sample`` over a ``FakeCore`` that misbehaves (m1 §8, #1066): no adapter, no vendor DLL.
-ALLOWED_STANDS = ("demo-sample", "demo", "demo-zeiss", "demo-sample-rough")
+#: ``demo-zeiss-rough`` is ``demo-zeiss`` over a ``FakeMTB`` that misbehaves (m1 §8 D24, #1156).
+ALLOWED_STANDS = (
+    "demo-sample",
+    "demo",
+    "demo-zeiss",
+    "demo-sample-rough",
+    "demo-zeiss-rough",
+)
 
 SERVING_LINE = "serving the plate page"
 #: The page redraws on a 1 s tick (m5 §3): one pause after each action.
@@ -331,7 +343,7 @@ NEEDS_REFUSED = "the recipe is refused before its first step on this stand (#868
 #: The stands ``plate-to-nis`` (the tool's default recipe, which the scan and dry-run servers walk)
 #: is refused on, by what their profile or their autofocus lacks (above); a test pins each fact,
 #: so that a stand that gains what it lacked turns this red.
-REFUSED_STANDS = frozenset({"demo", "demo-zeiss"})
+REFUSED_STANDS = frozenset({"demo", "demo-zeiss", "demo-zeiss-rough"})
 #: The stands ``plate-to-timelapse`` (the time-lapse server's recipe) is refused on: it never turns
 #: to the scan objective and, where the autofocus does not hold focus, has the operator focus by
 #: eye (timelapse §4.3 D41, #1067), so the plain demo's profile, which names no objective and no
@@ -363,37 +375,30 @@ ONE_SHOT_NO_TIME_LINE = (
 #: its ended screen (``_wait_dry``, ``_act_tool_going_scan``).
 STAND_CANNOT = {
     "demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE},
+    "demo-zeiss-rough": {"wells-timed": ONE_SHOT_NO_TIME_LINE},
 }
 #: The stands whose autofocus holds focus one shot at a time and is never locked (m4 §11.9): the
 #: tool's walk does not wait for the strip to read the lock there (``_wait_for_the_lock``).
-ONE_SHOT_STANDS = frozenset({"demo-zeiss"})
-#: The stands whose XY moves at once: ``FakeCore``'s has no ``Velocity`` and no travel time (the
-#: rough stand, #1066), where the demo's crosses at 10 mm/s. The map's scan ends there in seconds,
-#: before ``tool-going-scan``'s STOP reaches it. A test pins the fact (``FakeCore``'s XY moves at
-#: once), so that a stand that gains a travel time turns this red.
-INSTANT_XY_STANDS = frozenset({"demo-sample-rough"})
-#: The stands whose first lock after a connection does not come (m1 §8 D9, #1045 F19, #1070): the
+ONE_SHOT_STANDS = frozenset({"demo-zeiss", "demo-zeiss-rough"})
+#: The stands whose first lock after a connection does not come (m1 §8 D12, #1045 F19, #1070): the
 #: autofocus reads on and not locked for ``lock_timeout_s``, then the layer switches it off. The
 #: operator presses *Lock the autofocus* once more, and the walk does (``_wait_for_the_lock``). A
 #: test pins the fact, so that a stand whose first lock comes turns this red.
 FIRST_LOCK_REFUSED_STANDS = frozenset({"demo-sample-rough"})
-#: The tool's states that go on from the STOP in the map's scan: ``tool-well-mosaic`` presses the
-#: *Resume* it leaves, and the eight after it go on from that press.
-TOOL_STOP_STATES = (
-    "tool-well-mosaic",
-    "tool-going-offline",
-    *TOOL_CHOICE_STATES,
-    *TOOL_SHIFT_STATES,
-    *TOOL_EDIT_STATES,
-)
-#: Why those nine are not reached on a stand in ``INSTANT_XY_STANDS`` (measured 2026-12-21, #1066:
-#: ``tool-well-mosaic`` timed out ten seconds on the *Resume* button, and the tool's log shows the
-#: STOP halting the stand at the 40x focus question after the scan was kept).
-SCAN_ENDS_BEFORE_STOP = (
-    "the stand's XY moves at once, so the map's scan ends before the STOP of tool-going-scan "
-    "reaches it and no Resume is drawn for the state to press (measured: it timed out on "
-    "the button, #1066)"
-)
+#: The stands whose 40x is sharp only within a few um of the plane (the rough profile's ``[sample]
+#: depth_of_field_um``, m1 §8 D9): at the question of the scan objective's focus the walk focuses
+#: first, as the operator does (``_focus_the_forty``), or the recipe's check of the 40x's kept
+#: calibration cannot read its field. A test pins the fact, so that a stand that gains or loses a
+#: depth of field turns this red.
+FORTY_SHALLOW_STANDS = frozenset({"demo-sample-rough"})
+#: How many times that walk presses *Z +1*: the layer's lock at the map objective ends ``below_um``
+#: (10 um) under the plane (m1 §8 D13), and the tool's focus screen shows no Z, so the presses are
+#: counted and not read (D23).
+FORTY_FOCUS_PRESSES = 10
+#: The stands whose XY restarts at each power-on, so that the time-lapse recipe asks the operator
+#: to bring one well before its focus question (``find-plate``, timelapse §4.5 D58, m1 §8 D24): the
+#: walk answers it with the page's arrows. A test pins the fact against each stand's ``[holder]``.
+FINDS_PLATE_STANDS = frozenset({"demo-zeiss-rough"})
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -677,6 +682,21 @@ TOOL_AUTOFOCUS_OFF = "autofocus off"
 #: page's tick and a slow machine three times that.
 TOOL_LOCK_REFUSED_AFTER_S = 6.0
 TOOL_Z_UP_1 = "Z +1"
+#: The controls of the ``find-plate`` question (``tool_page.ARROW_STEP_NAME`` and ``ARROW_STEPS_UM``,
+#: ``tool.xy_arrows`` and ``LABEL_PLATE_SHOWN``, which a test pins these to): the step select's
+#: class, its option for the longest step, and the answer's label.
+TOOL_ARROW_STEP_CLASS = "smc-tool-arrow-step"
+TOOL_ARROW_STEP = "5000 µm"
+TOOL_PLATE_SHOWN = "The well is there: go on"
+#: The presses that bring B2 under the objective on ``demo-zeiss-rough``: its plate lies
+#: ``rough_stand.XY_RESTART_SHIFT_UM`` from where ``demo-zeiss``'s does, so B2's centre is at
+#: (-19811, -13653) um, 1.4 mm from where four presses *Left* and three *Back* end (-20000,
+#: -15000), inside the "about 2 mm" of the question. Which way each arrow goes is ``[holder]
+#: right`` and ``back``'s (a test).
+TOOL_ARROW_JOGS: tuple[tuple[str, int], ...] = (("Left", 4), ("Back", 3))
+#: How long the walk rests after each press of an arrow: the next press is refused while a move
+#: goes.
+TOOL_ARROW_REST_MS = 2000
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
 #: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by
 #: it, and the option chosen is the stand's own plate (``StandSample.plate``).
@@ -840,7 +860,7 @@ class StandSample:
     """
 
     plate: str
-    refs: tuple[tuple[str, int, int], ...]
+    refs: tuple[tuple[str, float, float], ...]
     wells: tuple[str, str]
 
     @property
@@ -875,13 +895,22 @@ DEMO_ZEISS_SAMPLE = StandSample(
     (("A1", -47500, -28500), ("D6", 47500, 28500)),
     ("B2", "B5"),
 )
+#: ``demo-zeiss``'s plate as ``demo-zeiss-rough``'s camera images it: the XY of the Zeiss restarts
+#: at each power-on, so the profile's sample lies ``rough_stand.XY_RESTART_SHIFT_UM`` from where its
+#: ``[holder]`` says (m1 §8 D18, D24; a test pins the shift).
+DEMO_ZEISS_ROUGH_SAMPLE = StandSample(
+    "24-well",
+    (("A1", -38811.2, -32652.5), ("D6", 56188.8, 24347.5)),
+    ("B2", "B5"),
+)
 #: The stands whose camera images a sample: the others (``demo``) have none to register from. The
-#: rough stand's is ``demo-sample``'s, the very object: its ``[sample]`` is a byte for byte copy (a
+#: rough Ti2-E's is ``demo-sample``'s, the very object: its ``[sample]`` is a byte for byte copy (a
 #: test keeps it equal, ``tests/unit/test_profile_rough.py``).
 SAMPLES = {
     "demo-sample": DEMO_SAMPLE,
     "demo-zeiss": DEMO_ZEISS_SAMPLE,
     "demo-sample-rough": DEMO_SAMPLE,
+    "demo-zeiss-rough": DEMO_ZEISS_ROUGH_SAMPLE,
 }
 
 
@@ -1287,11 +1316,10 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
     opens on that card too and its closed screens have no *Connect the stand* to show
     (``LACKS_AT_THE_START``); it also has no sample, which the scan and time-lapse servers
     register the plate from. ``demo-sample`` lacks nothing: it reaches every state but
-    ``tool-lacks``. The rough stand does too, and cannot give the six states that go on from
-    the STOP in the map's scan (``INSTANT_XY_STANDS``): its XY moves at once, so the scan has
-    ended before the STOP reaches it and there is no *Resume* to press. The time-lapse states
-    (``TOOL_LAPSE_STATES``) are judged on ``LAPSE_REFUSED_STANDS``: that recipe's needs are not
-    ``plate-to-nis``'s, and ``demo-zeiss`` has them all.
+    ``tool-lacks``. ``demo-sample-rough`` does too, and reaches what ``demo-sample`` does. The
+    time-lapse states (``TOOL_LAPSE_STATES``) are judged on ``LAPSE_REFUSED_STANDS``: that
+    recipe's needs are not ``plate-to-nis``'s, and ``demo-zeiss`` and ``demo-zeiss-rough`` have
+    them all.
     """
     if name == "tool-lacks":
         if stand in REFUSED_STANDS:
@@ -1306,8 +1334,6 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
     refused = LAPSE_REFUSED_STANDS if name in TOOL_LAPSE_STATES else REFUSED_STANDS
     if stand in refused:
         return StatePlan(name, False, NEEDS_REFUSED)
-    if name in TOOL_STOP_STATES and stand in INSTANT_XY_STANDS:
-        return StatePlan(name, False, SCAN_ENDS_BEFORE_STOP)
     return StatePlan(name, True)
 
 
@@ -1693,6 +1719,12 @@ class Stand:
     holds_a_lock: bool = True
     #: Whether its first lock does not come and the operator presses again (``FIRST_LOCK_REFUSED_STANDS``).
     first_lock_refused: bool = False
+    #: Whether the walk focuses the 40x with *Z +1* before it answers its question
+    #: (``FORTY_SHALLOW_STANDS``).
+    focuses_the_forty: bool = False
+    #: Whether the recipe asks for one well first and the walk brings it with the arrows
+    #: (``FINDS_PLATE_STANDS``).
+    finds_plate: bool = False
     #: The image figure's box before *Enlarge*, which ``enlarged`` gives back after *Reduce*
     #: (m5 §24.6); ``None`` when the browser gave none.
     image_box: dict[str, float] | None = None
@@ -3498,7 +3530,7 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
     focus map as before (``tool-going-scan`` says it in the ended screen's words). A poll of the
     page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
 
-    On a stand in ``FIRST_LOCK_REFUSED_STANDS`` the first press does not lock (m1 §8 D9, #1070):
+    On a stand in ``FIRST_LOCK_REFUSED_STANDS`` the first press does not lock (m1 §8 D12, #1070):
     the layer waits ``lock_timeout_s`` and switches the autofocus off, and the tool draws no line
     of it on the focus screen, only the strip reading ``autofocus off`` again. A strip that
     still reads off ``TOOL_LOCK_REFUSED_AFTER_S`` after the press is that refusal: the walk
@@ -3937,6 +3969,27 @@ def _ticked_line(page: Any) -> str:
     return next((t for t in _panes(page) if TOOL_TICKED_LINE.search(t)), "none")
 
 
+def _show_the_plate(page: Any, stand: Stand) -> None:
+    """Answer ``find-plate``, where the recipe asks it, with the page's own arrows, as an operator does (timelapse §4.5 D62, m1 §8 D24).
+
+    Only on a stand in ``FINDS_PLATE_STANDS``: the others skip the step. The arrows are waited
+    for, the longest step chosen, then each of ``TOOL_ARROW_JOGS`` pressed with
+    ``TOOL_ARROW_REST_MS`` after it, and the question answered.
+    """
+    if not stand.finds_plate:
+        return
+    _tool_button(page, TOOL_ARROW_JOGS[-1][0]).wait_for(timeout=_tool_timeout_ms())
+    page.locator(f".{TOOL_ARROW_STEP_CLASS} select").select_option(
+        label=TOOL_ARROW_STEP
+    )
+    page.wait_for_timeout(SETTLE_MS)
+    for name, presses in TOOL_ARROW_JOGS:
+        for _ in range(presses):
+            _tool_button(page, name).click(timeout=_tool_timeout_ms())
+            page.wait_for_timeout(TOOL_ARROW_REST_MS)
+    _tool_button(page, TOOL_PLATE_SHOWN).click(timeout=_tool_timeout_ms())
+
+
 def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The time-lapse recipe chosen, then walked by its own controls to the marks screen: on ``demo-zeiss`` the proposals as found, on ``demo-sample`` a mark in each of B2 and B3 (timelapse D36, #861, §4.4 D54, #1068).
 
@@ -3953,7 +4006,8 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     recipe proposes them, and the state is the screen as the operator first sees it, the
     objects circled on the mosaic and shown as the sheet, none of them ticked, so that the
     button waits (``tool-mark-visited`` ticks and visits). No click is made: a click on a
-    circle would remove it.
+    circle would remove it. On a stand in ``FINDS_PLATE_STANDS`` the recipe asks for one well
+    first, which the walk brings with the arrows (``_show_the_plate``).
     """
     _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
     _tool_button(page, TOOL_CONNECT).click()
@@ -3964,6 +4018,7 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     page.wait_for_timeout(SETTLE_MS)
     _tool_tap_wells(page)
     _tool_button(page, TOOL_PLATE_ON).click()
+    _show_the_plate(page, stand)
     _tool_button(page, TOOL_FOCUSED).wait_for(timeout=_tool_timeout_ms())
     if stand.holds_a_lock:
         _tool_button(page, TOOL_LOCK).click()
@@ -4370,6 +4425,20 @@ def _is_disabled(page: Any, label: str) -> bool:
     return not _tool_button(page, label).first.is_enabled()
 
 
+def _focus_the_forty(page: Any, stand: Stand) -> None:
+    """At the question of the scan objective's focus, on a stand in ``FORTY_SHALLOW_STANDS``, press *Z +1* ``FORTY_FOCUS_PRESSES`` times, as the operator focuses the 40x (m1 §8 D23).
+
+    The lock at the map objective ends ``below_um`` under the cells' plane, and the 40x of such a
+    stand shows that plane over a few um only: unfocused, the check of the 40x's kept
+    calibration that follows the answer reads a field with nothing in it.
+    """
+    if not stand.focuses_the_forty:
+        return
+    for _ in range(FORTY_FOCUS_PRESSES):
+        _tool_button(page, TOOL_Z_UP_1).click(timeout=_tool_timeout_ms())
+        page.wait_for_timeout(SETTLE_MS)
+
+
 def _act_tool_going_offline(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """Press *In focus: go on* at the question of the scan objective's focus and wait for the going screen of the ``fields`` step, while ``route`` runs, to say the stand does not move (m5 §30.15 D103, D108).
 
@@ -4381,6 +4450,7 @@ def _act_tool_going_offline(page: Any, stand: Stand) -> list[tuple[str, str]]:
     ``TOOL_SCAN_TIMEOUT_S`` and never a fixed delay (FM-162); the ended screen is a failure said
     with its words. Returns the chip and the panel's lines as the page drew them.
     """
+    _focus_the_forty(page, stand)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
     while True:
@@ -4417,6 +4487,7 @@ def _act_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
     at the stand's band.
     """
     if _is_visible(page, TOOL_FOCUSED):
+        _focus_the_forty(page, stand)
         _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _wait_for_the_choice(page, band=None)
     return _choice_readings(page)
@@ -5786,8 +5857,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="demo-sample",
         help="the demo stand to serve (default: demo-sample, whose camera images a "
         "synthetic 96-well plate; demo-zeiss images a 24-well one over the Zeiss's own "
-        "devices; demo-sample-rough is demo-sample over a fake that misbehaves as the "
-        "Ti2-E's devices do; demo's camera images no sample)",
+        "devices; demo-sample-rough and demo-zeiss-rough are the same two over fakes that "
+        "misbehave as the stands did; demo's camera images no sample)",
     )
     parser.add_argument(
         "--out",
@@ -5878,6 +5949,8 @@ def _serve_and_drive(
         sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
         holds_a_lock=args.stand not in ONE_SHOT_STANDS,
         first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS,
+        focuses_the_forty=args.stand in FORTY_SHALLOW_STANDS,
+        finds_plate=args.stand in FINDS_PLATE_STANDS,
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
     # The bench's states on the dry-run server; the tool's on servers of their own after it: the
@@ -6055,8 +6128,8 @@ def _serve_tool(
     sample = args.stand in SAMPLES
     # The scan server of a stand of ``DARK_STANDS`` serves a copy of the profile with its cells dark and
     # over the glass the survey reads as smooth, and keeps the calibrations at both objectives
-    # (m5 §34 D13): the recipe then reaches the choice of the fields. ``demo-zeiss`` has no scan
-    # server: its recipe is refused before its first step (``NEEDS_REFUSED``, #868).
+    # (m5 §34 D13): the recipe then reaches the choice of the fields. The Zeiss demos have no scan
+    # server: their recipe is refused before its first step (``NEEDS_REFUSED``, #868).
     dark = not dry_run and not lapse and args.stand in DARK_STANDS
     try:
         if dark:
@@ -6077,6 +6150,8 @@ def _serve_tool(
         sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
         holds_a_lock=args.stand not in ONE_SHOT_STANDS,
         first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS,
+        focuses_the_forty=args.stand in FORTY_SHALLOW_STANDS,
+        finds_plate=args.stand in FINDS_PLATE_STANDS,
     )
     if sample:
         try:
