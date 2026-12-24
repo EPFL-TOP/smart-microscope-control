@@ -273,7 +273,8 @@ class _Stand:
         self.selected: list[tuple[str, bool]] = []
         self.properties: list[tuple[str, str, str]] = []
         self.closed = False
-        # The demo's XY has a Velocity; the rough stand's FakeCore's has none (#1066).
+        # The demo's XY has a Velocity, and the rough Ti2-E's too (m1 §8 D23); a fake that
+        # moves at once has none.
         self.core = SimpleNamespace(
             hasProperty=lambda device, name: (
                 velocity and (device, name) == ("XY", "Velocity")
@@ -356,8 +357,8 @@ def test_seeding_keeps_a_calibration_at_the_scan_objective_and_at_the_map_object
 def test_seeding_a_stand_whose_xy_has_no_velocity_writes_no_property(
     dark: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The rough stand's FakeCore moves at once and its XY has no Velocity (measured, #1066):
-    # the write would raise, and the seed would end before its first calibration.
+    # A `FakeCore` XY that moves at once (the default, `demo_like()`) has no Velocity: the write
+    # would raise, and the seed would end before its first calibration.
     monkeypatch.setattr(dark, "smooth_glass", lambda: None)
     stand, ran = _seeding(monkeypatch, velocity=False)
 
