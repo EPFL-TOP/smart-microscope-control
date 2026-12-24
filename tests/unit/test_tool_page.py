@@ -10532,6 +10532,12 @@ def test_the_store_is_not_read_at_a_tick(
 
     assert reads == [PLATE_TO_NIS.name]
 
+    # Another tab's choice of recipe is read at the next tick: the kept times are of one recipe.
+    assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+    view.tick()
+
+    assert reads == [PLATE_TO_NIS.name, PLATE_TO_TIMELAPSE.name]
+
 
 def test_an_offline_step_says_its_pace_and_a_scan_does_not(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
@@ -10655,6 +10661,7 @@ def test_a_page_opened_on_a_question_has_no_turn_and_a_refused_press_is_none(
     say = _with_line(page, monkeypatch)
     ask(page, "focus-map", "focus-map")
     view = shown(page)
+    assert view.turn_notice.turn == []
     written = _turns(view)
     view.tick()
     assert written == []
