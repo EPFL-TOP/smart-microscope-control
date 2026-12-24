@@ -51,7 +51,8 @@
   choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
   first keys) fixed by #1074's plan (§36, 2026-12-18); the shift's two frames overlaid before the list is saved (a
   second view of the choice screen's right half, a colour picture in the image view, the measure's own rendering) fixed by
-  #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22).
+  #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22);
+  the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -16981,7 +16982,7 @@ All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2),
   (FM-161). It is drawn from the same status as the chip, per tab (FM-151). The going screen's working panel no longer starts
   with `Step k of n, `: its headline is the line without those words (the step's title and the detail stay; `_sentence`
   takes off the title too, for the done screen, and is not reused here), because the rail says them. **No time left is drawn here.** A time left needs a measured source the tool does not
-  keep yet, and #1143 adds it to the rail's words.
+  keep yet, and #1143 adds it to the rail's words. *§40 adds it, on the bar's line; the words are unchanged.*
 - **D3. The walk's screens fixed here.**
   1. **F1, the window.** D1.5 holds on every `tool-*` state of both stands. The fix is the element that forces the width,
      found by the probe of §38.4. No width is guessed.
@@ -17134,3 +17135,182 @@ Figures are px from the window's top.
 
 **Not verified (for the owner)**: the column on the stand's own browser (Windows, its face and its window's inner height), and
 whether a 160 px picture of a well is enough to choose a field by a click there.
+
+## 40. The time left of the recipe from measured times, and the operator's turn heard (#1143)
+
+Fixed by #1143's plan (design session, 2026-12-24), from F2 and F14 of the newcomer's walk (#1072) and the owner's idea of
+2026-12-16 ("your turn" that is heard). **Merging this section decides it.** Read first what is counted (D1), the words when
+the last run had another number of wells (D4), and when the sound plays (D6). It changes no recipe, no step, no question and no
+file of a run folder.
+
+### 40.1 What was measured (2026-12-24, planning #1143)
+
+On `main` `dae6045e`, Panel 1.12.0, macOS, Chromium headless, with throwaway scripts outside the repository.
+
+- **smc's own time can be read from the timeline.** D1's rule, run on the 17 timelines under `local/` (runs at the
+  Ti2-E), gives **382 s** for the one that ended (`t3`, session 10, 84 events, 3318 s from the first stamp to the last): `fields`
+  142 s, `objects` 102 s, `map` 72 s, `register` 26 s, `shift` 21 s. #1072 had put it at 6 min 18 s by hand.
+  `timeline_summary`'s minutes less its operator's minutes agree there (381 s), but count a pass that failed: 94 s against 48 s
+  on `b1-2`. The 40x editor and *Choose again* fall inside the question `choice`, so they are the operator's time.
+- **The header has room on the bar's line.** With `about 1 h 05 min left (last run: 12 wells)` beside a shorter bar (188 px of
+  text, 224 px of bar, in `RAIL_PX = 420`), the rail goes from 28.7 to 36.1 px high and the header row stays as it was: 41.1 px
+  on `demo-sample`, 56.3 px on `demo-zeiss` (whose strip wraps), at 1280 x 800 and at 1280 x 620.
+- **The tab's title is `Panel Application`** on every screen today.
+- **The page is a secure context**: `smc ui` listens on `localhost` only, so `Notification` and `navigator.locks` are there.
+- **One sound for two tabs.** Two tabs of one context, each told of the same turn by its own periodic callback, each clicked
+  once: one chime in all, at each of the turns, with the claim of D7. A tab never clicked plays nothing (the browser holds
+  the audio back until a gesture) and, by D7, does not claim the sound either. With `Notification` stubbed, the permission was
+  asked once per tab, at the first click, and one notification was made per turn. A list parameter rewritten with the same
+  identity fired the browser's change event again: D6 writes it at a turn only, and D7 ignores an identity already seen.
+- Not measured: a real notification. Playwright's headless shell answers `denied` whatever is granted.
+
+### 40.2 Decisions
+
+- **D1. What is counted: smc's own seconds, per step, from the stamps.** `smc_seconds` (new, `smc/recipes/times.py`, pure) walks
+  the timeline's events by pairs `(a, b)` and adds the time between them to `b`'s step, never below 0, **except** when:
+  1. `a` is an `asked`: the operator's wait, whatever follows it (an answer, or *Focus {first} again*);
+  2. `a` is a step's own `ended` that is not `done`: the wait before *Try again*;
+  3. `a` is an action's `started` and `b` is not that action's `ended`: the process died in between;
+  4. `a` and `b` are an action's `started` and its `ended` `failed` or `refused`, and the next event is the step's own `ended`
+     that is not `done`: work that is made again. A run that ended `failed` because it asks for a well (`Run.asks`) is
+     followed by an `asked`, and counts.
+
+  A step skipped counts 0. A STOP's part of a scan counts, since the scan is continued. With `now`, the time since the last event
+  is added to its step under the same rules (3 and 4 do not apply to an action still going). A scan that *failed* and was then
+  continued from its checkpoint is counted from the retry only, so it reads short: accepted.
+- **D2. What is kept: the last finished run, per stand and recipe, in ADR-0012's store.** `RecipeTimes` in
+  `<store>/<profile>/recipe-times@<recipe>.json` (`kept_path`'s rule), replaced whole at each finished run. It holds the profile,
+  the recipe and its version, when it ended, the number of wells answered, and the seconds of every step. The session writes
+  it in `_recipe_done`, and only there. It is not written on a dry run, nor when a record of the document is a dry run's. A
+  write that fails is one log line and **changes nothing of the recipe's outcome** (it is a comfort, not a result).
+- **D3. A kept time is used or it is not there.** `StandSession.recipe_times(recipe)` answers `None` in a dry run (its scans take no
+  frame, and it ends at the map), when nothing is kept, for another version of the recipe, for steps that are not the
+  recipe's, and for a file that cannot be read or validated (logged once per text). The view reads it in `refresh`, never at a tick.
+- **D4. The time on the rail.** On the bar's line, right of a shorter bar, in `SMALL_EM` and `QUIET`, on every screen of the tool:
+  - the seconds left are what the current step took last time less what it has taken now (never below 0), plus all of the later
+    steps; before the first stamp, all the steps;
+  - `less than 1 min left` under 60 s, `about {m} min left` rounded up under an hour, `about {h} h {mm} min left` from there;
+  - when the current step has taken longer than last time, `more than` in place of `about`, and `longer than the last run` when
+    less than a minute is left: the page never counts down to a zero that does not come;
+  - with ` (last run: {n} wells)` after it while the wells answered now are not as many, or not answered yet: a scan's time goes
+    with the wells, and scaling it would be a guess;
+  - `time left not known yet` when D3 answers `None`; nothing on the done screen.
+
+  The element's `title` says `smc's own work, as timed in the run of {YYYY-MM-DD} on this stand. The time you take is not in it.`
+  `rail_words` and `rail_parts` are unchanged.
+- **D5. A step that does not move the stand says its own pace.** While the activity going is `offline` and its report has a
+  total, the working panel's words become `32 of 109: B3 B3_0037 (1:41 so far, about 4:03 left at this pace)`, by the rule of
+  `scan_progress_lines` (between the first report and the latest, two reports a clock tick apart, FM-197), now one function that
+  both call. No other step gets it: a scan's pace inside a well says nothing of the travel between two (§17.10.3).
+- **D6. What a turn is.** A tab that drew `working` and now draws another mode has seen a turn: a question, a stop, or the end (the
+  end is a turn too: nobody is looking then either). The mode is `tool_mode(state, halted=False)`, so that a STOP is a turn once
+  the step has ended, not at the press and again at the end. Its identity is the timeline's last stamp and the mode, the same in
+  every tab. A page opened on a question, a press refused with nothing stamped, and Live started and ended at a question are not
+  turns. The view writes `turn` at a turn only.
+- **D7. The browser's half: `TurnNotice`** (new, `smc/ui/turn.py`, a hidden `JSComponent` as `KeyListener` is).
+  - **The title** follows the chip on every tab: `smc: working`, `smc: waiting for you`, `smc: stopped`, `smc: done`.
+  - **The sound** is two short notes made with `AudioContext` (660 then 880 Hz, 0.3 s in all, no file), once per turn.
+  - **The notification** has the tab's title and, as its body, the rail's words; its `tag` is `smc-turn`, so a later one takes the
+    place of the last.
+  - **The first click on the page** opens the audio and asks for the notification's permission when it was never asked. Refused or
+    not there: the title and the sound stay, and nothing is said.
+  - **One tab each.** The sound and the notification are each claimed in `localStorage` with the turn's identity, under
+    `navigator.locks` where it exists; a tab that cannot play does not claim. The claim is the browser's and not the server's: a
+    closed tab's session lives on for a while on the server, and would claim a sound that nobody hears.
+
+### 40.3 Interface
+
+```python
+# smc/recipes/times.py (new; pure: the standard library and smc.run)
+def smc_seconds(
+    timeline: RecipeTimeline, *, now: datetime | None = None
+) -> dict[str, float]: ...
+def wells_answered(
+    timeline: RecipeTimeline | None,
+) -> int: ...  # the latest answer that holds wells; 0
+
+
+# smc/plugins/kept_times.py (new; beside kept.py, whose kept_path, stand_data_root and KeptError it uses)
+class RecipeTimes(BaseModel):  # frozen, extra="forbid", allow_inf_nan=False
+    version: Literal[1] = 1
+    profile: str
+    recipe: str
+    recipe_version: int
+    ended_utc: AwareDatetime
+    wells: int  # >= 0
+    seconds: dict[str, float]  # each >= 0
+
+
+def keep_times(times: RecipeTimes, *, root: Path | None = None) -> Path: ...
+# None: nothing kept, or another version. KeptError: there and unusable.
+def read_times(
+    *, profile: str, recipe: str, recipe_version: int, root: Path | None = None
+) -> RecipeTimes | None: ...
+
+
+# smc/ui/session.py: StandSession
+def recipe_times(self, recipe: Recipe) -> RecipeTimes | None: ...
+
+
+# smc/ui/guide.py
+def pace_left_s(done: int, total: int, clock: RunClock | None) -> float | None: ...
+
+
+# smc/ui/tool.py (pure)
+@dataclass(frozen=True, slots=True)
+class TimeLeft:
+    seconds: float
+    over: bool  # the current step has taken longer than last time
+
+
+def time_left(
+    steps: Sequence[str], kept: Mapping[str, float], step: int | None, spent_s: float
+) -> TimeLeft: ...
+def rail_time(
+    left: TimeLeft | None, *, done: bool, wells: int, kept_wells: int
+) -> str: ...
+def progress_words(
+    progress: Progress | None, elapsed_s: float | None, left_s: float | None = None
+) -> str: ...
+
+
+TAB_TITLES: Final[dict[ToolMode, str]]
+
+
+def turn_id(
+    mode: ToolMode, timeline: RecipeTimeline | None
+) -> str | None: ...  # None: no stamp
+
+
+# smc/ui/turn.py (new)
+class TurnNotice(pn.custom.JSComponent):
+    page_title = param.String(default="smc")
+    turn = param.List(
+        default=[], item_type=str
+    )  # [] or [identity, title, body], written at a turn
+```
+
+`tool_page` gains `RAIL_TIME_NAME = "smc-tool-rail-time"` (the class of the time's element) and `ToolView.turn_notice`.
+
+### 40.4 Tests and `/ui-check`
+
+- **Pure**: D1's four exceptions, each alone, the skip, the STOP continued and `now`; every line of D4; the pace; the turn's identity.
+- **The store**: a round trip, another version, a file cut short, another stand's file.
+- **The session, on the demo stand**: a finished run keeps its times; a dry run, a stopped one and one with a dry run's record do not;
+  a store that cannot be written leaves the outcome as it was.
+- **The tool page**: the time on each screen; one turn per wait, none while it holds, the same identity in two views; a STOP is one turn.
+- **`/ui-check`**: every `tool-*` state adds `tab title:` and `rail time:`. The seed of the simulated stand also keeps times made up for
+  the picture (60 s a step, 2 wells), so `tool-going-scan` draws a number; the dry-run states read `time left not known yet`.
+- **The browser's half** is checked by the develop session with a two-tab Playwright probe in its scratch folder, `Notification`
+  stubbed; its numbers go in the Report.
+
+### 40.5 What this does not do
+
+- No time scaled by wells, fields or time points, and no average of several runs: the last finished one, said as such.
+- *Choose again* (§34 D4) stays on its question for its 70 to 142 s: the chip says `waiting`, and its end is not a turn.
+- No setting for the sound, no volume, no sound on the bench, and no repeat: a turn missed is still in the title.
+- `scripts/dev/recipe_times.py` is unchanged.
+
+**Not verified (for the owner, at the rehearsal of #1071)**: whether the chime is heard from the bench and is not a nuisance at the
+short steps between two questions; a real notification in the stand's browser on Windows; and the first real time left, which needs
+one finished run on that stand.
