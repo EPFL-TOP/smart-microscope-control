@@ -5380,8 +5380,8 @@ def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to
     snap._wait_for_the_lock(page, _fake_stand())
     assert page.polls == 3
     assert page.order == []
-    # A one-shot autofocus (demo-zeiss) never reads locked and the tool draws no line of the
-    # refused press: the walk does not wait there, and the recipe's end is the next state's words.
+    # A one-shot autofocus (demo-zeiss) never reads locked: the walk does not wait there, and
+    # the recipe's end is the next state's words.
     one_shot = _ToolPage(clock=clock, panes=[["Z 0 µm | autofocus off"]])
     snap._wait_for_the_lock(one_shot, _fake_stand(holds_a_lock=False))
     assert one_shot.polls == 0
