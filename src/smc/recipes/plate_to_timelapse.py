@@ -122,11 +122,12 @@ __all__ = [
 
 #: The marks question (D30, D49): the tool draws its ``marks`` screen for the key ``MARKS_ASK``,
 #: and says these words above the picture, as a card (m5 §30.15 D101). The objects found are
-#: circled on each well's mosaic and shown as the sheet of cards under it.
+#: circled on each well's mosaic and shown as cards in the left column (timelapse §4.6 D71); on
+#: a well where nothing was found the card does not promise circles.
 ASK_MARKS: Final = AskTemplate(
     "Choose the objects to image",
     (
-        "the objects found are circled on each well's mosaic and shown below it",
+        "the objects found, if any, are circled on each well's mosaic, each with a card",
         "Next and Previous take the stage to each in turn; tick the ones to image",
         "a click on the mosaic adds an object, a click on a circle removes it",
     ),

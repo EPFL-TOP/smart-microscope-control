@@ -654,7 +654,7 @@ def test_the_marks_step_is_closed_only_with_a_ticked_mark() -> None:
     assert ask.request(_facts()) == AskText(
         headline="Choose the objects to image",
         steps=(
-            "the objects found are circled on each well's mosaic and shown below it",
+            "the objects found, if any, are circled on each well's mosaic, each with a card",
             "Next and Previous take the stage to each in turn; tick the ones to image",
             "a click on the mosaic adds an object, a click on a circle removes it",
         ),
