@@ -806,6 +806,33 @@ def test_an_engaged_autofocus_is_switched_off_once_before_anything_moves(
     assert autofocus.is_engaged() is False
 
 
+def test_an_origin_finer_than_the_target_is_refused_before_anything_turns(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # m3 §34.10 D25: the 40X as origin and the 10X as target. Every check of the calibrations
+    # passes; the target's texture could not be looked for in the 40X's frame, so nothing is
+    # turned or moved, and a lock the operator took stays.
+    rig = _rig(open_stand())
+    autofocus = rig.stand.require(Autofocus)
+    autofocus.engage()
+
+    refused = _refused(
+        rig.stand,
+        run_doc,
+        documents,
+        origin=FORTY,
+        target=TEN,
+        calibrations=(documents.forty, documents.run),
+    )
+
+    assert f"origin {FORTY}, target {TEN}: " in refused.reason
+    assert "is finer than the target's" in refused.reason
+    assert rig.turret.turns == []
+    assert rig.stage.moves == 0
+    assert rig.camera.snaps == 0
+    assert autofocus.is_engaged()
+
+
 @pytest.mark.parametrize(
     ("given", "said"),
     [
