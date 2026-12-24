@@ -304,6 +304,13 @@ class Run:
     session writes as the document's marks, unticked, when it ends ``done`` in a real run
     (``well-objects``). The session is the marks' one writer (D26), so the write is its own and
     not the plugin's; ``marks_proposed_from`` names the attempt it was made from.
+
+    ``not_taken`` (m3 §34.10 D24): why the usable record the document holds is not taken, a
+    line read from the facts once before the action, said on the recipe's line while the plugin
+    runs and at the head of the action's outcome; ``None`` when there is nothing to say. It
+    decides nothing: ``rerun_unless_closed`` and the step's ``closed`` do, so a ``Run`` that
+    has it is one whose step's check reads the same rule, or the line would say a record is not
+    used that the step goes on to take.
     """
 
     plugin: str
@@ -318,6 +325,7 @@ class Run:
     own_pairs_only: bool = False
     failed_words: Callable[[RecipeFacts, str], str] | None = None
     proposes_marks: bool = False
+    not_taken: Callable[[RecipeFacts], str | None] | None = None
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | PlacePlate | Run
