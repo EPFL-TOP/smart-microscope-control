@@ -40,12 +40,14 @@ __all__ = [
     "BAND_NOT_VALID",
     "BAND_STEP_UM",
     "CELL_COLOUR",
+    "CHOICE_KEYS_LINE",
     "CHOICE_LAYERS",
     "CHOOSE_AGAIN_TITLE",
     "FIELD_COLOUR",
     "MAX_BAND_UM",
     "NOT_AT_THE_CHOICE",
     "ROUTE_COLOUR",
+    "WELL_KEYS",
     "Point",
     "WellChoice",
     "band_of",
@@ -53,6 +55,17 @@ __all__ = [
     "choice_counts",
     "well_choice",
 ]
+
+#: The keys of the choice screen's wells, with the editor closed (timelapse §4.6 D67): the
+#: marks screen's and the editor's *next* and *previous*, on the wells of the select.
+WELL_KEYS: Final[Mapping[str, str]] = {
+    "n": "next",
+    "PageDown": "next",
+    "p": "previous",
+    "PageUp": "previous",
+}
+#: The keys, said in the choice's column when the select has two wells or more.
+CHOICE_KEYS_LINE: Final = "Keys: N next well, P previous well"
 
 #: The widest band the tool offers: wider than the radius of a 6-well plate's well (17 mm), so
 #: that nothing is left, and a value that cannot be typed past it by a slip (FM-74).
