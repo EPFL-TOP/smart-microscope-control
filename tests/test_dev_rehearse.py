@@ -527,6 +527,89 @@ def test_a_microscope_with_no_rough_stand_gets_exit_3_and_a_line_saying_so(
     assert "no rough stand for nikon-tie" in capsys.readouterr().out
     assert rh.main(["rough", "nikon-ti2"]) == 0
     assert capsys.readouterr().out.strip() == "demo-sample-rough"
+    assert rh.main(["rough", "zeiss-observer7"]) == 0
+    assert capsys.readouterr().out.strip() == "demo-zeiss-rough"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "call",
+        "CALL",
+        "@call",
+        "call call",
+        "if exist r.json",
+        "IF NOT EXIST r.json",
+        "if not defined S",
+        "if errorlevel 1",
+        "if cmdextversion 2",
+        "if /i not errorlevel 0",
+        'if "a"=="b"',
+        "if a==b",
+        "if a == b",
+        "if a== b",
+        "if a ==b",
+        "if /i a equ b",
+        "if not 1 GEQ 2",
+        "if exist r.json call",
+        "call if exist r.json",
+        "if exist r.json if a==b",
+    ],
+)
+def test_a_call_or_an_if_before_smc_is_checked_as_the_smc_line_it_runs(
+    before: str,
+) -> None:
+    # A wrong command behind each form is one finding: the statement is smc's, and before
+    # this it read `unknown`, so a checklist that was wrong there read clean.
+    right = fence(f"{before} smc z jog 1")
+    wrong = fence(f"{before} smc z nudge 5")
+    assert statements(right) == [f"{before} smc z jog 1"]
+    assert run_check(right) == []
+    assert [f.problem for f in run_check(wrong)] == ["no command 'z nudge'"]
+
+
+def test_an_if_runs_only_what_follows_its_condition() -> None:
+    # `echo smc` is echo's, a block's `(` and `)` are cmd's and not the command's, an
+    # unreadable condition is left as it is, and the condition's own `%X%` is still read.
+    assert run_check(fence("if exist x echo smc z nudge 5")) == []
+    assert statements(fence("if exist x echo smc z nudge 5")) == []
+    blocked = fence("if exist x (smc z jog 1) ", 'if a==b ("smc" z nudge 5)')
+    assert statements(blocked) == [
+        "if exist x (smc z jog 1)",
+        'if a==b ("smc" z nudge 5)',
+    ]
+    assert [f.problem for f in run_check(blocked)] == ["no command 'z nudge'"]
+    assert run_check(fence("if x smc z nudge 5", "if exist", "call", "if a==b")) == []
+    unset = run_check(fence("if %X%==1 smc z get"))
+    assert [f.problem.startswith("%X% is used") for f in unset] == [True]
+
+
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        ("smc doctor>log.txt", "smc doctor"),
+        ("smc doctor>>log.txt", "smc doctor"),
+        ("smc doctor<in.txt", "smc doctor"),
+        ("smc doctor>log 2>&1", "smc doctor"),
+        ("smc doctor2>log", "smc doctor2"),
+        ("smc doctor 2>log", "smc doctor"),
+        ("smc run goto-well --param well=<W1>", "smc run goto-well --param well=<W1>"),
+        (
+            "smc run goto-well --param well=<the well> --param side=up>log",
+            "smc run goto-well --param well=<the well> --param side=up",
+        ),
+        ("smc run goto-well --param well=^>x", "smc run goto-well --param well=^>x"),
+        (
+            'smc run goto-well --param "well=a>b"',
+            'smc run goto-well --param "well=a>b"',
+        ),
+        ("smc run goto-well --param well=^^>log", "smc run goto-well --param well=^^"),
+    ],
+)
+def test_a_glued_redirection_ends_a_statement_and_a_placeholder_does_not(
+    line: str, read: str
+) -> None:
+    assert [ln.text for ln in rh.parse(fence(line))] == [read]
 
 
 def comment(created_at, body, number=1):
@@ -703,7 +786,10 @@ def test_every_variable_cmd_sets_itself_is_not_a_finding(name: str) -> None:
 
 @pytest.mark.parametrize(
     "language",
-    ["bat", "cmd", "powershell", "ps1", "sh", "bash", "console", "shell", "BAT"],
+    [
+        *("bat", "batch", "cmd", "powershell", "pwsh", "ps1"),
+        *("sh", "bash", "console", "shell", "BAT"),
+    ],
 )
 def test_a_fence_in_each_shell_language_is_read_as_commands(language: str) -> None:
     findings = run_check(fence("smc z nudge 5", lang=language))
@@ -808,15 +894,15 @@ def test_a_checklist_that_read_nothing_or_skipped_a_fence_says_so(
 ) -> None:
     # a fence in a language that is not a shell's is output (D5), and a checklist whose
     # commands are all in one would read clean: the line says what was not read (FM-98)
-    path = tmp_path / "pwsh.md"
-    path.write_text(fence("smc z nudge 5", lang="pwsh"), encoding="utf-8")
+    path = tmp_path / "yaml.md"
+    path.write_text(fence("smc z nudge 5", lang="yaml"), encoding="utf-8")
     assert rh.main(["check", str(path)]) == 0
     said = capsys.readouterr().out
     assert "0 statements read" in said
-    assert "fences read as output: pwsh x1" in said
+    assert "fences read as output: yaml x1" in said
     assert "nothing was read" in said
     assert rh.main(["lines", str(path)]) == 0
-    assert json.loads(capsys.readouterr().out)["fences_read_as_output"] == {"pwsh": 1}
+    assert json.loads(capsys.readouterr().out)["fences_read_as_output"] == {"yaml": 1}
     mixed = tmp_path / "mixed.md"
     mixed.write_text(
         fence("smc z get") + fence("x", lang="text") + fence("y", lang="text"),
