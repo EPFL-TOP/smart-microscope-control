@@ -461,8 +461,9 @@ connection, and is refused where there is none, as at a console.
 
 **A registration read on a later day there** is in another frame if the stand was switched
 off since, and nothing in the numbers says so (#1038): the page refuses to use one made
-before the stand was connected, and `smc run` logs a WARNING that names the record and its
-time, and goes on. Register again after a power-on.
+before the stand was connected, or to register from centres and walls captured before it, and
+`smc run` logs a WARNING that names the record and its time, and goes on. After a power-on,
+capture the wells again and register again.
 
 - **Only the centre.** The estimate can be a few hundred µm off, more than a wall is
   from the centre: `side=` other than `centre` is refused (`a wall is reached through

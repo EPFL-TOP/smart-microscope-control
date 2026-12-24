@@ -112,7 +112,12 @@ from smc.ui import tool_page as tool_page_mod
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.field_editor import SAVE_LABEL
 from smc.ui.frames import Frame
-from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
+from smc.ui.guide import (
+    RECIPE_CHOICE_FOLLOWS,
+    RUN_THE_RECIPE,
+    SCAN_HALTED,
+    well_under,
+)
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
 from smc.ui.look import ACTION_MAX_PX, QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
 from smc.ui.marks import NO_FRAME_HERE, THUMB_PX, thumbnail
@@ -9671,9 +9676,17 @@ def test_the_xy_arrows_are_drawn_at_find_plate_only(zeiss_page: PlatePage) -> No
     # Nothing says where the plate is: a cross on a well of this map would be steered by.
     assert page.view().pose.kind == "unplaced"
     assert view.plate_map.stage_source.data["x"] == []
-    page.session._stand().place_plate_um(0.0, 0.0)
+    # Nor while a place is held: at a second plate's question it is the last plate's.
+    # The stage stands at (0, 0), and that place puts B2 there.
+    held = page.session._stand()
+    held.place_plate_um(0.0, 0.0)
+    (b2,) = [w for w in page.view().wells if w.well == "B2"]
+    held.place_plate_um(-b2.center_um[0], -b2.center_um[1])
     view.tick()
-    assert view.plate_map.stage_source.data["x"] == [0.0]
+    assert well_under(page.view().wells, page.view().pose, _xy(page)) == "B2"
+    assert view._zoom_well is None
+    assert page.view().pose.kind == "estimated"
+    assert view.plate_map.stage_source.data["x"] == []
     # The Z buttons' hint would contradict the card: nothing is focused here.
     assert not view.focus_line.visible
     assert "smc-image-room" in view.image_view.panel().css_classes
@@ -9689,6 +9702,7 @@ def test_the_xy_arrows_are_drawn_at_find_plate_only(zeiss_page: PlatePage) -> No
     assert view.state.ask == "focus-map"
     assert view.controls.visible
     assert not view.arrows.visible
+    assert view.plate_map.stage_source.data["x"] == [0.0]
     assert "smc-image-room" not in view.image_view.panel().css_classes
     # An arrow a stale tab still draws moves nothing (FM-169).
     assert _press_arrow(view, "Right") == (0.0, 0.0)

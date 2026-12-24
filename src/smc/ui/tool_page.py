@@ -5320,12 +5320,17 @@ class ToolView:
         the well changed, and only while it is shown (a map framed while hidden is never
         framed: the change of screen frames it).
 
-        No cross on a map that nothing placed: at ``find-plate`` (timelapse §4.5) the operator
-        would drive it onto the well drawn, and the stage is anywhere but there.
+        No cross on a map that nothing placed, nor while the question is ``find-plate``
+        (timelapse §4.5), where the place still held is the last plate's: the operator would
+        drive the cross onto the well drawn, and the stage is anywhere but there. Nor does the
+        zoom follow the stage then: it would name a well of the last plate's place.
         """
         view = self._view
+        finding = self.state is not None and shows_the_arrows(self.state.ask)
         stage_well = (
-            None if view is None else well_under(view.wells, view.pose, status.xy_um)
+            None
+            if view is None or finding
+            else well_under(view.wells, view.pose, status.xy_um)
         )
         label = "" if view is None else well_label(stage_well, view.pose)
         field = progress_field(None if view is None else view.plan, status)
@@ -5336,7 +5341,7 @@ class ToolView:
         )
         well = scan_well if scan_well is not None else stage_well
         shown = self._map_of(self._shown)
-        unplaced = view is not None and view.pose.kind == "unplaced"
+        unplaced = finding or (view is not None and view.pose.kind == "unplaced")
         for plate_map in shown:
             plate_map.draw_cross(None if unplaced else status.xy_um, label)
         if well is not None:

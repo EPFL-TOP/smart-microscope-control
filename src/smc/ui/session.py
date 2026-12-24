@@ -2281,6 +2281,24 @@ class StandSession:
             return self._profile.holder.fixed_centre_um
         return stand.plate_centre_um
 
+    @property
+    def places_count_from(self) -> datetime | None:
+        """Since when a place read in XY is one of the stage's frame as it is now, or ``None`` when that is not asked (timelapse §4.5 D60).
+
+        The time the held stand was opened, on a stand whose XY restarts at each power-on and in
+        a real run: an earlier place may be of another frame. ``None`` on a closed stand, whose
+        next connection decides, on a stand that keeps its origin and in a dry run.
+        """
+        stand = self._microscope
+        if (
+            stand is None
+            or not self._profile.holder.xy_restarts_at_power_on
+            or stand.dry_run
+            or stand.is_offline
+        ):
+            return None
+        return stand.opened_utc
+
     def place_lost(self, recipe: Recipe, timeline: RecipeTimeline | None) -> bool:
         """Whether the plate this timeline found may have moved in XY: found before this connection, on a stand whose XY restarts (timelapse §4.5 D60).
 
@@ -2871,13 +2889,13 @@ class StandSession:
         if stand is None:
             return None
         old = list(before_the_connection(plugin, doc, stand, resume=resume))
-        if plugin.name == "goto-point" and self._profile.holder.xy_restarts_at_power_on:
+        since = self.places_count_from
+        if plugin.name == "goto-point" and since is not None:
             plate = doc.provider("plate")
             if (
                 plate is not None
                 and plate.finished_utc is not None
-                and plate.finished_utc < stand.opened_utc
-                and not (stand.dry_run or stand.is_offline)
+                and plate.finished_utc < since
             ):
                 old.append(plate)
         if not old:

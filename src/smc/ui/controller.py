@@ -180,6 +180,7 @@ from smc.ui.guide import (
     calibration_file,
     calibration_goes_to_a_document,
     calibration_paths,
+    captured_before,
     centres_reach_note,
     checkpoint_note,
     command_line,
@@ -381,6 +382,13 @@ _GEOMETRY_KEPT = 4
 
 
 _Capture = TypeVar("_Capture", WellRef, WallTouch)
+
+
+def _capture_key(capture: WellRef | WallTouch) -> tuple[str, str, float, float]:
+    """What a capture is told by, on the page and in a run's pairs: its well, its wall's side (``""`` for a centre) and its position."""
+    side = capture.side if isinstance(capture, WallTouch) else ""
+    return (normalise_well(capture.well), side, capture.x_um, capture.y_um)
+
 
 #: "No ``view()`` has read the run document yet": not an attempt, and not ``None`` (no provider).
 _UNSEEN = object()
@@ -1322,8 +1330,8 @@ def _well_or_as_given(well: str) -> str:
         return well
 
 
-def _refs_pair(params: Sequence[str]) -> object | None:
-    """The ``refs=`` pair of ``params`` read as JSON, as ``parse_params`` would read it; ``None`` when there is none or it is not JSON.
+def _refs_pair(params: Sequence[str], name: str = "refs") -> object | None:
+    """The ``refs=`` pair of ``params`` (or the pair ``name``) read as JSON, as ``parse_params`` would read it; ``None`` when there is none or it is not JSON.
 
     The last pair wins, as it does for the parser. A value that is not JSON is the
     parser's refusal to make, not this reader's: it says nothing.
@@ -1331,7 +1339,7 @@ def _refs_pair(params: Sequence[str]) -> object | None:
     found: object | None = None
     for item in params:
         key, separator, value = item.partition("=")
-        if separator and key == "refs":
+        if separator and key == name:
             try:
                 found = json.loads(value)
             except (ValueError, RecursionError):
@@ -1428,6 +1436,13 @@ class _BenchHooks:
             # §11.4): a usable plate would be replaced by a failure. The page refuses
             # first, nothing written, before the parameters are read (FM-169, m5 §12.3).
             return f"{plugin}: {refusal}"
+        if "refs" in PAGE_PARAMS.get(plugin, ()) and (
+            refusal := page._captured_before_refusal(params)
+        ):
+            # Places of another frame would register with no residual that says so, or be driven
+            # to (timelapse §4.5 D60, FM-361). Judged on the pairs of the click: a tab may still
+            # draw captures another one has replaced (FM-169).
+            return f"{tool_title(plugin)}: {refusal}"
         if plugin == "timing" and (refusal := page._timing_refusal()) is not None:
             # `timing` refuses a dry run too, and its refusal is a `failed` record that
             # replaces any usable `timings` (§11.4): *Measure the time*'s view waits for it,
@@ -1699,6 +1714,11 @@ class PlatePage:
         # place, so that a tab reading it between two writes sees one or the other
         # (FM-151). A capture restored from a run document has no entry: unknown.
         self._capture_objectives: dict[str, str | None] = {}
+        # When each capture was made, by what it is (``_capture_key``) and not by its well, so
+        # that pairs drawn before a recapture are still judged as the captures they hold. One
+        # restored from a run document has its run's start. Entries are added and never taken
+        # out: one assignment each, which two tabs cannot lose (FM-151).
+        self._captures_made: dict[tuple[str, str, float, float], datetime] = {}
         doc, _unreadable = session.document()
         if not keep_plate:
             self._plate, self._plate_chosen = self._initial_plate(doc)
@@ -2964,7 +2984,9 @@ class PlatePage:
             # After the XY read, in the same block: the label is the turret's at this
             # capture, so that a turn between two captures shows on the Plate screen.
             objective = _objective_in_place(microscope)
+            made = datetime.now(timezone.utc)
         ref = WellRef(well=name, x_um=position.x_um, y_um=position.y_um)
+        self._captures_made[_capture_key(ref)] = made
         kept = tuple(r for r in self.refs if normalise_well(r.well) != name)
         # The objective first: a tab that reads between the two writes sees a well with
         # no entry (unknown), never a new centre with the old objective (FM-151).
@@ -3042,9 +3064,11 @@ class PlatePage:
             if microscope is None:
                 raise RuntimeError(NOT_CONNECTED)
             position = microscope.require(XYStage).position_um()
+            made = datetime.now(timezone.utc)
         touch = WallTouch(
             well=name, side=stage_side, x_um=position.x_um, y_um=position.y_um
         )
+        self._captures_made[_capture_key(touch)] = made
         kept = tuple(
             w
             for w in self.walls
@@ -3068,6 +3092,49 @@ class PlatePage:
             w: o for w, o in self._capture_objectives.items() if w != name
         }
         self._drop_goto_answer()
+
+    def _made_before(self, captures: Iterable[WellRef | WallTouch]) -> tuple[str, ...]:
+        """Those of ``captures`` made before the held connection, on a stand whose XY restarts, as the page names them (timelapse §4.5 D60).
+
+        ``()`` on every other stand, in a dry run and on a closed stand. A place this page did
+        not capture (the profile's sample, a reference typed) is not judged. A wall is named by
+        its well alone: its side is the stage's, and the operator's is the image's (FM-189).
+        """
+        since = self._session.places_count_from
+        if since is None:
+            return ()
+        names: list[str] = []
+        for capture in captures:
+            made = self._captures_made.get(_capture_key(capture))
+            if made is not None and made < since:
+                what = "a wall" if isinstance(capture, WallTouch) else "the centre"
+                names.append(f"{what} of {capture.well}")
+        return tuple(dict.fromkeys(names))
+
+    @property
+    def captures_from_before(self) -> tuple[str, ...]:
+        """The page's captures that a registration refuses as made before the held connection (``_made_before``); no device is read."""
+        return self._made_before((*self.refs, *self.walls))
+
+    def _captured_before_refusal(self, params: Sequence[str]) -> str | None:
+        """Why a registration from the ``refs`` and ``walls`` of ``params`` is refused for when they were captured, or ``None`` (timelapse §4.5 D60).
+
+        A pair that is not a list of captures is the parser's to refuse, as in ``_refs_pair``.
+        """
+        captures: list[WellRef | WallTouch] = []
+        models: tuple[tuple[str, type[WellRef] | type[WallTouch]], ...] = (
+            ("refs", WellRef),
+            ("walls", WallTouch),
+        )
+        for name, model in models:
+            found = _refs_pair(params, name)
+            for item in found if isinstance(found, list) else ():
+                try:
+                    captures.append(model.model_validate(item))
+                except ValidationError:
+                    continue
+        old = self._made_before(captures)
+        return captured_before(old) if old else None
 
     def page_params(self, plugin: str) -> list[str]:
         """The ``key=value`` pairs the page fills itself for ``plugin`` (``PAGE_PARAMS``).
@@ -4197,6 +4264,8 @@ class PlatePage:
         problem = walls_centres_problem(len(refs))
         if problem is not None:
             return [], problem
+        if old := self._made_before(refs):
+            return [], captured_before(old)
         centres = ", ".join(ref.well for ref in refs)
         why.append(
             f"plate, refs: the {len(refs)} centres of {centres} captured on this "
@@ -4812,6 +4881,8 @@ class PlatePage:
         if not self._plate_chosen:
             return [], PLATE_NOT_CHOSEN
         if self.refs or self.walls:
+            if old := self.captures_from_before:
+                return [], captured_before(old)
             why.append(
                 f"plate, refs, walls: the {len(self.refs)} centres and "
                 f"{len(self.walls)} walls captured on this page"
@@ -4941,6 +5012,8 @@ class PlatePage:
                 )
             if reason is None and name == "plate-walls":
                 reason = walls_centres_problem(len(self.refs))
+                if reason is None and (old := self._made_before(self.refs)):
+                    reason = captured_before(old)
             if reason is None:
                 kept = reachable_checkpoint(name, doc, profile=profile, dry_run=dry_run)
                 if kept is not None:
@@ -5229,6 +5302,11 @@ class PlatePage:
         elif provider.plugin == "plate-walls":
             # It takes centres and measures the walls itself: it has no walls to give.
             self.refs = self._captured(provider, "refs", WellRef)
+        # The document does not say when they were captured, only that a run used them: one
+        # started on the held connection was refused any older (``_captured_before_refusal``).
+        restored: tuple[WellRef | WallTouch, ...] = (*self.refs, *self.walls)
+        for capture in restored:
+            self._captures_made[_capture_key(capture)] = provider.started_utc
 
     def _restore_through_a_turn(self, doc: RunDocument, turn: StageRecord) -> None:
         """The captures of the fit a ``plate-orientation`` record read, renamed when it turned the plate (m5 §16 D6).
@@ -5270,14 +5348,24 @@ class PlatePage:
     def _rename_captures(self) -> None:
         """Rename every capture for the plate turned 180°: the positions stay, the names follow (m5 §16 D6)."""
         plate = self._plate
-        self.refs = tuple(
+        refs = tuple(
             ref.model_copy(update={"well": _turned_name(plate, ref.well)})
             for ref in self.refs
         )
-        self.walls = tuple(
+        walls = tuple(
             touch.model_copy(update={"well": _turned_name(plate, touch.well)})
             for touch in self.walls
         )
+        # A turn of the plate makes no capture newer; before the names are shown, so that no
+        # tab reads a capture with no time.
+        before: tuple[WellRef | WallTouch, ...] = (*self.refs, *self.walls)
+        after: tuple[WellRef | WallTouch, ...] = (*refs, *walls)
+        for old, new in zip(before, after, strict=True):
+            made = self._captures_made.get(_capture_key(old))
+            if made is not None:
+                self._captures_made[_capture_key(new)] = made
+        self.refs = refs
+        self.walls = walls
         # The objective stays with the position, which a turn of the plate does not move:
         # only the name it is held under follows (a third piece of state beside ``refs``).
         self._capture_objectives = {

@@ -7,6 +7,7 @@ page and warned of on the console. Every test here is on the fake core: no adapt
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -38,7 +39,7 @@ from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
-from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MEASURED_BEFORE
+from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MEASURED_BEFORE, captured_before
 from smc.ui.plate_page import PlatePageView
 from smc.ui.session import StandSession
 
@@ -537,6 +538,286 @@ def test_a_slot_that_holds_no_place_is_never_old() -> None:
         "timings",
     }
     stand.close()
+
+
+# --- the page's own captures from before the connection -------------------------------------------
+
+#: A1, D6 and B2 of a 24-well plate from its A1, by hand: 19 mm apart, rows toward -Y.
+PLACES_UM = {"A1": (0.0, 0.0), "D6": (95_000.0, -57_000.0), "B2": (19_000.0, -19_000.0)}
+
+
+def _capture_page(run_doc: Path, *, restarts: bool = True) -> PlatePage:
+    """A page on a held stand, whose *Connect* opens another one: a power-on may lie between."""
+
+    def opener() -> Microscope:
+        # Windows' clock ticks every 15.6 ms below Python 3.13 (FM-219): the next connection is
+        # later than every capture, as it is at a stand.
+        before = datetime.now(timezone.utc)
+        while datetime.now(timezone.utc) <= before:
+            pass
+        return _stand(restarts=restarts)
+
+    # The first stand too: a page reopened on a document is later than its records.
+    page = PlatePage(opener(), run_doc, opener=opener)
+    page.choose_plate("24-well")
+    return page
+
+
+def _capture(page: PlatePage, well: str, *, moved_um: float = 0.0) -> None:
+    x_um, y_um = PLACES_UM[well]
+    stage = page.session._stand().require(XYStage)
+    stage.move_to_um(x_um + moved_um, y_um)
+    page.capture_centre(well)
+
+
+def _reconnect(page: PlatePage) -> None:
+    page.disconnect()
+    assert page.join(WAIT_S)
+    assert not page.connected
+    page.connect()
+    assert page.join(WAIT_S)
+    assert page.connected
+
+
+def _register(page: PlatePage, pairs: list[str] | None = None) -> str:
+    page.run("plate-registration", pairs or page.page_params("plate-registration"))
+    return _outcome(page.session)
+
+
+def _registered_at(page: PlatePage) -> tuple[float, float]:
+    record = RunDocument.load(page.run_doc).provider("plate")
+    assert record is not None
+    assert record.status is StageStatus.done
+    refs = {ref["well"]: ref for ref in record.params["refs"]}
+    return refs["A1"]["x_um"], refs["A1"]["y_um"]
+
+
+def test_centres_captured_before_a_reconnection_do_not_register(tmp_path: Path) -> None:
+    # The way round D60: *Go to* is refused with "register the plate again", and the page still
+    # held the centres of the frame before, which made a record dated after the connection.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        drawn = page.page_params("plate-registration")
+        assert page.captures_from_before == ()
+        assert "Registration done" in _register(page)
+
+        _reconnect(page)
+        page.goto("B2")
+        assert MEASURED_BEFORE.format(slot="plate") in _outcome(page.session)
+        written = page.run_doc.read_bytes()
+
+        refusal = captured_before(["the centre of A1", "the centre of D6"])
+        assert _register(page) == f"Registration: {refusal}"
+        assert page.run_doc.read_bytes() == written
+        assert page.registration_step() == ((), refusal)
+
+        # One captured again is not enough: the other is still of the frame before.
+        _capture(page, "A1", moved_um=700.0)
+        one_left = captured_before(["the centre of D6"])
+        assert _register(page) == f"Registration: {one_left}"
+        _capture(page, "D6", moved_um=700.0)
+        # A tab that has not redrawn sends the pairs it drew: they are the old captures.
+        assert _register(page, drawn) == f"Registration: {refusal}"
+        assert page.run_doc.read_bytes() == written
+
+        assert "Registration done" in _register(page)
+        assert _registered_at(page) == (700.0, 0.0)
+        page.goto("B2")
+        _outcome(page.session)
+        at = page.session._stand().require(XYStage).position_um()
+        assert (at.x_um, at.y_um) == pytest.approx((19_700.0, -19_000.0))
+    finally:
+        page.close()
+
+
+def test_a_recapture_at_the_same_place_is_of_this_connection(tmp_path: Path) -> None:
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        _reconnect(page)
+        view = PlatePageView(page)
+        old = view._shared_state()
+
+        _capture(page, "A1")
+        _capture(page, "D6")
+
+        # Nothing else of the captures changed: the other tabs redraw for this (FM-151).
+        assert view._shared_state() != old
+        assert page.captures_from_before == ()
+        assert "Registration done" in _register(page)
+    finally:
+        page.close()
+
+
+def test_a_page_reopened_on_the_document_refuses_its_centres(tmp_path: Path) -> None:
+    run_doc = tmp_path / "run.json"
+    first = _capture_page(run_doc)
+    try:
+        _capture(first, "A1")
+        _capture(first, "D6")
+        assert "Registration done" in _register(first)
+        # Another page over the stand still held: the run's captures are of this connection.
+        assert PlatePage.over(first.session).captures_from_before == ()
+    finally:
+        first.close()
+
+    page = _capture_page(run_doc)
+    try:
+        assert [ref.well for ref in page.refs] == ["A1", "D6"]
+        written = run_doc.read_bytes()
+
+        refusal = captured_before(["the centre of A1", "the centre of D6"])
+        assert _register(page) == f"Registration: {refusal}"
+        assert run_doc.read_bytes() == written
+
+        _capture(page, "A1", moved_um=700.0)
+        _capture(page, "D6", moved_um=700.0)
+        assert "Registration done" in _register(page)
+        assert _registered_at(page) == (700.0, 0.0)
+    finally:
+        page.close()
+
+
+def test_the_centres_of_a_turned_plate_keep_their_age(tmp_path: Path) -> None:
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        _reconnect(page)
+        page._rename_captures()  # the plate turned: A1's position is now named D6
+
+        assert page.captures_from_before == ("the centre of D6",)
+    finally:
+        page.close()
+
+
+def test_a_wall_captured_before_a_reconnection_does_not_register(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = _capture_page(tmp_path / "run.json")
+    monkeypatch.setattr(page, "_stage_side", lambda _side: "-X")
+    try:
+        page.capture_wall("B2", "left")
+        assert page.captures_from_before == ()
+        _reconnect(page)
+        assert page.captures_from_before == ("a wall of B2",)
+        _capture(page, "A1")
+        _capture(page, "D6")
+
+        refusal = captured_before(["a wall of B2"])
+        assert _register(page) == f"Registration: {refusal}"
+        assert not page.run_doc.exists() or not RunDocument.load(page.run_doc).stages
+
+        page.capture_wall("B2", "left")
+        assert (
+            page._captured_before_refusal(page.page_params("plate-registration"))
+            is None
+        )
+        _reconnect(page)
+        page.forget("A1")
+        page.forget("D6")
+        page._rename_captures()  # the plate turned: B2's wall is now named C5's
+        assert page.captures_from_before == ("a wall of C5",)
+    finally:
+        page.close()
+
+
+def test_plate_walls_does_not_drive_to_centres_from_before_the_connection(
+    tmp_path: Path,
+) -> None:
+    # It images round the centres it is given: old ones are places to drive to.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        _reconnect(page)
+        stage = page.session._stand().require(XYStage)
+        stage.move_to_um(10.0, 20.0)
+
+        page.run("plate-walls", page.page_params("plate-walls"))
+
+        refusal = captured_before(["the centre of A1", "the centre of D6"])
+        assert _outcome(page.session).endswith(refusal)
+        assert page._walls_step([]) == ([], refusal)
+        # The button says it before the click, once the tool has the calibration it reads.
+        calibration = _plate_record(
+            datetime.now(timezone.utc),
+            plugin="camera-calibration",
+            provides="camera-calibration",
+        )
+        write_stage(page.run_doc, calibration)
+        assert page.view().blocked["plate-walls"] == refusal
+        at = stage.position_um()
+        assert (at.x_um, at.y_um) == (10.0, 20.0)
+        # The recipe gives no centre: the page's old ones do not stop its registration.
+        assert page._hooks.refusal("plate-walls", ["plate=24-well"]) is None
+    finally:
+        page.close()
+
+
+def _dumped(*wells: str) -> list[dict[str, Any]]:
+    return [
+        {"well": w, "x_um": PLACES_UM[w][0], "y_um": PLACES_UM[w][1]} for w in wells
+    ]
+
+
+@pytest.mark.parametrize(
+    ("plugin", "walls", "old"),
+    [
+        ("plate-walls", [], ("the centre of A1", "the centre of D6")),
+        (
+            "plate-registration",
+            [{"well": "B2", "side": "-X", "x_um": 11_000.0, "y_um": -19_000.0}],
+            ("the centre of A1", "the centre of D6", "a wall of B2"),
+        ),
+    ],
+)
+def test_every_capture_a_document_gives_back_is_judged(
+    tmp_path: Path,
+    plugin: str,
+    walls: list[dict[str, Any]],
+    old: tuple[str, ...],
+) -> None:
+    run_doc = tmp_path / "run.json"
+    params = {"plate": "24-well", "refs": _dumped("A1", "D6"), "walls": walls}
+    write_stage(
+        run_doc,
+        _plate_record(
+            datetime(2026, 12, 1, 1, tzinfo=timezone.utc), plugin=plugin, params=params
+        ),
+    )
+    page = _capture_page(run_doc)
+    try:
+        assert page.captures_from_before == old
+    finally:
+        page.close()
+
+
+def test_a_place_the_page_did_not_capture_is_not_judged(tmp_path: Path) -> None:
+    # The profile's sample, or references typed: nothing says when they were measured.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        pairs = ["plate=24-well", f"refs={json.dumps(_dumped('A1', 'D6'))}"]
+        assert "Registration done" in _register(page, pairs)
+    finally:
+        page.close()
+
+
+def test_captures_outlive_a_reconnection_where_xy_keeps_its_origin(
+    tmp_path: Path,
+) -> None:
+    page = _capture_page(tmp_path / "run.json", restarts=False)
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        _reconnect(page)
+
+        assert page.captures_from_before == ()
+        assert "Registration done" in _register(page)
+    finally:
+        page.close()
 
 
 # --- reading the place ----------------------------------------------------------------------------

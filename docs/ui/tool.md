@@ -688,7 +688,8 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
 ```
 
 - B2 is **the first well you clicked**. Read its name on the plate itself, not on the map: until you
-  answer, the map does not know where the plate is, and draws no cross.
+  answer, the map does not know where the plate is, and draws no cross (nor at the second plate,
+  where smc still holds the place of the first).
 - Under the picture, below the Z buttons, are four **arrows** and their step (100, 1000 or 5000 µm, none
   above the profile's `[safety] max_jog_um`). They say where the view goes **on the plate as you face
   it**: *Left*, *Right*, *Back*, *Front*. A stand whose profile does not state its sides shows `X -`,
@@ -704,7 +705,8 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
 - **Disconnect, a restart of smc or a power-on loses the place.** The screen then says `The plate's place is
   not known any more`, and its one button is *Start a new plate*, which keeps the recipe. smc cannot
   tell a power-on from a reconnection, so it asks after both. The bench refuses in the same way a tool
-  that would use a registration made before the connection; `smc run` at a console, where every
+  that would use a registration made before the connection, and a registration from well centres or
+  walls captured before it: capture them again. `smc run` at a console, where every
   command is a connection, warns and goes on.
 
 On such a stand *Start a new plate* is also beside *Try again* whenever a step did not finish.

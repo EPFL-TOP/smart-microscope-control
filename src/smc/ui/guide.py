@@ -240,6 +240,7 @@ __all__ = [
     "capture_centre_label",
     "capture_note",
     "capture_wall_label",
+    "captured_before",
     "centre_rows",
     "centres_reach_note",
     "centres_text",
@@ -450,6 +451,19 @@ MEASURED_BEFORE = (
     "switched off, and the plate's place is not known any more. Start a new plate on the "
     "operator's tool, or register the plate again"
 )
+
+
+def captured_before(names: Sequence[str]) -> str:
+    """Why captures made before the stand was connected are not registered from, on a stand whose XY restarts (timelapse §4.5 D60).
+
+    ``names`` are the captures as the page says them (``the centre of A1``). Plain text.
+    """
+    return (
+        f"captured before the stand was connected again: {', '.join(names)}. It may have "
+        f"been switched off since, and XY then counts from another place: capture them "
+        f"again, or press Forget"
+    )
+
 
 #: Why a wall of an *estimated* well is not driven to (m3 §5.5 D6): the holder's estimate
 #: can be a few hundred µm off, more than a wall's offset from the centre.

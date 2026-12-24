@@ -4303,6 +4303,9 @@ class PlatePageView:
             # to the centres themselves when the stage did not move (FM-151).
             page.capture_objectives,
             page.walls,
+            # A connection makes them old on a stand whose XY restarts, and a recapture at the
+            # same place makes one new with nothing above changed (timelapse §4.5 D60).
+            page.captures_from_before,
             page.current,
             page.activities_ended,
             # The controller's loaded preset, by identity: another tab's load changes
