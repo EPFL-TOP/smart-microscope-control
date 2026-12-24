@@ -74,7 +74,10 @@ _ELLIPSES = ("...", "\N{HORIZONTAL ELLIPSIS}")
 
 #: Fenced languages whose lines are commands; any other language is output (D5).
 COMMAND_LANGS = frozenset(
-    {"", "bat", "cmd", "powershell", "ps1", "sh", "bash", "console", "shell"}
+    (
+        *("", "bat", "batch", "cmd", "powershell", "pwsh", "ps1"),
+        *("sh", "bash", "console", "shell"),
+    )
 )
 
 #: cmd's own variables: set by the shell, never by a line of the checklist.
@@ -128,6 +131,9 @@ class Line:
     text: str
     kind: str
     source: str
+    #: The statement before its redirection was cut, for the ``%NAME%`` check: cmd expands a
+    #: variable in the file a redirection names too. Not part of ``lines``'s output.
+    whole: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,6 +168,14 @@ _CMD_WRAPPER = re.compile(
     r"^\s*cmd(?:\.exe)?(?:\s+/[A-Za-z][\w:]*)*?\s+/[ck]\s+(?P<inner>.*)$", re.IGNORECASE
 )
 _REDIRECT = re.compile(r"\d?>|<")
+#: A ``<name>`` of a command to fill in (``search_well=<W1>``, ``<the well>``): no space just
+#: inside the brackets, which is what tells it from a redirection glued to its file.
+_PLACEHOLDER = re.compile(r"<[^\s<>](?:[^<>]*[^\s<>])?>")
+#: A word of a statement as cmd splits it, its quotes kept.
+_WORD = re.compile(r'(?:"[^"]*"?|[^\s"])+')
+#: ``if`` conditions of one word of their own, and the comparisons ``a OP b``.
+_IF_TESTS = frozenset(("exist", "defined", "errorlevel", "cmdextversion"))
+_IF_COMPARISONS = frozenset(("equ", "neq", "lss", "leq", "gtr", "geq"))
 
 
 def classify(first_word: str) -> str:
@@ -226,21 +240,89 @@ def _raw_statements(command: str) -> list[str]:
 
 
 def _cut_redirection(statement: str) -> str:
-    """``statement`` up to its first redirection token (``>``, ``>>``, ``2>``, ``<``).
+    """``statement`` up to its first redirection (``>``, ``>>``, ``2>``, ``<``).
 
-    Only a token that *starts* so: ``--param search_well=<W1>`` is one value, while
-    ``> run.log 2>&1`` ends the statement.
+    A token that starts so ends the statement, the handle's digit with it. A ``<`` or ``>``
+    glued to a word ends it too, as cmd reads ``smc doctor>log.txt``, unless ``^`` escapes it
+    or it opens a ``<name>`` to fill in: ``--param search_well=<W1>`` is one value, and a digit
+    glued to a word is the word's (``doctor2>log``).
     """
     in_quotes = False
-    for i, char in enumerate(statement):
+    i = 0
+    while i < len(statement):
+        char = statement[i]
         if char == '"':
             in_quotes = not in_quotes
-            continue
-        if in_quotes or (i and not statement[i - 1].isspace()):
-            continue
-        if _REDIRECT.match(statement, i):
-            return statement[:i].rstrip()
+        elif not in_quotes:
+            if not i or statement[i - 1].isspace():
+                if _REDIRECT.match(statement, i):
+                    return statement[:i].rstrip()
+            elif char in "<>" and not _escaped(statement, i):
+                placeholder = _PLACEHOLDER.match(statement, i)
+                if placeholder is None:
+                    return statement[:i].rstrip()
+                i = placeholder.end()
+                continue
+        i += 1
     return statement
+
+
+def _escaped(statement: str, i: int) -> bool:
+    """Whether an odd number of ``^`` stands before ``statement[i]``: cmd reads it as a letter."""
+    carets = len(statement[:i]) - len(statement[:i].rstrip("^"))
+    return carets % 2 == 1
+
+
+def _condition_end(words: Sequence[str]) -> int | None:
+    """The index of the first word after an ``if``'s condition (``words[0]`` is ``if``), or ``None``.
+
+    ``[/i] [not]``, then ``exist X`` and its like, ``a==b`` (spaced or not) or ``a equ b``.
+    """
+    i = 1
+    for flag in ("/i", "not"):
+        if i < len(words) and words[i].lower() == flag:
+            i += 1
+    if i >= len(words):
+        return None
+    if words[i].lower() in _IF_TESTS:
+        return i + 2
+    bare = re.sub(r'"[^"]*"?', "q", words[i])
+    if "==" in bare:
+        return i + 2 if bare.endswith("==") else i + 1
+    following = words[i + 1] if i + 1 < len(words) else ""
+    if following.startswith("=="):
+        return i + 2 if len(following) > 2 else i + 3
+    return i + 3 if following.lower() in _IF_COMPARISONS else None
+
+
+def _run_by(statement: str) -> str:
+    """The command ``statement`` runs: after a ``call`` or an ``if`` condition, else the statement.
+
+    A leading ``(`` of a block is dropped and the text cut at its first unquoted ``)``. The
+    branch of an ``else`` is not read.
+    """
+    text = statement.strip()
+    if text.startswith("("):
+        text = text[1:]
+        in_quotes = False
+        for i, char in enumerate(text):
+            if char == '"':
+                in_quotes = not in_quotes
+            elif char == ")" and not in_quotes:
+                text = text[:i]
+                break
+        return _run_by(text)
+    found = list(_WORD.finditer(text))
+    words = [word[0] for word in found]
+    head = words[0].lstrip("@").lower() if words else ""
+    if head == "call":
+        start = 1
+    elif head == "if":
+        end = _condition_end(words)
+        start = len(words) if end is None else end
+    else:
+        return text
+    return _run_by(text[found[start].start() :]) if start < len(found) else text
 
 
 def _tokens(statement: str) -> list[str]:
@@ -297,29 +379,36 @@ def _is_placeholder(tokens: Sequence[str]) -> bool:
 
 
 def _make_lines(
-    number: int, section: str, statements: Sequence[str], source: str
+    number: int, section: str, statements: Sequence[tuple[str, str]], source: str
 ) -> list[Line]:
+    """One ``Line`` per statement, each given as (its redirection cut off, as written)."""
     out: list[Line] = []
-    for k, statement in enumerate(statements, start=1):
+    for k, (statement, whole) in enumerate(statements, start=1):
         tokens = _tokens(statement)
         if not tokens:
             continue
+        # ``call smc ...`` and ``if exist x smc ...`` run smc, and are checked as it (the
+        # text stays whole: the ``%NAME%`` check reads the condition too).
+        run = _tokens(_run_by(statement))
         out.append(
             Line(
                 id=f"L{number}" if k == 1 else f"L{number}.{k}",
                 number=number,
                 section=section,
                 text=statement,
-                kind=classify(tokens[0]),
+                kind="cli"
+                if run and classify(run[0]) == "cli"
+                else classify(tokens[0]),
                 source=source,
+                whole=whole,
             )
         )
     return out
 
 
 def _fence_lines(command: str, number: int, section: str) -> list[Line]:
-    statements = [_cut_redirection(s) for s in _raw_statements(command)]
-    return _make_lines(number, section, [s for s in statements if s], "fence")
+    statements = [(_cut_redirection(s), s) for s in _raw_statements(command)]
+    return _make_lines(number, section, [s for s in statements if s[0]], "fence")
 
 
 def _inline_lines(span: str, number: int, section: str) -> list[Line]:
@@ -338,7 +427,7 @@ def _inline_lines(span: str, number: int, section: str) -> list[Line]:
         tokens = _tokens(statement)
         if tokens[:1] == ["smc"] and (len(tokens) == 1 or _is_placeholder(tokens)):
             continue  # `smc` alone, `smc ...`, `smc run ...`
-        kept.append(_cut_redirection(statement))
+        kept.append((_cut_redirection(statement), statement))
     return _make_lines(number, section, kept, "inline")
 
 
@@ -662,7 +751,8 @@ def check(
     builtin = {name.upper() for name in CMD_VARIABLES}
     for line in scan.lines:
         seen: set[str] = set()
-        for found in _VARIABLE.finditer(line.text):
+        written = line.whole or line.text
+        for found in _VARIABLE.finditer(written):
             name = found[1].upper()
             if (
                 name not in builtin
@@ -673,13 +763,13 @@ def check(
                 findings.append(
                     Finding(
                         line.number,
-                        line.text,
+                        written,
                         f"%{found[1]}% is used before any line sets it "
                         f"(write 'set {found[1]}=' first: cmd passes it as typed)",
                     )
                 )
         if line.kind == "cli":
-            problem = _check_cli(_tokens(line.text)[1:], cli, params_of)
+            problem = _check_cli(_tokens(_run_by(line.text))[1:], cli, params_of)
             if problem:
                 findings.append(Finding(line.number, line.text, problem))
     findings.extend(_check_prose(scan.prose, screens, recipe_steps))
@@ -911,7 +1001,10 @@ def _cmd_lines(args: argparse.Namespace) -> int:
         "count": len(lines),
         "kinds": kinds,
         "fences_read_as_output": _skipped_counts(_scan(text)),
-        "lines": [vars(line) for line in lines],
+        "lines": [
+            {key: value for key, value in vars(line).items() if key != "whole"}
+            for line in lines
+        ],
     }
     _say(json.dumps(document, indent=1, ensure_ascii=True))
     return 0

@@ -7,6 +7,7 @@ running the script (``/ui-check``).
 
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
@@ -290,6 +291,10 @@ def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
         "holds_a_lock": True,
         # Whether its first lock does not come (``Stand.first_lock_refused``, #1070).
         "first_lock_refused": False,
+        # Whether the walk focuses the 40x and shows the plate (``Stand.focuses_the_forty`` and
+        # ``finds_plate``, #1156).
+        "focuses_the_forty": False,
+        "finds_plate": False,
         # Where `tool-marks`' click placed each well's mark (``Stand.mark_taps``).
         "mark_taps": {},
         "viewport": (1280, 800),
@@ -361,7 +366,7 @@ def _drive(snap, tmp_path: Path, page: MagicMock, run_chain):
         str(ROOT / "profiles" / "nikon-ti2.toml"),
     ],
 )
-def test_the_guard_refuses_every_stand_but_the_four_demos(snap, name) -> None:
+def test_the_guard_refuses_every_stand_but_the_five_demos(snap, name) -> None:
     with pytest.raises(snap.RefusedStandError, match="not one of the demo stands"):
         snap.stand_profile(name, profiles_dir=_Untouchable())
 
@@ -404,7 +409,8 @@ def test_the_guard_refuses_a_stand_whose_file_is_missing_or_does_not_load(
 
 
 @pytest.mark.parametrize(
-    "name", ["demo", "demo-sample", "demo-zeiss", "demo-sample-rough"]
+    "name",
+    ["demo", "demo-sample", "demo-zeiss", "demo-sample-rough", "demo-zeiss-rough"],
 )
 def test_the_guard_returns_the_repos_own_file_by_absolute_path(snap, name) -> None:
     path = snap.stand_profile(name)
@@ -414,13 +420,15 @@ def test_the_guard_returns_the_repos_own_file_by_absolute_path(snap, name) -> No
     assert path.is_file()
 
 
-def test_the_allowed_stands_are_the_four_demos_and_nothing_else(snap) -> None:
+def test_the_allowed_stands_are_the_five_demos_and_nothing_else(snap) -> None:
     # `demo-sample-rough` (#1066) is `demo-sample` over a FakeCore that misbehaves: no adapter.
+    # `demo-zeiss-rough` (#1156) is `demo-zeiss` over a FakeMTB that misbehaves: no DLL.
     assert snap.ALLOWED_STANDS == (
         "demo-sample",
         "demo",
         "demo-zeiss",
         "demo-sample-rough",
+        "demo-zeiss-rough",
     )
 
 
@@ -687,40 +695,24 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
         ]
 
 
-def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop(
+def test_every_state_after_the_stop_is_walked_on_the_rough_stand_now_that_its_xy_travels(
     snap,
 ) -> None:
-    # #1066: the rough stand's XY moves at once, so the map's scan has ended when
-    # `tool-going-scan`'s STOP comes and there is no Resume for `tool-well-mosaic` to press: its
-    # first run timed out ten seconds on the button and left the three after it `needs ...`.
-    # The six (the shift view's two came with #1056) are named with that reason, never dropped,
-    # and every other state of the page and of the tool is as on `demo-sample`, `tool-dry-end`
-    # included since #1132.
-    stop_states = (
-        "tool-well-mosaic",
-        "tool-going-offline",
-        "tool-choice",
-        "tool-choice-band",
-        "tool-shift",
-        "tool-shift-620",
-        "tool-edit",
-        "tool-edit-moved",
-        "tool-edit-620",
-    )
-    assert stop_states == snap.TOOL_STOP_STATES
-    assert {"demo-sample-rough"} == snap.INSTANT_XY_STANDS
+    # #1156, m1 §8 D23: the rough stand's XY travels as the demo's does, so the STOP of
+    # `tool-going-scan` catches the map's scan and `tool-well-mosaic` has its *Resume*: every
+    # state is planned as on `demo-sample`. Before, its XY moved at once (#1066) and the nine
+    # states after that STOP were named not reached.
+    from smc.hardware.profile import RoughSection
+    from smc.testing.rough_stand import rough_core
+
+    assert rough_core(RoughSection(like="nikon-ti2")).hasProperty("XY", "Velocity")
     rough = snap.plan_states("demo-sample-rough", results=True)
     sample = snap.plan_states("demo-sample", results=True)
     assert [(p.name, p.reachable, p.reason) for p in rough] == [
-        (p.name, False, snap.SCAN_ENDS_BEFORE_STOP)
-        if p.name in stop_states
-        else (p.name, p.reachable, p.reason)
-        for p in sample
+        (p.name, p.reachable, p.reason) for p in sample
     ]
-    # The reason says what happens, and a stand that is not in the set keeps them.
-    assert "ends before the STOP" in snap.SCAN_ENDS_BEFORE_STOP
-    assert all(p.reachable for p in sample if p.name in stop_states)
-    assert next(p for p in sample if p.name == "tool-dry-end").reachable
+    after_the_stop = {"tool-well-mosaic", "tool-going-offline", "tool-edit-620"}
+    assert all(p.reachable for p in rough if p.name in after_the_stop)
 
 
 def test_the_rough_stands_dry_run_passes_the_maps_engage_so_tool_dry_end_is_reached(
@@ -756,23 +748,6 @@ def test_the_rough_stands_dry_run_passes_the_maps_engage_so_tool_dry_end_is_reac
     assert "demo-sample-rough" not in snap.STAND_CANNOT
     rough_states = snap.plan_states("demo-sample-rough", results=True)
     assert next(p for p in rough_states if p.name == "tool-dry-end").reachable
-
-
-def test_the_rough_stands_xy_moves_at_once_which_is_why_a_stop_cannot_catch_its_scan(
-    snap,
-) -> None:
-    # `INSTANT_XY_STANDS` and `SCAN_ENDS_BEFORE_STOP` are a fact about `FakeCore`'s XY (measured,
-    # #1066): no `Velocity` property, a move that has landed when it returns. A stand that gains
-    # a travel time turns this red, and the six states are then reached by the walk again.
-    from smc.hardware.profile import RoughSection
-    from smc.testing.rough_stand import rough_core
-
-    assert "demo-sample-rough" in snap.INSTANT_XY_STANDS
-    core = rough_core(RoughSection(like="nikon-ti2"))
-    assert not core.hasProperty("XY", "Velocity")
-    core.setXYPosition("XY", 1000.0, 2000.0)
-    assert core.deviceBusy("XY") is False
-    assert core.getXYPosition("XY") == [1000.0, 2000.0]
 
 
 def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with_its_reason(
@@ -861,8 +836,15 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-mark-visited", True, None),
         ("tool-mark-driven", True, None),
     ]
-    assert {"demo", "demo-zeiss"} == snap.REFUSED_STANDS
+    assert {"demo", "demo-zeiss", "demo-zeiss-rough"} == snap.REFUSED_STANDS
     assert {"demo"} == snap.LAPSE_REFUSED_STANDS
+    # `demo-zeiss-rough` (#1156) is planned as `demo-zeiss`: `plate-to-nis` is refused there,
+    # the time-lapse recipe is walked, and what the stand refuses the run names in the page's
+    # words (none is listed here).
+    rough = snap.plan_states("demo-zeiss-rough", results=True)
+    assert [(p.name, p.reachable, p.reason) for p in rough] == [
+        (p.name, p.reachable, p.reason) for p in zeiss
+    ]
 
 
 def test_the_stands_the_recipe_is_refused_on_are_the_ones_that_lack_something_and_the_sample_stand_lacks_nothing(
@@ -878,6 +860,7 @@ def test_the_stands_the_recipe_is_refused_on_are_the_ones_that_lack_something_an
     from smc.hardware.profile import Profile
     from smc.recipes import (
         LACK_HOLDER_CENTRE,
+        LACK_HOLDER_CENTRE_RESTARTS,
         LACK_MAP_OBJECTIVE,
         LACK_SCAN_OBJECTIVE,
         PLATE_TO_NIS,
@@ -896,19 +879,28 @@ def test_the_stands_the_recipe_is_refused_on_are_the_ones_that_lack_something_an
     )
     assert on_a_closed_stand("demo-sample", PLATE_TO_NIS.needs) == ()
     assert on_a_closed_stand("demo-zeiss", PLATE_TO_NIS.needs) == ()
+    # The rough Zeiss's XY restarts at each power-on, and this recipe asks for no well (#1153).
+    assert on_a_closed_stand("demo-zeiss-rough", PLATE_TO_NIS.needs) == (
+        LACK_HOLDER_CENTRE_RESTARTS,
+    )
     from smc.hardware.capabilities import Autofocus
 
     # The Zeiss-like stand's lack is the one only an opened stand says.
     assert demo_zeiss_microscope.require(Autofocus).can_engage() is False
-    assert {"demo", "demo-zeiss"} == snap.REFUSED_STANDS
+    assert {"demo", "demo-zeiss", "demo-zeiss-rough"} == snap.REFUSED_STANDS
     assert "demo-sample" not in snap.REFUSED_STANDS
     # The time-lapse recipe needs no autofocus lock (timelapse §4.3 D44): the plain demo lacks
-    # its map objective and holder, and the other three lack nothing, opened or closed.
+    # its map objective and holder, and the other four lack nothing, opened or closed.
     assert on_a_closed_stand("demo", PLATE_TO_TIMELAPSE.needs) == (
         LACK_MAP_OBJECTIVE,
         LACK_HOLDER_CENTRE,
     )
-    for name in ("demo-sample", "demo-zeiss"):
+    for name in (
+        "demo-sample",
+        "demo-zeiss",
+        "demo-sample-rough",
+        "demo-zeiss-rough",
+    ):
         assert on_a_closed_stand(name, PLATE_TO_TIMELAPSE.needs) == ()
     assert {"demo"} == snap.LAPSE_REFUSED_STANDS
     assert "demo-zeiss" not in snap.LAPSE_REFUSED_STANDS
@@ -1195,13 +1187,45 @@ def test_the_demo_sample_profile_still_fits_the_chains_refs(snap) -> None:
     assert sample.rotation_deg == 0
 
 
-def test_the_stands_with_a_sample_are_the_three_whose_camera_images_one(snap) -> None:
-    assert set(snap.SAMPLES) == {"demo-sample", "demo-zeiss", "demo-sample-rough"}
+def test_the_stands_with_a_sample_are_the_four_whose_camera_images_one(snap) -> None:
+    assert set(snap.SAMPLES) == {
+        "demo-sample",
+        "demo-zeiss",
+        "demo-sample-rough",
+        "demo-zeiss-rough",
+    }
     assert snap.SAMPLES["demo-sample"] is snap.DEMO_SAMPLE
     assert snap.SAMPLES["demo-zeiss"] is snap.DEMO_ZEISS_SAMPLE
     # The rough stand's plate is `demo-sample`'s, the very object (#1066).
     assert snap.SAMPLES["demo-sample-rough"] is snap.DEMO_SAMPLE
+    assert snap.SAMPLES["demo-zeiss-rough"] is snap.DEMO_ZEISS_ROUGH_SAMPLE
     assert "demo" not in snap.SAMPLES
+
+
+def test_demo_zeiss_roughs_sample_is_demo_zeiss_moved_by_the_restart_shift(
+    snap,
+) -> None:
+    # m1 §8 D18, D24: the rough Zeiss's XY restarts at each power-on, so its camera images
+    # `demo-zeiss`'s plate where the stage now reads it. The sample's refs are those of
+    # `demo-zeiss` moved by the catalogue's shift, its profile says the same place for A1, and
+    # its plate and wells are `demo-zeiss`'s.
+    from smc.hardware.profile import Profile
+    from smc.testing.rough_stand import XY_RESTART_SHIFT_UM
+
+    rough = snap.SAMPLES["demo-zeiss-rough"]
+    plain = snap.SAMPLES["demo-zeiss"]
+    assert (rough.plate, rough.wells) == (plain.plate, plain.wells)
+    assert [well for well, _x, _y in rough.refs] == [w for w, _x, _y in plain.refs]
+    for (_well, x_um, y_um), (_again, x0_um, y0_um) in zip(
+        rough.refs, plain.refs, strict=True
+    ):
+        assert x_um == pytest.approx(x0_um + XY_RESTART_SHIFT_UM[0])
+        assert y_um == pytest.approx(y0_um + XY_RESTART_SHIFT_UM[1])
+    section = Profile.load(snap.stand_profile("demo-zeiss-rough")).sample
+    assert section is not None
+    assert section.plate == rough.plate
+    a1 = next((x, y) for well, x, y in rough.refs if well == "A1")
+    assert section.a1_center_xy_um == pytest.approx(a1)
 
 
 @pytest.mark.parametrize("name", ["demo-sample", "demo-zeiss", "demo-sample-rough"])
@@ -1317,6 +1341,7 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
     ]
     assert snap.STAND_CANNOT == {
         "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE},
+        "demo-zeiss-rough": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE},
     }
     # Without the chain, and after a chain that failed, the rest is as on `demo-sample`.
     for results, failure in ((False, None), (True, "cells exited 1: no detector")):
@@ -5385,8 +5410,7 @@ def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to
     one_shot = _ToolPage(clock=clock, panes=[["Z 0 µm | autofocus off"]])
     snap._wait_for_the_lock(one_shot, _fake_stand(holds_a_lock=False))
     assert one_shot.polls == 0
-    assert "demo-zeiss" in snap.ONE_SHOT_STANDS
-    assert "demo-sample" not in snap.ONE_SHOT_STANDS
+    assert {"demo-zeiss", "demo-zeiss-rough"} == snap.ONE_SHOT_STANDS
     # A recipe that ended (Try again drawn) is not waited for either.
     ended = _ToolPage(
         clock=clock, shown={snap.TOOL_TRY_AGAIN}, panes=[["Z 0 µm | autofocus off"]]
@@ -5412,7 +5436,7 @@ LOCKED_STRIP = "XY (0, 0) µm | Z 0 µm | autofocus locked"
 def test_wait_for_the_lock_presses_again_when_the_lock_did_not_come_only_on_the_rough_stand(
     snap, monkeypatch
 ) -> None:
-    # m1 §8 D9, #1045 F19, #1070: the first lock of the rough stand does not come; the walk reads
+    # m1 §8 D12, #1045 F19, #1070: the first lock of the rough stand does not come; the walk reads
     # the strip, not the tool's warning line (#1134), so it presses *Lock the autofocus* once
     # more once the strip has read off for as long as the refusal takes (6 s here, 3 times the
     # profile's 2 s), and goes on when the strip reads locked.
@@ -5490,7 +5514,7 @@ def test_the_stand_gets_first_lock_refused_from_the_stands_name(snap) -> None:
 def test_the_rough_stands_first_lock_is_refused_once_which_is_why_the_walk_presses_twice(
     snap,
 ) -> None:
-    # `FIRST_LOCK_REFUSED_STANDS` is a fact about the rough stand's catalogue (m1 §8 D9): the
+    # `FIRST_LOCK_REFUSED_STANDS` is a fact about the rough stand's catalogue (m1 §8 D12): the
     # entry is on in the profile the stand is served from. A stand whose first lock comes turns
     # this red, and the walk's second press is then a press too many.
     from smc.hardware.profile import Profile
@@ -5499,6 +5523,196 @@ def test_the_rough_stands_first_lock_is_refused_once_which_is_why_the_walk_press
     assert profile.rough is not None
     assert "lock-refused-once" not in profile.rough.off
     assert "demo-sample-rough" in snap.FIRST_LOCK_REFUSED_STANDS
+
+
+# --- the 40x's focus and the plate to find (#1156) -------------------------
+
+#: The ten presses of *Z +1*, then the answer of the 40x's question.
+FORTY_ORDER = [*["click:Z +1"] * 10, "click:In focus: go on"]
+
+
+def _going_offline_page(snap: Any, clock: _Clock) -> _CardPage:
+    return _CardPage(
+        shown={snap.TOOL_FOCUSED},
+        clock=clock,
+        chip="Working",
+        card=(FIELDS_TITLE, STILL, "12 s so far"),
+        panes=[["strip", FIELDS_TITLE, STILL, "12 s so far"]],
+    )
+
+
+def test_the_40x_is_focused_by_ten_presses_of_z_before_it_is_answered(
+    snap, monkeypatch
+) -> None:
+    # m1 §8 D23: the lock at the map objective ends `below_um` under the cells' plane and the
+    # rough stand's 40x shows that plane over a few um only, so the walk focuses first, at both
+    # places that answer the question: the going screen's state and the choice's fallback.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    going = _going_offline_page(snap, clock)
+
+    snap._act_tool_going_offline(going, _fake_stand(focuses_the_forty=True))
+
+    assert going.order[: len(FORTY_ORDER)] == FORTY_ORDER
+    assert going.waits[:10] == [snap.SETTLE_MS] * 10
+    choice = _ChoicePage(
+        snap,
+        shown={snap.TOOL_FOCUSED, snap.TOOL_SAVE_LIST, snap.TOOL_CHOOSE_AGAIN},
+        panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]],
+    )
+
+    snap._act_tool_choice(choice, _fake_stand(focuses_the_forty=True))
+
+    assert choice.order == FORTY_ORDER
+    assert choice.waits[:10] == [snap.SETTLE_MS] * 10
+    # The question already answered: no Z is pressed for it.
+    answered = _ChoicePage(
+        snap, panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]]
+    )
+    snap._act_tool_choice(answered, _fake_stand(focuses_the_forty=True))
+    assert answered.order == []
+
+
+def test_no_z_is_pressed_before_the_40x_is_answered_on_a_stand_with_one_plane(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    going = _going_offline_page(snap, clock)
+
+    snap._act_tool_going_offline(going, _fake_stand())
+
+    assert going.order[:1] == [f"click:{snap.TOOL_FOCUSED}"]
+    assert "click:Z +1" not in going.order
+    choice = _ChoicePage(
+        snap,
+        shown={snap.TOOL_FOCUSED, snap.TOOL_SAVE_LIST, snap.TOOL_CHOOSE_AGAIN},
+        panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]],
+    )
+    snap._act_tool_choice(choice, _fake_stand())
+    assert choice.order == [f"click:{snap.TOOL_FOCUSED}"]
+
+
+def test_the_stands_that_focus_the_40x_are_those_whose_40x_field_is_shallow(
+    snap,
+) -> None:
+    # A stand whose camera shows the 40x's plane over a few um only (the rough profile's
+    # `[sample] depth_of_field_um`) needs the presses, and no other stand may get them: a 40x
+    # pushed off a plane it had would read an empty field. The presses are one for each um the
+    # lock ends under the plane (`below_um`).
+    from smc.hardware.profile import Profile
+    from smc.testing.rough_stand import rough_profile
+
+    below = set()
+    shallow = set()
+    for name in snap.ALLOWED_STANDS:
+        profile = rough_profile(Profile.load(snap.PROFILES_DIR / f"{name}.toml"))
+        if profile.sample is None or profile.recipe is None:
+            continue
+        if profile.recipe.scan_objective in (profile.sample.depth_of_field_um or {}):
+            shallow.add(name)
+            law = profile.autofocus.offset_law[profile.recipe.map_objective]
+            below.add(law.below_um)
+    assert shallow == snap.FORTY_SHALLOW_STANDS
+    assert below == {float(snap.FORTY_FOCUS_PRESSES)}
+    assert snap.TOOL_Z_UP_1 == "Z +1"
+    assert snap.Stand.__dataclass_fields__["focuses_the_forty"].default is False
+    source = Path(snap.__file__).read_text(encoding="utf-8")
+    assert source.count("focuses_the_forty=args.stand in FORTY_SHALLOW_STANDS") == 2
+
+
+def test_the_stands_whose_plate_is_to_be_found_are_those_whose_xy_restarts(
+    snap,
+) -> None:
+    # `find-plate` is asked, and the walk must answer it with the arrows, where the profile's
+    # `[holder] xy_restarts_at_power_on` says the XY forgets where the plate is (timelapse §4.5).
+    from smc.hardware.profile import Profile
+
+    restart = set()
+    for name in snap.ALLOWED_STANDS:
+        profile = Profile.load(snap.PROFILES_DIR / f"{name}.toml")
+        if profile.holder is not None and profile.holder.xy_restarts_at_power_on:
+            restart.add(name)
+    assert restart == snap.FINDS_PLATE_STANDS
+    assert snap.Stand.__dataclass_fields__["finds_plate"].default is False
+    source = Path(snap.__file__).read_text(encoding="utf-8")
+    assert source.count("finds_plate=args.stand in FINDS_PLATE_STANDS") == 2
+
+
+def test_the_plate_is_found_with_the_arrows_before_the_marks(snap, monkeypatch) -> None:
+    # Timelapse §4.5 D62: *The plate is on: go on*, then the arrows are waited for, the longest
+    # step chosen and pressed to B2, the question answered, and only then the focus question.
+    page, stand = _marks_walk(snap, monkeypatch, finds_plate=True, holds_a_lock=False)
+
+    def locator(selector: str) -> Any:
+        found = MagicMock()
+        found.select_option.side_effect = lambda label: page.order.append(
+            f"select:{selector}={label}"
+        )
+        return found
+
+    monkeypatch.setattr(page, "locator", locator)
+
+    snap._act_tool_marks(page, stand)
+
+    assert page.order == [
+        "recipe",
+        "click:Connect the stand",
+        "wait:The plate is on: go on@240000",
+        "select:Plate=96-well",
+        "wells",
+        "click:The plate is on: go on",
+        "wait:Back@240000",
+        "select:.smc-tool-arrow-step select=5000 µm",
+        *["click:Left"] * 4,
+        *["click:Back"] * 3,
+        "click:The well is there: go on",
+        "wait:In focus: go on@240000",
+        "click:In focus: go on",
+        "marks waited",
+        "proposals waited",
+    ]
+    # A rest after the step and one after each of the seven presses.
+    assert page.waits.count(snap.TOOL_ARROW_REST_MS) == 7
+    # A stand whose XY keeps its origin presses no arrow.
+    page, stand = _marks_walk(snap, monkeypatch, holds_a_lock=False)
+    snap._act_tool_marks(page, stand)
+    assert "click:Left" not in page.order
+    assert "click:The well is there: go on" not in page.order
+
+
+def test_the_jogs_that_find_the_plate_end_within_2000_um_of_b2(snap) -> None:
+    # The question takes the middle of B2 "to about 2 mm". The served stand opens at XY (0, 0),
+    # and each press of an arrow moves the longest step along the way `[holder]` gives it.
+    from smc.hardware.profile import Profile
+    from smc.ui.tool import xy_arrows
+
+    holder = Profile.load(snap.stand_profile("demo-zeiss-rough")).holder
+    assert holder is not None
+    ways = dict(xy_arrows(holder.right, holder.back))
+    step_um = float(snap.TOOL_ARROW_STEP.split()[0])
+    x_um = sum(ways[name][0] * n for name, n in snap.TOOL_ARROW_JOGS) * step_um
+    y_um = sum(ways[name][1] * n for name, n in snap.TOOL_ARROW_JOGS) * step_um
+    refs = {well: (x, y) for well, x, y in snap.DEMO_ZEISS_ROUGH_SAMPLE.refs}
+    a1_x, a1_y = refs["A1"]
+    # B2 is one pitch of the 24-well plate from A1 along each axis, rows toward +Y.
+    b2 = (a1_x + 19000.0, a1_y + 19000.0)
+    assert math.dist((x_um, y_um), b2) < 2000.0
+
+
+def test_the_find_plate_labels_are_the_pages_own(snap) -> None:
+    from smc.hardware.profile import Profile
+    from smc.ui import tool, tool_page
+
+    assert snap.TOOL_PLATE_SHOWN == tool.LABEL_PLATE_SHOWN
+    assert snap.TOOL_ARROW_STEP_CLASS == tool_page.ARROW_STEP_NAME
+    assert f"{max(tool_page.ARROW_STEPS_UM):g} µm" == snap.TOOL_ARROW_STEP
+    holder = Profile.load(snap.stand_profile("demo-zeiss-rough")).holder
+    assert holder is not None
+    names = [name for name, _way in tool.xy_arrows(holder.right, holder.back)]
+    assert {name for name, _n in snap.TOOL_ARROW_JOGS} <= set(names)
+    profile = Profile.load(snap.stand_profile("demo-zeiss-rough"))
+    assert profile.safety.max_jog_um >= max(tool_page.ARROW_STEPS_UM)
 
 
 def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(

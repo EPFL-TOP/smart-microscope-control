@@ -228,8 +228,8 @@ def _lower_profile(folder: Path) -> Path:
 def _open(*, dry_run: bool = False, profile: Path = DEMO_SAMPLE) -> Microscope:
     stand = Microscope.open(Profile.load(profile), dry_run=dry_run)
     # The demo moves at 10 mm/s, and a registration from the walls would take minutes. The fake
-    # MTB of demo-zeiss moves at once and has no such stage, and nor has the XY of the rough
-    # stand's FakeCore (measured, #1066): only an XY that has the property is hurried.
+    # MTB of demo-zeiss moves at once and has no such stage; the rough Ti2-E's XY travels as the
+    # demo's does (m1 §8 D23), so it is hurried too. Only an XY with the property is written.
     if "XY" in stand.core.getLoadedDevices() and stand.core.hasProperty(
         "XY", "Velocity"
     ):
@@ -354,7 +354,7 @@ def _lock_by_hand(page: PlatePage, *, rough: bool = False) -> None:
 
     On ``demo-sample`` the one press locks, and a press that did not lock is the test's failure
     here: no second press hides a layer that stopped locking at the first. The Ti2-E's first lock
-    after a connection does not come (#1045 F19, m1 §8 D9), so on the rough stand (``rough``) the
+    after a connection does not come (#1045 F19, m1 §8 D12), so on the rough stand (``rough``) the
     first press must say the autofocus did not lock and that it is off, and the operator presses
     the button once more, which must lock; never a third press. In a dry run nothing is locked
     (the press only says what it would do), so the page is not asked to read locked there.
@@ -378,7 +378,7 @@ def _to_b3s_plane(
     """The click after the lock at the map objective: it measures B3's plane and asks to confirm it (#926).
 
     On the rough stand the lock at B2 is the layer's, from the offset law, and ends about
-    ``below_um`` under the cells' plane (m1 §8 D9); B3's sweep finds the plane itself, so its
+    ``below_um`` under the cells' plane (m1 §8 D13); B3's sweep finds the plane itself, so its
     sentence names a difference of about that size where the kind stand's says ``+0.0``.
     """
     outcome = _click(page)
@@ -1170,7 +1170,7 @@ ROUGH_ONLY = pytest.mark.parametrize(
 def test_the_rough_stand_refuses_go_on_after_a_refused_lock_until_the_second_press(
     walk: Walk, make_page: Callable[..., PlatePage], opened: list[Microscope]
 ) -> None:
-    # m1 §8 D9, D14 (#1045 F19): the layer's first lock does not come on the Ti2-E; the page
+    # m1 §8 D12, D14 (#1045 F19): the layer's first lock does not come on the Ti2-E; the page
     # says so, the autofocus is off, and the recipe's *go on* refuses with its own words until
     # the operator presses *Lock the autofocus* again (what the stand's operator did).
     asks = walk.asks

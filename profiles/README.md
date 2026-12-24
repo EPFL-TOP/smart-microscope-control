@@ -533,7 +533,10 @@ Ti2-E's), `offset_per_um` and `[autofocus.offset_law]` under `[autofocus]` (the 
 declarations, without which the layer would seed no first lock and the law would be a knob
 that nothing reads), so that the layer's guards meet what they meet at the Ti2-E. The
 camera's pixel size follows the turret as the demo's does (0.25, 1.0 and 0.5 µm at the 40x,
-10x and 20x). The stand is a simulation of the misbehaviours, not of the microscope: a turn
+10x and 20x), and its XY takes time to travel as the demo's does (10 mm/s, the XY stage's
+`Velocity` property; `FakeCore.make_xy_travel`), so that a STOP can catch a scan in a move:
+neither is an entry of the catalogue, so `[rough] off` cannot name them. The stand is a
+simulation of the misbehaviours, not of the microscope: a turn
 that lands Z 47.5 µm under (#988), wells at their own planes (#926) and a 40x focus 12 µm
 from the 10x's (#1049) are not faked yet, and `smc doctor` says so.
 

@@ -356,7 +356,7 @@ only when that note ends on `Next: /hardware-session <stand> rehearse` (*Before*
    - `check` prints one finding for each line that names what the tool lacks, and
      exits 1 when there is any. A finding is **failed** at once, whoever is wrong. Its
      last line names the fences it read as output (a language that is not a shell's:
-     a `pwsh` fence is one) and says when it read nothing: read it, a clean answer
+     a `yaml` fence is one) and says when it read nothing: read it, a clean answer
      over a checklist it did not read is no answer.
    - `lines` is what it read, as JSON: the ids the verdicts use (`L316`), their
      sections and their kinds (`cli`, `python`, `pc`, `plumbing`, `unknown`; the

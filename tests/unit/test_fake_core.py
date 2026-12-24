@@ -1899,3 +1899,172 @@ def test_unloading_the_autofocus_forgets_a_refused_lock() -> None:
     core.unloadDevice("Autofocus")
     assert core.isContinuousFocusLocked() is False
     assert core._refused_on == set()
+
+
+# --- an XY that takes time to travel (m1 §8 D23, #1156) -----------------------
+
+
+class _Seconds:
+    """The clock a travelling XY reads: the test moves it, no test waits (FM-197)."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _travelling(clock: _Seconds) -> FakeCore:
+    """``demo_like()`` whose XY crosses at the demo's 10 mm/s on ``clock``."""
+    core = FakeCore.demo_like()
+    core.make_xy_travel("XY", clock=clock)
+    return core
+
+
+def test_a_fake_xy_moves_at_once_until_a_travel_is_asked_for() -> None:
+    core = FakeCore.demo_like()
+    assert not core.hasProperty("XY", "Velocity")
+    core.setXYPosition("XY", 50000.0, -20000.0)
+    assert core.getXYPosition("XY") == [50000.0, -20000.0]
+    assert core.deviceBusy("XY") is False
+
+
+def test_a_travelling_xy_reads_the_point_on_its_line_and_is_busy_until_it_arrives() -> (
+    None
+):
+    clock = _Seconds()
+    core = _travelling(clock)
+    assert core.getProperty("XY", "Velocity") == "10.0000"
+    # 50 000 um at 10 mm/s: 5 s, on a diagonal.
+    core.setXYPosition("XY", 30000.0, 40000.0)
+    assert core.getXYPosition("XY") == [0.0, 0.0]
+    assert core.deviceBusy("XY") is True
+
+    clock.now = 101.0
+    assert core.getXYPosition("XY") == pytest.approx([6000.0, 8000.0])
+    assert core.getXPosition() == pytest.approx(6000.0)
+    assert core.getYPosition("XY") == pytest.approx(8000.0)
+    assert core.deviceBusy("XY") is True
+    clock.now = 104.9
+    assert core.deviceBusy("XY") is True
+
+    clock.now = 105.0
+    assert core.deviceBusy("XY") is False
+    assert core.getXYPosition("XY") == [30000.0, 40000.0]
+    clock.now = 500.0
+    assert core.getXYPosition("XY") == [30000.0, 40000.0]
+    # The target is what the store holds (a test writes and reads it).
+    assert core._xy["XY"] == (30000.0, 40000.0)
+
+
+def test_a_stop_holds_a_travelling_xy_where_it_reads() -> None:
+    clock = _Seconds()
+    core = _travelling(clock)
+    core.setXYPosition("XY", 50000.0, 0.0)
+    clock.now = 101.0
+
+    core.stop("XY")
+
+    assert core.log[-1] == "stop('XY')"
+    assert core.getXYPosition("XY") == pytest.approx([10000.0, 0.0])
+    assert core.deviceBusy("XY") is False
+    clock.now = 200.0
+    assert core.getXYPosition("XY") == pytest.approx([10000.0, 0.0])
+
+
+def test_a_refused_stop_lets_the_travelling_xy_arrive() -> None:
+    # The Ti2-E's XY refuses its stop (#208): the move goes on to its target.
+    clock = _Seconds()
+    core = _travelling(clock)
+    core.stop_refused = {"XY"}
+    core.setXYPosition("XY", 50000.0, 0.0)
+    clock.now = 101.0
+
+    with _raises_exactly('Error in device "XY": Unsupported device command (11)'):
+        core.stop("XY")
+
+    assert core.deviceBusy("XY") is True
+    assert core.getXYPosition("XY") == pytest.approx([10000.0, 0.0])
+    clock.now = 105.0
+    assert core.getXYPosition("XY") == [50000.0, 0.0]
+    assert core.deviceBusy("XY") is False
+
+
+def test_a_set_during_a_travel_starts_from_where_the_xy_reads() -> None:
+    clock = _Seconds()
+    core = _travelling(clock)
+    core.setXYPosition("XY", 50000.0, 0.0)
+    clock.now = 101.0
+
+    core.setXYPosition("XY", 10000.0, 20000.0)  # from (10 000, 0): 2 s
+
+    assert core.getXYPosition("XY") == pytest.approx([10000.0, 0.0])
+    clock.now = 102.0
+    assert core.getXYPosition("XY") == pytest.approx([10000.0, 10000.0])
+    clock.now = 102.9
+    assert core.deviceBusy("XY") is True
+    clock.now = 103.0
+    assert core.deviceBusy("XY") is False
+    assert core.getXYPosition("XY") == [10000.0, 20000.0]
+    # A move to where it is arrives at once.
+    core.setXYPosition("XY", 10000.0, 20000.0)
+    assert core.deviceBusy("XY") is False
+
+
+def test_a_snap_during_a_travel_sees_the_point_on_the_line() -> None:
+    clock = _Seconds()
+    core = _travelling(clock)
+    seen: list[tuple[float, float, float]] = []
+
+    def frame(x_um: float, y_um: float, z_um: float) -> np.ndarray:
+        seen.append((x_um, y_um, z_um))
+        return np.zeros((4, 4), dtype=np.uint16)
+
+    core.frame_source = frame
+    core.setXYPosition("XY", 50000.0, 0.0)
+    clock.now = 101.0
+    core.snapImage()
+    clock.now = 200.0
+    core.snapImage()
+
+    assert seen == [(pytest.approx(10000.0), 0.0, 0.0), (50000.0, 0.0, 0.0)]
+
+
+def test_the_velocity_property_hurries_a_travel_and_is_held_at_least_0_1() -> None:
+    clock = _Seconds()
+    core = _travelling(clock)
+    core.setProperty("XY", "Velocity", "100000")
+    assert core.getProperty("XY", "Velocity") == "100000.0000"
+    core.setXYPosition("XY", 50000.0, 0.0)
+    clock.now = 100.001  # 50 000 um at 100 m/s: 0.5 ms
+    assert core.deviceBusy("XY") is False
+    assert core.getXYPosition("XY") == [50000.0, 0.0]
+    # The demo holds at least 0.1 mm/s, and 0.1 for a text that is no number
+    # (measured 2026-12-24).
+    for value in ("0", "-1", "abc"):
+        core.setProperty("XY", "Velocity", value)
+        assert core.getProperty("XY", "Velocity") == "0.1000"
+    clock.now = 200.0
+    core.setXYPosition("XY", 49000.0, 0.0)  # 1000 um at 0.1 mm/s: 10 s
+    # The speed is the one at the set: a new one leaves the move under way alone.
+    core.setProperty("XY", "Velocity", "100000")
+    clock.now = 205.0
+    assert core.getXYPosition("XY") == pytest.approx([49500.0, 0.0])
+    assert core.deviceBusy("XY") is True
+
+
+def test_a_travel_refuses_a_speed_not_above_zero_and_a_device_that_is_no_xy() -> None:
+    core = FakeCore.demo_like()
+    for bad in (0, -1.0, math.nan, math.inf, -math.inf, True):
+        with pytest.raises(ValueError, match="make_xy_travel: velocity_mm_s"):
+            core.make_xy_travel("XY", velocity_mm_s=bad)
+    with _raises_exactly('Device "Z" is of the wrong type for the requested operation'):
+        core.make_xy_travel("Z")
+    with _raises_exactly('No device with label "Nope"'):
+        core.make_xy_travel("Nope")
+    assert not core.hasProperty("XY", "Velocity")
+    # A speed under the demo's least is held at it, and an unloaded stage is forgotten.
+    core.make_xy_travel("XY", velocity_mm_s=0.05)
+    assert core.getProperty("XY", "Velocity") == "0.1000"
+    core.unloadDevice("XY")
+    assert core._travel == {}

@@ -109,8 +109,8 @@ def seed(profile: Path, scratch: Path) -> int:
     stand = Microscope.open(loaded)
     try:
         # The demo moves at 10 mm/s, and a registration from the walls would take minutes.
-        # The XY of the rough stand's FakeCore moves at once and has no such property
-        # (measured, #1066): only an XY that has it is hurried.
+        # The rough Ti2-E's XY travels as the demo's does (m1 §8 D23), so it is hurried too;
+        # only an XY that has the property is written.
         if stand.core.hasProperty("XY", "Velocity"):
             stand.core.setProperty("XY", "Velocity", "100000")
         turret = stand.require(ObjectiveTurret)

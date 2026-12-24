@@ -311,6 +311,23 @@ def test_the_pixel_size_follows_the_turret_and_no_name_in_off_switches_it_off() 
     assert FakeCore.demo_like().getPixelSizeUm() == 1.0
 
 
+def test_the_rough_stands_xy_takes_time_to_travel_and_the_demo_copys_does_not() -> None:
+    # D23: the demo's own XY, not an entry, so every entry off still travels, and no name
+    # in ``off`` can switch it off. 50 mm at 10 mm/s is 5 s: busy right after the set.
+    for section in (_section(), _section(*NAMES)):
+        rough = rough_core(section)
+        assert rough.getProperty("XY", "Velocity") == "10.0000"
+        rough.setXYPosition("XY", 50000.0, 0.0)
+        assert rough.deviceBusy("XY") is True
+    plain = FakeCore.demo_like()
+    assert not plain.hasProperty("XY", "Velocity")
+    plain.setXYPosition("XY", 50000.0, 0.0)
+    assert plain.deviceBusy("XY") is False
+    assert plain.getXYPosition("XY") == [50000.0, 0.0]
+    with pytest.raises(ProfileError, match="'xy-travels'"):
+        rough_core(_section("xy-travels"))
+
+
 def test_the_z_misbehaviours_come_one_move_in_eight_and_one_in_thirty_one() -> None:
     # D4: owed after every move, the late and the stale read together lose all 31
     # planes of a sweep; at the stand they were one move in 8 and one in 504.
