@@ -293,6 +293,29 @@ def test_the_connection_line_comes_back_after_a_connect_that_failed_and_goes_wit
         page.release()
 
 
+def test_the_run_line_draws_a_failed_connects_lines_apart(tmp_path: Path) -> None:
+    # #1102: the pane is `pre-wrap`, so the breaks of the outcome are the breaks on the screen.
+    def refusing() -> Microscope:
+        raise RuntimeError("MTB STUCK: paste these lines:\n$a | Stop-Service\n$a | x")
+
+    page = PlatePage.closed(Profile.demo(), tmp_path / "run.json", opener=refusing)
+    try:
+        view = PlatePageView(page)
+        view.connect_button.clicks += 1
+        assert page.join(5)
+        view.tick()
+        assert view.run_text.object == (
+            "connect: RuntimeError: MTB STUCK: paste these lines:\n"
+            "$a | Stop-Service\n"
+            "$a | x"
+        )
+        assert view.run_text.styles["white-space"] == "pre-wrap"
+        assert view.connection_text.object == CLOSED_TEXT
+    finally:
+        page.close()
+        page.release()
+
+
 def test_the_objective_select_follows_the_turret_of_a_second_connection(
     page: PlatePage,
 ) -> None:
