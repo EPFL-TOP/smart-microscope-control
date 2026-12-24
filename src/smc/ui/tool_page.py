@@ -1211,6 +1211,9 @@ class ToolView:
         #: The stamps' count and the ended activities' count at the last press that ran the
         #: recipe: when the activity has ended with the stamps unchanged, the worker refused.
         self._press: tuple[int, int] | None = None
+        #: The engage answer's number before this view's last *Lock the autofocus* press, until
+        #: a newer answer is said or found locked (#1134).
+        self._lock_press: int | None = None
         #: Whether the handler that runs wrote the warning line itself (``_warn``).
         self._warned = False
         #: Why the run document could not be read at the last refresh, or nothing.
@@ -2396,7 +2399,9 @@ class ToolView:
         """*Lock the autofocus*: engage it, at the question that offers it only (FM-169).
 
         The button is drawn at the first focus question; a tab that fell behind still draws it
-        at the next question, where the autofocus is not the operator's to lock.
+        at the next question, where the autofocus is not the operator's to lock. The engage ends
+        later, on a thread of its own or on Live's, and the focus screen draws no outcome of the
+        strip: the press is kept, and ``tick`` says how it ended (``_report_the_lock``, #1134).
         """
         _status, _timeline, state = self._read()
         if not shows_the_lock(state.ask):
@@ -2404,7 +2409,12 @@ class ToolView:
             self.refresh()
             self.tick()
             return
+        answer = self.page.engage_answer
+        before = 0 if answer is None else answer.number
         self.page.autofocus(True)
+        # After the call, so that a press refused with a raise (another activity goes) keeps
+        # nothing: the number is read before it, so that an answer that came meanwhile counts.
+        self._lock_press = before
 
     def on_arrow(self, name: str) -> None:
         """An XY arrow: one jog by the chosen step, at ``find-plate`` only (timelapse §4.5 D62, FM-169).
@@ -4482,6 +4492,7 @@ class ToolView:
         """
         self._run_doc = self.page.run_doc
         self._press = None
+        self._lock_press = None
         # The last plate's notes are not the next one's, even if its document cannot be read.
         self._done_notes = ()
         self._companion = None
@@ -4671,6 +4682,7 @@ class ToolView:
         self._draw_mark_list(state)
         self._draw_sheet(state)
         self._follow_drive(status)
+        self._report_the_lock()
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
             # earlier press's, said as this one's, and the press forgotten. The next tick reads
@@ -4733,6 +4745,23 @@ class ToolView:
             self._guarded(self._focus_again_now)()
             return True
         return False
+
+    def _report_the_lock(self) -> None:
+        """Say on the warning line how this view's *Lock the autofocus* ended, when it did not lock (#1134).
+
+        The words are the layer's (``EngageAnswer.text``): the focus screen draws no outcome of
+        the strip, so a lock that did not come read as a button that did nothing, with
+        ``autofocus off`` on the strip. Only the view that pressed says it, once, and the line
+        stays until the next press that works, as every warning. Through ``_warn``, so that
+        the guard of a handler that ends in a tick keeps the line (FM-329).
+        """
+        asked = self._lock_press
+        answer = self.page.engage_answer
+        if asked is None or answer is None or answer.number <= asked:
+            return
+        self._lock_press = None
+        if not answer.reached:
+            self._warn(answer.text)
 
     def _report_a_refusal(self, status: PageStatus) -> None:
         """Say the recipe's line when the last press ended with no stamp written: the worker refused it.

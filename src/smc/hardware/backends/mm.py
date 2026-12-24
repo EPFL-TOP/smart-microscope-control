@@ -785,7 +785,7 @@ class MMZStage:
                 # The line said the limits judge it: a frame that reads in doubt
                 # now (a read that failed in between) refuses the jog rather than
                 # sending it unjudged under a line that says otherwise (FM-155).
-                self._safety.check_z_absolute_target_um(z_um)
+                self._safety.check_z_jog_target_um(z_um, dz_um)
             return here, f"{base} to {line_coords_um((z_um,))} µm{unjudged}", z_um
 
         def relative() -> Step[float]:
@@ -2122,10 +2122,10 @@ class MMAutofocus:
 
     # --- the engage check and the guard (m2 §12) -------------------------------
 
-    def _guards_z(self) -> bool:
+    def _guards_z(self, z_limits: tuple[float, float] | None) -> bool:
         """Whether an engage has a bound to read Z against: a soft limit, a band or a window."""
         return (
-            self._safety.z_soft_limits_um is not None
+            z_limits is not None
             or self._safety.max_engage_excursion_um is not None
             or self._settle_s > 0
         )
@@ -2137,6 +2137,7 @@ class MMAutofocus:
         z_held: float | None,
         limit_s: float,
         *,
+        z_limits: tuple[float, float] | None,
         seen: tuple[str | None, float] | None = None,
         open_side: Literal["below", "above"] | None = None,
         seeded_by: str | None = None,
@@ -2146,7 +2147,10 @@ class MMAutofocus:
 
         Built once per engage, after the checks that may refuse it and before
         the switch-on, which keeps its lock deadline before the ``Executor``'s
-        (FM-133).
+        (FM-133). ``z_limits`` are the Z soft limits the engage was checked
+        against, never read again here: the property reads the stand, and a
+        second read could take from the guard the limits that allowed a first
+        lock (m4 §15.4 D15).
         """
         if focus is None or z_start is None:
             return None
@@ -2155,7 +2159,7 @@ class MMAutofocus:
             focus,
             z_start_um=z_start,
             z_held_um=z_held,
-            limits_um=self._safety.z_soft_limits_um,
+            limits_um=z_limits,
             excursion_um=self._safety.max_engage_excursion_um,
             settle_s=self._settle_s,
             tolerance_um=self._settle_tolerance_um,
@@ -2231,9 +2235,13 @@ class MMAutofocus:
         raised (``_would_repeat_a_lock``), since no dry run makes a lock to
         repeat. All else stays: Z outside the soft limits, a failed read of the
         objective or the offset, and an autofocus that reads on or cannot be read.
+
+        The Z soft limits are read once, here, and every check of this engage
+        and its guard use that value (m4 §15.4 D15).
         """
         label = self._label
         focus = self._focus()
+        z_limits = self._safety.z_soft_limits_um
         z_start: float | None = None
         if focus is None:
             logger.warning(
@@ -2241,23 +2249,23 @@ class MMAutofocus:
                 "engages (m2 §12)",
                 label,
             )
-        elif self._guards_z():
+        elif self._guards_z(z_limits):
             z_start = float(focus.position_um())
-            limits = self._safety.z_soft_limits_um
-            if limits is not None and not limits[0] <= z_start <= limits[1]:
+            if z_limits is not None and not z_limits[0] <= z_start <= z_limits[1]:
                 raise _EngageRefusedError(
                     f"Z is at {z_start:.2f} µm, outside the soft limits "
-                    f"[{limits[0]:g}, {limits[1]:g}] µm",
+                    f"[{z_limits[0]:g}, {z_limits[1]:g}] µm",
                     label=label,
                 )
         if not self._declared:
-            return self._new_guard(focus, z_start, z_held, limit_s), self._send_on
+            guard = self._new_guard(focus, z_start, z_held, limit_s, z_limits=z_limits)
+            return guard, self._send_on
         locked = self._read_locked()  # the operator's lock, if it holds now, is seen
         objective = self._objective_label()
         offset = self._read_offset()
         seen = self._seen.get(objective, frozenset())
         offset_limits = self._safety.autofocus_offset_soft_limits
-        missing = self._first_lock_missing(focus)
+        missing = self._first_lock_missing(focus, z_limits)
         unit = self._unit_suffix()
         on: bool | None = None
         searching_at_the_floor = False
@@ -2275,7 +2283,9 @@ class MMAutofocus:
                 f"of its plane at another (m2 §12.11 D9)"
             )
             if self._executor.dry_run and not on:
-                return self._would_repeat_a_lock(focus, z_start, limit_s, reason)
+                return self._would_repeat_a_lock(
+                    focus, z_start, limit_s, reason, z_limits
+                )
             self._refuse_engage(reason, on, missing, offset_limits, unit)
         if (
             first_lock
@@ -2335,6 +2345,7 @@ class MMAutofocus:
                     anchor,
                     None,
                     limit_s,
+                    z_limits=z_limits,
                     seen=(objective, offset),
                     open_side="below" if direction == "decreasing" else "above",
                     seeded_by=seeded.objective
@@ -2365,7 +2376,12 @@ class MMAutofocus:
             searching_at_the_floor = not missing and on and not locked
         if offset in seen and not searching_at_the_floor:
             guard = self._new_guard(
-                focus, z_start, z_held, limit_s, seen=(objective, offset)
+                focus,
+                z_start,
+                z_held,
+                limit_s,
+                z_limits=z_limits,
+                seen=(objective, offset),
             )
             return guard, self._send_on
         if on is None:
@@ -2395,7 +2411,7 @@ class MMAutofocus:
                 f"does not count"
             )
         if relock_only and self._executor.dry_run and not on:
-            return self._would_repeat_a_lock(focus, z_start, limit_s, reason)
+            return self._would_repeat_a_lock(focus, z_start, limit_s, reason, z_limits)
         self._refuse_engage(reason, on, missing, offset_limits, unit)
 
     def _would_repeat_a_lock(
@@ -2404,6 +2420,7 @@ class MMAutofocus:
         z_start: float | None,
         limit_s: float,
         reason: str,
+        z_limits: tuple[float, float] | None,
     ) -> tuple[_EngageGuard | None, Callable[[], None]]:
         """A dry run's engage that only repeats a lock, the autofocus off: not refused (m2 §12.15 D35).
 
@@ -2420,7 +2437,8 @@ class MMAutofocus:
             self._label,
             reason,
         )
-        return self._new_guard(focus, z_start, None, limit_s), self._send_on
+        guard = self._new_guard(focus, z_start, None, limit_s, z_limits=z_limits)
+        return guard, self._send_on
 
     def _refuse_engage(
         self,
@@ -2485,7 +2503,9 @@ class MMAutofocus:
             )
             return True
 
-    def _first_lock_missing(self, focus: ZStage | None) -> list[str]:
+    def _first_lock_missing(
+        self, focus: ZStage | None, z_limits: tuple[float, float] | None
+    ) -> list[str]:
         """What a first lock from below needs and this stand lacks, in the decided order.
 
         Each is what lets the guard bound the case where the floor's plane is
@@ -2494,8 +2514,15 @@ class MMAutofocus:
         limits (m2 §12.12 D11): the band is open away from the sample, so only
         they bound Z there, and they bound a series of retries toward it. Last,
         so that each text with one condition missing stays as it was.
+
+        ``z_limits`` are those in force, as the caller read them. Limits the
+        profile declares and that are not in force are named so: the profile
+        has nothing to add (m4 §15.4 D12, FM-155).
         """
         safety = self._safety
+        z_limits_needed = "[safety] z_soft_limits_um"
+        if safety.declared_z_soft_limits_um is not None:
+            z_limits_needed += " in force (the frame of Z is in doubt)"
         needs = (
             (
                 safety.autofocus_offset_soft_limits is None,
@@ -2507,7 +2534,7 @@ class MMAutofocus:
                 "[safety] max_engage_excursion_um",
             ),
             (safety.z_away_from_sample is None, "[safety] z_away_from_sample"),
-            (safety.z_soft_limits_um is None, "[safety] z_soft_limits_um"),
+            (z_limits is None, z_limits_needed),
         )
         return [name for lacking, name in needs if lacking]
 
@@ -2663,7 +2690,9 @@ class MMAutofocus:
         if limits is None or direction is None:
             return None
         focus = self._focus()
-        if focus is None or self._first_lock_missing(focus):
+        # Read once for the whole seed (m4 §15.4 D15).
+        z_limits = safety.z_soft_limits_um
+        if focus is None or self._first_lock_missing(focus, z_limits):
             return None
         try:
             objective = self._objective_label()
@@ -2684,7 +2713,6 @@ class MMAutofocus:
             return None
         floor = limits[0]
         z_eye = float(focus.position_um())
-        z_limits = safety.z_soft_limits_um
         if z_limits is not None and not z_limits[0] <= z_eye <= z_limits[1]:
             return None  # the check refuses it, with nothing written
         if objective in self._seed_tripped:
@@ -2701,7 +2729,7 @@ class MMAutofocus:
             )
             seed = outcome.offset
             target = outcome.target_um
-            past = None if seed is None else self._plane_past_z_limits(target)
+            past = None if seed is None else self._plane_past_z_limits(target, z_limits)
             if past is not None:
                 # The seed's plane, by the law, past a Z soft limit: no seed is
                 # sent toward a plane no Z move may reach (FM-90).
@@ -2760,15 +2788,18 @@ class MMAutofocus:
             self._set_offset(self._describe_move_to(floor), floor)
         return None
 
-    def _plane_past_z_limits(self, target_um: float) -> tuple[float, float] | None:
+    @staticmethod
+    def _plane_past_z_limits(
+        target_um: float, z_limits: tuple[float, float] | None
+    ) -> tuple[float, float] | None:
         """The Z soft limits when a seed's plane lies past them; ``None``: inside, or none set.
 
         The one check for both seeds of a first lock (FM-90): no seed is sent
-        toward a plane no Z move may reach.
+        toward a plane no Z move may reach. ``z_limits`` are the caller's one
+        read of them (m4 §15.4 D15).
         """
-        limits = self._safety.z_soft_limits_um
-        if limits is not None and not limits[0] <= target_um <= limits[1]:
-            return limits
+        if z_limits is not None and not z_limits[0] <= target_um <= z_limits[1]:
+            return z_limits
         return None
 
     def _second_lock(
@@ -2849,7 +2880,12 @@ class MMAutofocus:
         )
         seed = outcome.offset
         why = outcome.why
-        past = None if seed is None else self._plane_past_z_limits(outcome.target_um)
+        z_limits = safety.z_soft_limits_um
+        past = (
+            None
+            if seed is None
+            else self._plane_past_z_limits(outcome.target_um, z_limits)
+        )
         if past is not None:
             seed = None
             why = (
@@ -4481,6 +4517,28 @@ class MMObjectiveTurret:
             )
             raise
 
+    def _refuse_turn_in_doubt(self, label: str, ended: str) -> None:
+        """Refuse a turn that has a height to lower Z to while the frame of Z is in doubt.
+
+        The height is written in the absolute frame and Z is read in the
+        power-on one: which side of it Z lies on is not known, and skipping the
+        lowering could swing the turret with the objective near the plate (m4
+        §15.2 D5, FM-361). ``ended`` says what was done before the refusal.
+        """
+        if self._turn_z_um is None:
+            return
+        frame = self._z_frame()
+        if frame is None or frame.absolute:
+            return
+        raise HardwareError(
+            f"objective_turret: not turned to {label!r}: the frame of Z is in "
+            f"doubt ({frame.cause}), and the profile's [safety] "
+            f"turret_turn_z_um lowers Z to {_um(self._turn_z_um)} µm first, a "
+            f"height in the absolute frame; make this turn from the stand's "
+            f"touch screen with nothing on the stage, then start smc again; "
+            f"{ended}"
+        )
+
     def _lower(
         self,
         zstage: ZStage,
@@ -4525,20 +4583,9 @@ class MMObjectiveTurret:
                 f"before the turn, and the profile's [safety] turret_turn_z_um "
                 f"lowers it to {_um(self._turn_z_um)} µm first; {ended}"
             )
-        frame = self._z_frame()
-        if frame is not None and not frame.absolute:
-            # The height is written in the absolute frame and Z is read in the
-            # power-on one: which side of it Z lies on is not known, and
-            # skipping the lowering could swing the turret with the objective
-            # near the plate (m4 §15.2 D5, FM-361).
-            raise HardwareError(
-                f"objective_turret: not turned to {label!r}: the frame of Z is in "
-                f"doubt ({frame.cause}), and the profile's [safety] "
-                f"turret_turn_z_um lowers Z to {_um(self._turn_z_um)} µm first, a "
-                f"height in the absolute frame; make this turn from the stand's "
-                f"touch screen with nothing on the stage, then start smc again; "
-                f"{ended}"
-            )
+        # Asked again here: the turn asked before it switched the autofocus off,
+        # and the frame can stop reading in between (m4 §15.4 D13).
+        self._refuse_turn_in_doubt(label, ended)
         height = self._turn_z_for(z_before)
         if height is None:
             return None
@@ -4742,6 +4789,10 @@ class MMObjectiveTurret:
         the result carries what the move back needs, ``None`` when Z was not
         lowered. The line about what the stand did then starts from the
         lowered Z.
+
+        A turn that has a height is judged on the frame of Z before the
+        switch-off, in dry run too (m4 §15.4 D13): a refused turn leaves the
+        autofocus as it was, and a dry run says what the real one would.
         """
         from_label = self._read_current()
         if from_label == label:
@@ -4749,6 +4800,8 @@ class MMObjectiveTurret:
             return label, None
         autofocus = self._autofocus()
         zstage = self._z_stage()
+        if zstage is not None and self._turn_z_um is not None:
+            self._refuse_turn_in_doubt(label, "nothing turned")
         switched_off = False
         if autofocus is not None and not self._executor.dry_run:
             switched_off = self._switch_off_first(autofocus, label)

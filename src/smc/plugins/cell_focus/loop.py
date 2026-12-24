@@ -112,15 +112,16 @@ def check_sweep_bounds(
     ``max_z_jog_um``, else the layer's default.
 
     Raises:
-        PluginRunError: The stand has no Z soft limits (unknown is not
-            unlimited), ``range_um`` exceeds the Z jog limit, or a plane of the
+        PluginRunError: The stand has no Z soft limits in force (unknown is
+            not unlimited): the profile sets none, or the frame of Z is in
+            doubt, and the text says which (m4 §15.4 D12); ``range_um`` exceeds the Z jog limit, or a plane of the
             sweep around the Z read now lies outside the limits.
     """
     limits = z.limits_um()
     if limits is None:
         raise PluginRunError(
             stage,
-            f"{subject} moves Z: the profile must set [safety] z_soft_limits_um",
+            f"{subject} moves Z: {microscope.z_limits_lacking()}",
         )
     jog_um = z_jog_limit_um(microscope)
     if range_um > jog_um:

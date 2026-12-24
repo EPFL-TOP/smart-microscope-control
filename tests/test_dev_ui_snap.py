@@ -5405,8 +5405,8 @@ def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to
     snap._wait_for_the_lock(page, _fake_stand())
     assert page.polls == 3
     assert page.order == []
-    # A one-shot autofocus (demo-zeiss) never reads locked and the tool draws no line of the
-    # refused press: the walk does not wait there, and the recipe's end is the next state's words.
+    # A one-shot autofocus (demo-zeiss) never reads locked: the walk does not wait there, and
+    # the recipe's end is the next state's words.
     one_shot = _ToolPage(clock=clock, panes=[["Z 0 µm | autofocus off"]])
     snap._wait_for_the_lock(one_shot, _fake_stand(holds_a_lock=False))
     assert one_shot.polls == 0
@@ -5436,10 +5436,10 @@ LOCKED_STRIP = "XY (0, 0) µm | Z 0 µm | autofocus locked"
 def test_wait_for_the_lock_presses_again_when_the_lock_did_not_come_only_on_the_rough_stand(
     snap, monkeypatch
 ) -> None:
-    # m1 §8 D12, #1045 F19, #1070: the first lock of the rough stand does not come; the tool draws
-    # no line of it on the focus screen, only the strip reading `autofocus off` again, so the
-    # walk presses *Lock the autofocus* once more once the strip has read off for as long as the
-    # refusal takes (6 s here, 3 times the profile's 2 s), and goes on when the strip reads locked.
+    # m1 §8 D12, #1045 F19, #1070: the first lock of the rough stand does not come; the walk reads
+    # the strip, not the tool's warning line (#1134), so it presses *Lock the autofocus* once
+    # more once the strip has read off for as long as the refusal takes (6 s here, 3 times the
+    # profile's 2 s), and goes on when the strip reads locked.
     assert {"demo-sample-rough"} == snap.FIRST_LOCK_REFUSED_STANDS
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())

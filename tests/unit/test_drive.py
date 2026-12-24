@@ -317,8 +317,8 @@ def test_z_frame_text_absolute_names_the_display() -> None:
 def test_z_frame_text_in_doubt_says_moves_are_refused_and_the_advice() -> None:
     frame = ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", _FRAME_ADVICE)
     assert drive.z_frame_text(14.991, frame) == (
-        "Z 14.99 µm, frame in doubt; the stand's display: 14.99 µm. Absolute Z moves "
-        f"are refused. {_FRAME_ADVICE}"
+        "Z 14.99 µm, frame in doubt (Focus reports Frame = 'in doubt'); the stand's "
+        f"display: 14.99 µm. Absolute Z moves are refused. {_FRAME_ADVICE}"
     )
     silent = ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", "")
     assert drive.z_frame_text(14.991, silent).endswith("Absolute Z moves are refused.")
@@ -329,8 +329,18 @@ def test_z_frame_text_without_an_origin_says_not_read() -> None:
     assert drive.z_frame_text(6266.94, absolute) == (
         "Z 6266.94 µm, absolute; the stand's display: not read"
     )
-    in_doubt = ZFrame(False, None, "Focus: its frame could not be read", "")
-    assert "the stand's display: not read. Absolute Z" in drive.z_frame_text(
+    # The cause that the turn's advice alone hid (m4 §15.4 D14).
+    cause = "Focus: its frame could not be read: MTBError: no answer"
+    in_doubt = ZFrame(False, None, cause, "")
+    assert drive.z_frame_text(14.991, in_doubt) == (
+        f"Z 14.99 µm, frame in doubt ({cause}); the stand's display: not read. "
+        "Absolute Z moves are refused."
+    )
+    stack = (
+        f"{cause} ---> System.Exception: inner\r\n   at Zeiss.Call()\r\n   at Main()"
+    )
+    with_stack = ZFrame(False, None, stack, "")
+    assert drive.z_frame_text(14.991, with_stack) == drive.z_frame_text(
         14.991, in_doubt
     )
 

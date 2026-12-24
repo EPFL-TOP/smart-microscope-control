@@ -45,6 +45,7 @@ from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
+from smc.ui.session import EngageAnswer
 
 TEN_X = "Nikon 10X S Fluor"
 TWENTY_X = "Nikon 20X Plan Fluor ELWD"
@@ -993,6 +994,41 @@ def test_end_live_drops_a_waiting_drive_action_and_says_so(
     ), status.outcome
     assert not status.halted
     assert fake_microscope.state().z_um == 0.0
+    # A dropped jog is no engage's end (#1134).
+    assert page.engage_answer is None
+
+
+def test_an_engage_that_locked_is_kept_as_reached_and_numbered(
+    page: PlatePage,
+) -> None:
+    # #1134: the tool reads this answer, since its focus screen draws no outcome.
+    assert page.engage_answer is None
+    page.autofocus(True)
+    assert page.join(10.0)
+    page.autofocus(True)
+    assert page.join(10.0)
+    assert page.engage_answer == EngageAnswer(2, True, "autofocus locked")
+    # A switch-off is no engage: the answer stands.
+    page.autofocus(False)
+    assert page.join(10.0)
+    assert page.engage_answer == EngageAnswer(2, True, "autofocus locked")
+
+
+def test_an_engage_that_live_dropped_is_kept_as_not_run(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    camera = FrameCamera(block=True)
+    fake_microscope.override(Camera, camera)
+    page.live(True)
+    try:
+        assert camera.entered.wait(5)
+        page.autofocus(True)
+        page.live(False)
+    finally:
+        camera.release.set()
+    assert page.join(10.0)
+    assert page.engage_answer == EngageAnswer(1, False, "autofocus engage was not run")
+    assert not fake_microscope.require(Autofocus).is_locked()
 
 
 def test_close_drops_a_waiting_drive_action_and_says_so(

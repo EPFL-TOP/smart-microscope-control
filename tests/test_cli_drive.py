@@ -22,6 +22,7 @@ import smc.hardware.backends.mm as mm
 import smc.testing.fake_mtb as fake_mtb
 from smc.cli import app
 from smc.drive import AutofocusReading, DriveResult
+from smc.hardware.backends.zeiss_mtb.api import MTBError
 from smc.hardware.backends.zeiss_mtb.devices import Z_FRAME_ADVICE
 
 runner = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None})
@@ -949,9 +950,27 @@ def test_z_get_in_doubt_says_so() -> None:
 
     assert result.exit_code == 0, result.output
     assert _one_line(result.output).endswith(
-        "Z 0.00 µm, frame in doubt; the stand's display: 0.00 µm. Absolute Z moves "
-        f"are refused. {Z_FRAME_ADVICE}"
+        "Z 0.00 µm, frame in doubt (Focus reports Frame = 'in doubt'); the stand's "
+        f"display: 0.00 µm. Absolute Z moves are refused. {Z_FRAME_ADVICE}"
     )
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_z_get_whose_frame_could_not_be_read_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(self: fake_mtb.FakeAxis) -> float:
+        raise MTBError("MTBFocus: GetMeasurementOrigin raised (test)")
+
+    monkeypatch.setattr(fake_mtb.FakeAxis, "measurement_origin_um", fails)
+    result = runner.invoke(app, ["z", "get", "-p", str(DEMO_ZEISS)])
+
+    assert result.exit_code == 0, result.output
+    text = _one_line(result.output)
+    assert "frame in doubt (Focus: its frame could not be read: MTBError:" in text
+    assert "GetMeasurementOrigin raised (test)" in text
+    assert "the stand's display: not read. Absolute Z moves are refused." in text
 
 
 @pytest.mark.demo

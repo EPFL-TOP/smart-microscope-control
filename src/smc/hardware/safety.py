@@ -597,6 +597,62 @@ class Safety:
             )
         _check_z_within(z_um, self.declared_z_soft_limits_um)
 
+    def check_z_jog_target_um(self, z_um: float, dz_um: float) -> None:
+        """Refuse the end of a jog whose line said the soft limits judge it; never forceable.
+
+        Asked inside the jog's action, once its target is known (m4 §15.4
+        D16). The limits were in force when the jog was described, so a frame
+        that reads in doubt now leaves nothing to judge the target with, and
+        the jog is not sent. The refusal speaks of the jog: the absolute
+        move's text said that jogs stay allowed, to somebody who had just
+        asked for one (FM-155). The frame is read once, so the refusal and the
+        limits agree.
+
+        Raises:
+            SafetyRefusedError: The frame is in doubt, or the target is
+                outside the limits or not finite.
+        """
+        if not math.isfinite(z_um):
+            raise SafetyRefusedError(f"Z target {z_um} µm is not a finite position")
+        frame = self.read_z_frame()
+        if frame is not None and not frame.absolute:
+            advice = f" {frame.advice}" if frame.advice else ""
+            raise SafetyRefusedError(
+                f"Z jog {line_coords_um((dz_um,))} µm refused: the frame of Z is in "
+                f"doubt ({frame.cause}), so the soft limits cannot judge where it "
+                f"would end; nothing was sent.{advice}"
+            )
+        _check_z_within(z_um, self.declared_z_soft_limits_um)
+
+    def z_limits_lacking(self) -> str:
+        """Why ``ZStage.limits_um()`` read ``None``, for the refusal of a tool that needs them.
+
+        A profile that declares its limits is right: while the frame of Z is
+        in doubt they are not in force, and "the profile must set" them would
+        send the operator to a file with nothing to correct (m4 §15.4 D12,
+        FM-155). No frame is read when no limit is declared. Limits that are in
+        force at this read were not a moment ago, when the caller asked: the
+        frame's read had failed. A stand that declares no frame has no such read
+        to fail, so there the limits are only missing from the drive the caller
+        asked, and the text is the one for a stand with none.
+        """
+        unset = "the profile must set [safety] z_soft_limits_um"
+        if self.declared_z_soft_limits_um is None:
+            return unset
+        frame = self.read_z_frame()
+        if frame is None:
+            return unset
+        if frame.absolute:
+            return (
+                "the frame of Z could not be read a moment ago, so the [safety] "
+                "z_soft_limits_um were not in force: run it again"
+            )
+        advice = f" {frame.advice}" if frame.advice else ""
+        return (
+            f"the [safety] z_soft_limits_um are not in force while the frame of Z is "
+            f"in doubt ({frame.cause}).{advice}"
+        )
+
     def check_offset_jog_native(self, delta: float, *, force: bool) -> None:
         """Refuse a relative autofocus-offset change above the profile's limit unless forced.
 

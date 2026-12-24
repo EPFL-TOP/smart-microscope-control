@@ -671,10 +671,9 @@ TOOL_LOCK = "Lock the autofocus"
 #: The strip's autofocus part once the lock took (``microscope.describe_autofocus``):
 #: ``_wait_for_the_lock`` waits for it before *In focus: go on*.
 TOOL_LOCKED = "autofocus locked"
-#: The strip's autofocus part once the autofocus is off (``describe_autofocus``): what the tool's
-#: focus screen shows of a press that did not lock, and the only thing it shows (it draws no
-#: outcome line there), so ``_wait_for_the_lock`` reads it to press again on
-#: ``FIRST_LOCK_REFUSED_STANDS`` (#1070).
+#: The strip's autofocus part once the autofocus is off (``describe_autofocus``): what
+#: ``_wait_for_the_lock`` reads to press again on ``FIRST_LOCK_REFUSED_STANDS`` (#1070). The tool
+#: also says a press that did not lock on its warning line (#1134), which the walk does not read.
 TOOL_AUTOFOCUS_OFF = "autofocus off"
 #: How long after the press the strip must still read off, never locked, before the walk takes the
 #: first lock of ``FIRST_LOCK_REFUSED_STANDS`` for refused: the rough profile waits
@@ -3524,17 +3523,18 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
     """Wait until the press of *Lock the autofocus* was run: the strip reads ``autofocus locked`` (``describe_autofocus``).
 
     A stand whose autofocus holds focus one shot at a time (``ONE_SHOT_STANDS``) never reads
-    locked: its press is refused at once, before the next press reaches the server, and the tool
-    draws no line of it on the focus screen (measured on ``demo-zeiss``, 2026-12-17: the strip
-    read ``autofocus off`` for the whole bound). The walk goes on there, and the recipe ends at the
-    focus map as before (``tool-going-scan`` says it in the ended screen's words). A poll of the
-    page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    locked: its press is refused at once, before the next press reaches the server (measured on
+    ``demo-zeiss``, 2026-12-17: the strip read ``autofocus off`` for the whole bound). The walk
+    goes on there, and the recipe ends at the focus map as before (``tool-going-scan`` says it in
+    the ended screen's words). A poll of the page's own texts, bounded by
+    ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
 
     On a stand in ``FIRST_LOCK_REFUSED_STANDS`` the first press does not lock (m1 §8 D12, #1070):
-    the layer waits ``lock_timeout_s`` and switches the autofocus off, and the tool draws no line
-    of it on the focus screen, only the strip reading ``autofocus off`` again. A strip that
-    still reads off ``TOOL_LOCK_REFUSED_AFTER_S`` after the press is that refusal: the walk
-    presses *Lock the autofocus* once more, as the operator does, and never a third time.
+    the layer waits ``lock_timeout_s`` and switches the autofocus off, and the strip reads
+    ``autofocus off`` again (the tool's warning line says so too, #1134; the walk does not read
+    it). A strip that still reads off ``TOOL_LOCK_REFUSED_AFTER_S`` after the press is that
+    refusal: the walk presses *Lock the autofocus* once more, as the operator does, and never a
+    third time.
     """
     if not stand.holds_a_lock:
         return

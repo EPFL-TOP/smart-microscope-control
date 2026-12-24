@@ -491,3 +491,74 @@ def test_a_frame_source_that_raises_is_in_doubt_with_its_cause() -> None:
     assert safety.z_soft_limits_um is None
     with pytest.raises(SafetyRefusedError, match="the CAN bus did not answer"):
         safety.check_z_absolute_target_um(6250.0)
+
+
+def test_z_limits_lacking_says_the_profile_only_when_none_is_declared() -> None:
+    undeclared, source = _framed(IN_DOUBT, limits=None)
+    assert undeclared.z_limits_lacking() == (
+        "the profile must set [safety] z_soft_limits_um"
+    )
+    assert source.reads == 0
+
+
+def test_z_limits_lacking_in_doubt_names_the_frame_and_the_advice() -> None:
+    safety, _ = _framed(IN_DOUBT)
+    text = (
+        "the [safety] z_soft_limits_um are not in force while the frame of Z is in "
+        "doubt (Focus reports Frame = 'in doubt')."
+    )
+    assert safety.z_limits_lacking() == f"{text} {ADVICE}"
+    silent, _ = _framed(ZFrame(False, None, "Focus reports Frame = 'in doubt'", ""))
+    assert silent.z_limits_lacking() == text
+
+
+def test_z_limits_lacking_on_a_stand_with_no_frame_blames_no_frame_read() -> None:
+    # The drive the caller asked has no limits and no frame was ever read (FM-155).
+    safety, _ = _framed(None)
+    assert safety.z_limits_lacking() == "the profile must set [safety] z_soft_limits_um"
+
+
+def test_z_limits_lacking_with_limits_in_force_says_to_run_it_again() -> None:
+    safety, _ = _framed(ABSOLUTE)
+    assert safety.z_limits_lacking() == (
+        "the frame of Z could not be read a moment ago, so the [safety] "
+        "z_soft_limits_um were not in force: run it again"
+    )
+
+
+def test_a_jogs_target_in_doubt_is_refused_in_the_jogs_words() -> None:
+    safety, source = _framed(IN_DOUBT)
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_jog_target_um(6250.0, 20.0)  # inside: only the frame refuses
+    assert refused.value.how_to_force == ""
+    assert source.reads == 1
+    text = (
+        "Z jog 20.0 µm refused: the frame of Z is in doubt (Focus reports Frame = "
+        "'in doubt'), so the soft limits cannot judge where it would end; nothing was "
+        "sent."
+    )
+    assert str(refused.value) == f"{text} {ADVICE}"
+    silent, _ = _framed(ZFrame(False, None, "Focus reports Frame = 'in doubt'", ""))
+    with pytest.raises(SafetyRefusedError) as refused:
+        silent.check_z_jog_target_um(6250.0, 20.0)
+    assert str(refused.value) == text
+
+
+@pytest.mark.parametrize("frame", [ABSOLUTE, None], ids=["absolute", "none"])
+def test_a_jogs_target_in_an_absolute_frame_meets_the_soft_limits(
+    frame: ZFrame | None,
+) -> None:
+    safety, _ = _framed(frame)
+    safety.check_z_jog_target_um(6250.0, 20.0)
+    with pytest.raises(SafetyRefusedError, match="is outside the soft limits"):
+        safety.check_z_jog_target_um(6510.0, 20.0)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+def test_a_jogs_target_that_is_not_finite_is_refused_before_the_frame(
+    bad: float,
+) -> None:
+    safety, source = _framed(IN_DOUBT)
+    with pytest.raises(SafetyRefusedError, match="is not a finite position"):
+        safety.check_z_jog_target_um(bad, 20.0)
+    assert source.reads == 0
