@@ -961,7 +961,8 @@ labelled as assumed:
   so `Properties` and the capabilities agree.
 - **Motion is instant.** A set changes the position at once. A device
   reads busy only while it is in `busy_devices`. The demo has real
-  motion; the fake has stuck devices.
+  motion; the fake has stuck devices, and an XY that travels only where
+  one is asked for (`make_xy_travel`, D23 below).
 - **Frames.** `snapImage()` calls `frame_source(x, y, z)` with the
   positions of the devices in the XY and focus slots (0.0 for an empty
   slot) and keeps the frame for `getImage()`. With no source, the frame
@@ -2238,8 +2239,9 @@ on `demo-zeiss`, is the third part, below (D15 to D22, #1069).
   sample as on `demo-sample`. `demo_like()` is the demo's copy, kept equal to
   it by `tests/test_fake_core_demo.py`; its moves take no time and its XY has
   no `Velocity` property, so a caller that hurries the demo's stage sets it
-  only where the device has it. No adapter is loaded: the stand opens where
-  Micro-Manager is not installed.
+  only where the device has it (the rough stand's XY has one since D23, which
+  `rough_core` adds and `demo_like()` does not). No adapter is loaded: the stand
+  opens where Micro-Manager is not installed.
 - **D3. One catalogue, the one place each misbehaviour is named.**
   `smc.testing.rough_stand.NIKON_TI2` is a tuple of `Misbehaviour` entries,
   each with its name, what the stand does, where it was measured (the session
@@ -2360,6 +2362,33 @@ that a test switches on alone and an entry that `[rough] off` names, D7):
   focus stops at `calibrate-scan` in the recipe's own words (measured below), and
   the next click after the focus goes on: both are tests. The `[demo-sample]`
   walks do none of it and assert what they asserted.
+
+**Decided by `/plan 1156` (2026-12-24)**, what the walks of the rough stands left
+(D24, the Zeiss's, is in the third part):
+
+- **D23. The rough Ti2-E stand's XY takes time to travel.**
+  `FakeCore.make_xy_travel(label, *, velocity_mm_s=10.0, clock=time.monotonic)`,
+  off on every `FakeCore` until asked: `demo_like()` moves at once, as before. It
+  gives the XY stage the demo's `Velocity` property (mm/s, writable, read at each
+  move, at least 0.1 as the demo holds it). A `setXYPosition` then goes in a
+  straight line from where the stage reads: position reads and snaps see the point
+  on the line, `deviceBusy` is true until it arrives, a new set starts from where
+  it reads, and `stop()` holds it there; a label in `stop_refused` raises and goes
+  on to its target, as the Ti2-E does. `rough_core` switches it on for every rough
+  Ti2-E stand, as D8's pixel size: the demo's own XY, not a catalogue entry, so
+  `[rough] off` cannot name it, and a caller that hurries the demo's stage hurries
+  this one through the same property. The speed is the demo's 10 mm/s, **chosen**:
+  the Ti2-E's `Speed` was set to 25 (docs/hardware/nikon-ti2.md), and what the
+  walk needs is a scan long enough to be stopped, at the speed the walk was written
+  on. The tool's focus screen shows no Z, so the browser walk presses *Z +1*
+  `below_um` times (D13: 10) at the 40x's question, where D14's walk reads Z.
+  **Measured 2026-12-24** (pymmcore-plus 0.19.0, Python 3.13.0, macOS): the demo's
+  `Velocity` reads 10.0000; a 30 000 µm move read 10 051 µm at 1.01 s, `stop()`
+  held it there, not busy; a diagonal read a straight line at 10 mm/s; a set of 0
+  or -1 read back 0.1000. With a throwaway prototype `/ui-check` on
+  `demo-sample-rough` reached 42 of its 43 states (33 before): the STOP caught the
+  map's scan in a move (`MotionStoppedError`, the refused stop), *Resume* scanned
+  on, and ten presses took Z from -10.11 to -0.11 before the camera check.
 
 **Measured 2026-12-18** (pymmcore-plus 0.19.0, Python 3.13.0, macOS), by
 `/plan 1066`, with `tests/test_recipe_demo.py`'s `_open` replaced by a
@@ -2796,6 +2825,17 @@ a fake or a key of a table shows today.
   logout that hangs with the note a stuck process leaves (#967, #1039:
   `FakeMTB.logout_hangs`), and the absolute frame that the next process reads after
   the first turn (#968: `FakeMTB.next_process`). ASCII apart from `µ` (FM-20).
+- **D24. `/ui-check` walks `demo-zeiss-rough` as shipped** (#1156; it replaces
+  D21's last sentence, the plate being answered since #1153). `ui_snap.py --stand
+  demo-zeiss-rough` serves it with all four entries on. Its sample is
+  `demo-zeiss`'s plate moved by `XY_RESTART_SHIFT_UM`; `plate-to-nis` is refused
+  there as on `demo-zeiss`; the time-lapse recipe is walked to the marks, and its
+  `find-plate` is answered with the page's arrows, as the recipe's walk brings B2
+  with jogs. What the stand refuses is not listed in the script: the run names the
+  state with the page's words (today `tool-mark-driven`, the click's Z move refused
+  because the frame is in doubt, D20). **Measured 2026-12-24** with a throwaway
+  prototype: 22 of 43 states, no server or browser error line; the login's hang
+  (D19) is not met, each server opening the stand once.
 
 ```python
 # smc/hardware/profile.py
