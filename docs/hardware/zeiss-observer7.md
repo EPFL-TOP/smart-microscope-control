@@ -227,9 +227,14 @@ MTB's focus axis (`IMTBAxis`), at every read.
   refused, and the Z soft limits are not in force (their targets are not
   compared). The turn itself and a DF2 stabilize are not refused, unless the
   profile sets `turret_turn_z_um`: a height in the absolute frame, so that turn
-  is refused and is made from the touch screen.
+  is refused, before the autofocus is switched off and in dry run too, and is
+  made from the touch screen. A turn on the page is not compared with the
+  registration's focus, and says so. **A drive to a mark** (`goto-point`) is
+  refused before anything moves, unless the drive already reads the mark's Z
+  within 0.5 µm: the stage then goes in XY and no Z is sent (m4 §15.4).
 - `smc z get` prints the frame and the touch screen's value, `Z - origin`:
-  `Z 6266.94 µm, absolute; the stand's display: 14.99 µm`. At a visit, make one
+  `Z 6266.94 µm, absolute; the stand's display: 14.99 µm`; in doubt, it names the
+  cause (`frame in doubt (Focus reports Frame = 'in doubt')`). At a visit, make one
   turn first, with nothing on the stage, then start smc again; every Z after it
   is in the absolute frame.
 
@@ -389,7 +394,14 @@ stand (list at the end).
     MTB's connection is assumed too: if smc stays connected through one, the
     place it kept is wrong and nothing says so (#1038).
   - A turn with nothing on the stage **before smc starts** (Z's frame, #968):
-    otherwise the drive to a mark is refused and the page says so.
+    otherwise the drive to a mark is refused with nothing moved and the page says
+    so, except to a mark at the Z the drive reads, which goes in XY only. To try
+    once after a power-on with no turn: a click on a mark right after the scan
+    goes in XY, and the same after `smc z jog 20` is refused. That a drive at
+    rest reads within 0.5 µm of the Z the scan read is assumed.
+  - The unit of `GetMeasurementOrigin` where MTB offers only the overload with no
+    argument (m4 §15.4): after a turn and a new process, the display in `smc z
+    get` matches the touch screen. The frame itself does not depend on it.
   - The focus by eye at the 5x, on the tool's *Live* in the first well, then
     both wells' mosaics read sharp. Two things are assumed there (the second
     well's objects lie within the 5x's depth of field at the first well's

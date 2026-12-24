@@ -20,6 +20,7 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Autofocus, XYStage, ZStage
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import Profile
+from smc.hardware.safety import ZFrame
 from smc.plugins import PluginRunError, run_plugin
 from smc.plugins.goto_point import (
     GotoPointParams,
@@ -236,18 +237,47 @@ def test_a_point_outside_the_soft_limits_is_the_layers_refusal(
         microscope.close()
 
 
-def test_a_z_outside_the_soft_limits_is_refused_after_the_xy_move(
+def test_a_z_outside_the_soft_limits_is_refused_before_xy_moves(
     demo_microscope: Microscope, tmp_path: Path
 ) -> None:
-    # Profile.demo's Z limits: the XY move is made, the Z move refused by the layer, and the
-    # stage recorded failed (FM-64: nothing caught).
+    # Profile.demo's Z limits: refused in the layer's words with nothing touched (m4 §15.4
+    # D11), and the stage recorded failed (FM-64: nothing caught).
+    af = RecordingAutofocus(engaged=True)
+    demo_microscope.override(Autofocus, af)
+    before = _where(demo_microscope)
     limits = demo_microscope.profile.safety.z_soft_limits_um
     assert limits is not None, "Profile.demo has Z soft limits"
     upper = limits[1]
-    with pytest.raises(SafetyRefusedError):
+    with pytest.raises(SafetyRefusedError, match="outside the soft limits"):
         _run(demo_microscope, tmp_path, x_um=10.0, y_um=20.0, z_um=upper + 100.0)
     stored = RunDocument.load(tmp_path / "run.json").stages["goto-point"]
     assert stored.status is StageStatus.failed
+    assert _where(demo_microscope) == before
+    assert "disengage" not in af.calls
+
+
+def test_a_z_already_there_in_an_absolute_frame_is_still_sent(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only a frame in doubt leaves the Z move out (m4 §15.4 D11).
+    focus = demo_microscope.require(ZStage)
+    here = focus.position_um()
+    real_z = focus.move_to_um
+    sent: list[float] = []
+
+    def move(z_um: float, *, keep_autofocus: bool = True) -> float:
+        sent.append(z_um)
+        return real_z(z_um, keep_autofocus=keep_autofocus)
+
+    monkeypatch.setattr(focus, "move_to_um", move)
+    for frame in (None, ZFrame(True, 6251.949, "", "")):
+        monkeypatch.setattr(demo_microscope, "z_frame", lambda frame=frame: frame)
+        result = _result(
+            _run(demo_microscope, tmp_path, x_um=10.0, y_um=20.0, z_um=here)
+        )
+        assert result.z_um == pytest.approx(here, abs=0.02)
+        assert result.assumed == ()
+    assert sent == [here, here]
 
 
 def test_a_dry_run_says_the_stage_did_not_move(

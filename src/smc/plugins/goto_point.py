@@ -15,8 +15,15 @@ objective frame to reach it. It keeps goto-well's rules for a move (m3 §5):
 * **The result is where the stage says it is**, read once after arrival (FM-85), with the
   target beside it, so a stage that stopped short shows. In a dry run nothing moved and the
   result says so, as goto-well's does.
-* **A Z with no focus drive is refused before anything moves**: half a move (XY there, Z not)
-  would leave the operator at a plane nobody chose, and the record would not say so.
+* **A Z the stand will not take is refused before anything moves**: half a move (XY there, Z
+  not) would leave the operator at a plane nobody chose. A stand with no focus drive, a Z
+  outside the soft limits and a frame of Z in doubt (the Zeiss before its first turn) are all
+  refused before the autofocus is switched off, in the layer's words (m4 §15.4 D11). The
+  layer's own gate still judges the Z move when it is sent.
+* **While the frame of Z is in doubt, a Z the drive already reads is not sent**: the click
+  goes in XY, the result's ``z_um`` is ``None`` and ``assumed`` says what Z read. A mark at any
+  other Z is refused, never reached by a jog in its place: nothing proves that its Z was read
+  in this frame (FM-361).
 """
 
 from __future__ import annotations
@@ -47,6 +54,10 @@ _SWITCHED_OFF_LINE = (
     "well's wall: engage it again at the point"
 )
 
+#: How near the Z asked the drive must read, while the frame of Z is in doubt, for the Z move
+#: to be left out. Assumed: a drive at rest reads within it (m4 §15.4 D11).
+Z_ALREADY_THERE_UM = 0.5
+
 
 class GotoPointParams(PluginParams):
     """The stage point to go to, in µm, and its focus when one is given."""
@@ -67,7 +78,8 @@ class GotoPointResult(PluginResult):
 
     ``target_um`` is ``(x, y, z)`` as asked, ``z`` ``None`` when Z was not asked. ``x_um``,
     ``y_um`` and ``z_um`` are the readbacks after arrival, each read once (FM-85); ``z_um`` is
-    ``None`` when Z was not moved. ``autofocus_switched_off`` is true when an engaged
+    ``None`` when Z was not moved: not asked, or already there while the frame of Z is in
+    doubt, which ``assumed`` then says. ``autofocus_switched_off`` is true when an engaged
     autofocus was switched off before the move.
     """
 
@@ -105,8 +117,9 @@ class GotoPointPlugin:
             PluginRunError: A Z was asked of a stand with no focus drive, or an engaged
                 autofocus could not be switched off; nothing was moved.
             StopRequested: The operator stopped it before the move was sent.
-            SafetyRefusedError: The target is outside the soft limits; the stage did not
-                move. The layer's errors are not caught (FM-64).
+            SafetyRefusedError: The target is outside the soft limits, or a Z was asked
+                while the frame of Z is in doubt and the drive does not read it already;
+                nothing was moved. The layer's errors are not caught (FM-64).
         """
         stage = microscope.require(XYStage)
         focus = microscope.get(ZStage)
@@ -116,18 +129,28 @@ class GotoPointPlugin:
                 "a Z was asked and this stand has no focus drive: leave z_um out to "
                 "move XY only",
             )
+        z_line: str | None = None
+        if params.z_um is not None:
+            assert focus is not None  # refused above
+            z_line = _z_already_there(microscope, focus, params.z_um)
+            if z_line is None:
+                # A question, before the autofocus and XY are touched; the gate in
+                # ``move_to_um`` judges the move again when it is sent.
+                microscope.check_z_target_um(params.z_um)
         where = f"({params.x_um:.1f}, {params.y_um:.1f}) µm"
         ctx.raise_if_stopped()
         switched_off = switch_off_before_move(microscope, ctx, where)
         landed = stage.move_to_um(params.x_um, params.y_um)
         z_landed: float | None = None
-        if params.z_um is not None:
+        if params.z_um is not None and z_line is None:
             assert focus is not None  # refused above
             # Between the two moves: a STOP pressed during the XY travel does not send Z.
             ctx.raise_if_stopped()
             z_landed = focus.move_to_um(params.z_um, keep_autofocus=False)
 
         assumed = [_SWITCHED_OFF_LINE] if switched_off else []
+        if z_line is not None:
+            assumed.append(z_line)
         if ctx.dry_run:
             # D25's words, goto-well's: a skipped Z move returns its target too.
             assumed.append(_DRY_LINE)
@@ -139,3 +162,25 @@ class GotoPointPlugin:
             autofocus_switched_off=switched_off,
             assumed=tuple(assumed),
         )
+
+
+def _z_already_there(microscope: Microscope, focus: ZStage, z_um: float) -> str | None:
+    """The ``assumed`` line of a Z that is not sent because the drive reads it already; ``None``: it is sent.
+
+    Only while the frame of Z is in doubt, where the layer refuses every absolute Z. The two
+    numbers may be of different frames (a mark kept from before a power-on): the comparison can
+    only lead to not moving Z, as a point with no Z does, and the line says what was read. It
+    never picks a Z to send (m4 §15.4 D11, FM-361). In an absolute frame, or with none
+    declared, the Z is sent even to where it is.
+    """
+    frame = microscope.z_frame()
+    if frame is None or frame.absolute:
+        return None
+    here_um = focus.position_um()
+    # A read that is no number is near nothing: NaN compares false (FM-104).
+    if not abs(here_um - z_um) <= Z_ALREADY_THERE_UM:
+        return None
+    return (
+        f"Z was not moved: it already reads {here_um:.2f} µm, the {z_um:.2f} µm asked, and "
+        f"the frame of Z is in doubt, so an absolute Z move is refused"
+    )

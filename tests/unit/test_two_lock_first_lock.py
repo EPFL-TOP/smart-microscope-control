@@ -11,6 +11,8 @@ law here has ``probe_below_um = 80.0`` unless a test names another. The plates o
 from __future__ import annotations
 
 import logging
+import sys
+from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
@@ -37,6 +39,7 @@ from smc.hardware.errors import (
     SafetyRefusedError,
 )
 from smc.hardware.profile import Profile
+from smc.hardware.safety import Safety
 
 PROBE_LAW = {**LAW, "probe_below_um": 80.0}
 PROBE = 7201.0  # floor((4234.60 - 80 - 3020.3) / 0.1575)
@@ -187,6 +190,24 @@ def test_the_probe_is_aimed_at_the_laws_own_probe_below_um(
         assert _info(caplog)[0] == PROBE_LINE.format(
             offset="7328", target="4174.60", below="60"
         )
+
+
+def test_two_locks_read_the_z_soft_limits_once_per_seed_check_and_second_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The seed, its engage's check, the second lock, its engage's check (m4 §15.4 D15).
+    reads: Counter[str] = Counter()
+
+    def counting(self: Safety) -> tuple[float, float] | None:
+        reads[sys._getframe(1).f_code.co_name] += 1
+        return self.declared_z_soft_limits_um
+
+    with _two_locks(shift_um=-66.0) as stand:
+        monkeypatch.setattr(Safety, "z_soft_limits_um", property(counting))
+        assert stand.af.engage() is True
+    # The offset's write reads them too (``_check_implied_z``), outside an engage.
+    assert reads.pop("_check_implied_z") == 2
+    assert reads == {"_seed_first_lock": 1, "_check_engage": 2, "_second_lock": 1}
 
 
 def test_a_law_without_probe_below_um_takes_one_seeded_lock() -> None:

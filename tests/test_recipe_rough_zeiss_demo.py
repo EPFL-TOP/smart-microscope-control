@@ -234,27 +234,58 @@ def _where(stand: Microscope) -> tuple[tuple[float, float], float]:
     return (xy.x_um, xy.y_um), stand.require(ZStage).position_um()
 
 
+def _the_click_lands_on_xy_then_is_refused_once_z_moved(
+    page: PlatePage, stand: Microscope
+) -> None:
+    """The two clicks of an operator while the frame of Z is in doubt (m4 §15.4 D11, #1096).
+
+    The marks hold the Z the stand still reads: the first click moves XY and sends no Z. A jog
+    then takes Z away from it, and a click on another mark is refused with nothing moved: before
+    #1096 the stage was left over the mark.
+    """
+    first, second = ordered_marks(page.marks())[:2]
+    z_before = _where(stand)[1]
+
+    outcome = _visit(page, first)
+
+    assert outcome.startswith("Go to a mark done"), outcome
+    assert "Z was not moved: it already reads" in outcome
+    assert "the frame of Z is in doubt" in outcome
+    xy, z_um = _where(stand)
+    assert z_um == z_before
+    assert xy == pytest.approx((first.x_um, first.y_um), abs=XY_WITHIN_UM)
+
+    page.jog_z(20.0)
+    assert page.join(WAIT_S), "the Z jog did not end"
+    before = _where(stand)
+    assert before[1] == pytest.approx(z_before + 20.0, abs=Z_WITHIN_UM)
+    assert before[0] != pytest.approx((second.x_um, second.y_um), abs=XY_WITHIN_UM)
+
+    outcome = _visit(page, second)
+
+    assert outcome.startswith("Go to a mark failed: Z move to"), outcome
+    assert "the frame of Z is in doubt" in outcome
+    assert "start smc again" in outcome
+    assert _where(stand) == before
+
+
 # --- (1) all four on: the shipped stand ---------------------------------------------------------
 
 
-def test_the_recipe_with_all_four_on_reaches_the_marks_and_the_click_is_refused_in_the_layers_words(
+def test_the_recipe_with_all_four_on_reaches_the_marks_and_no_click_sends_an_absolute_z(
     make_rough_page: MakePage,
 ) -> None:
     # The shipped stand, as the real Zeiss is after a power-on (#1153): the plate lies 8.7 mm and
     # 4.2 mm from where the profile's centre, written before the power-on, says (#1038), and the
     # operator shows B2 with jogs the layer allows. The marks are reached, and since Z is in a
-    # frame of its own for the whole life of this process (#968) the click is refused in the
-    # layer's words: the isolated walks below are the ones that reach a click that goes.
+    # frame of its own for the whole life of this process (#968) no absolute Z is sent: the
+    # click to a mark at the Z the stand reads goes in XY, and one that needs Z is refused whole.
     page, opened = make_rough_page(Profile.load(ROUGH))
     _to_the_marks(page, opened)
     stand = opened[-1]
-    z_before = _where(stand)[1]
 
-    outcome = _visit(page, _first_mark(page))
+    _the_click_lands_on_xy_then_is_refused_once_z_moved(page, stand)
 
-    assert outcome.startswith("Go to a mark failed: Z move to"), outcome
-    assert "the frame of Z is in doubt" in outcome
-    assert _where(stand)[1] == z_before
     assert [e.action for e in _events(page) if e.kind == "asked"] == [
         "ask plate-on",
         "ask find-plate",
@@ -384,17 +415,17 @@ def test_a_stop_in_the_registration_measures_again_and_keeps_the_place(
     assert asked.count("ask find-plate") == 1
 
 
-# --- (2) the XY entry removed: the walk reaches the marks and the click is refused --------------
+# --- (2) the XY entry removed: the walk reaches the marks and only a click that needs Z is refused
 
 
-def test_after_a_power_on_without_the_turn_the_walk_reaches_the_marks_and_the_click_is_refused_in_the_layers_words(
+def test_after_a_power_on_without_the_turn_a_click_goes_in_xy_and_one_that_needs_z_is_refused_whole(
     make_rough_page: MakePage,
 ) -> None:
     # m1 §8 D21 (2). The plate where the holder says it lies, the rows toward +Y, the login that
     # hangs on the second open (this walk opens once) and Z in its own frame: the three presses
-    # reach the marks, and the click that drives to the first one is refused in the layer's
-    # words (they say to turn and start smc again, which a page cannot do: the world after that
-    # turn is the next walk's).
+    # reach the marks, the click to the first one goes in XY, and one that needs Z is refused in
+    # the layer's words (they say to turn and start smc again, which a page cannot do: the world
+    # after that turn is the next walk's).
     page, opened = make_rough_page(_without_the_xy_restart(Profile.load(ROUGH)))
     _to_the_marks(page, opened)
     stand = opened[-1]
@@ -406,22 +437,8 @@ def test_after_a_power_on_without_the_turn_the_walk_reaches_the_marks_and_the_cl
     frame = stand.z_frame()
     assert frame is not None
     assert frame.absolute is False
-    z_before = _where(stand)[1]
-    first = _first_mark(page)
 
-    outcome = _visit(page, first)
-
-    assert outcome.startswith("Go to a mark failed: Z move to"), outcome
-    assert "the frame of Z is in doubt" in outcome
-    assert "start smc again" in outcome
-    # Z is not moved: the layer refuses the absolute move before sending it (the target is the
-    # Z the stand already stands at, which the guard does not know to be a no-op). XY is: the
-    # plan expected the stage to read as before the click, and it does not (measured): the
-    # `goto-point` plugin sends the XY move first and the Z move after it (its docstring), so a
-    # refused Z leaves the stage over the mark. Pinned as it is, and said in the Report.
-    (x_um, y_um), z_um = _where(stand)
-    assert z_um == z_before
-    assert (x_um, y_um) == pytest.approx((first.x_um, first.y_um), abs=XY_WITHIN_UM)
+    _the_click_lands_on_xy_then_is_refused_once_z_moved(page, stand)
 
 
 # --- (3) the XY entry removed and Z absolute: the walk reaches the marks and the click lands ----
