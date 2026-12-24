@@ -2084,6 +2084,13 @@ _LAYER_PHRASES = (
         "stop() and check the stand, then resume()",
         "press STOP and check the stand, then press Resume",
     ),
+    # A login that did not return is final for the process (#1039): the page's next Connect
+    # would fail at once, so "run the command again" is a restart of smc (#1102).
+    (
+        "wait a minute and run the command again; otherwise:",
+        "wait a minute, restart smc and press Connect; otherwise close smc (this one "
+        "cannot log in again), recover MTB as below, then start smc again:",
+    ),
 )
 
 

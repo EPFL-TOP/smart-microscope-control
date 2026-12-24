@@ -371,23 +371,12 @@ def _let_go_of(page: PlatePage) -> None:
     _join_login_threads()
 
 
-class RecoveryBlockFlattenedError(AssertionError):
-    """The page's Connect outcome has no line of the recovery block on a line of its own (#1102)."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=RecoveryBlockFlattenedError,
-    reason="#1102: the page's Connect outcome flattens the line breaks of MTB's recovery block",
-)
 def test_the_connect_outcome_keeps_the_recovery_blocks_line_breaks(
     adapters: None, tmp_path: Path, safe_bound: Callable[[float], None]
 ) -> None:
     profile = Profile.load(ROUGH)
     page = _page(tmp_path, profile)
     try:
-        # The steps before the claim are plain assertions: one that fails is a red test, not
-        # the expected failure that #1102 holds.
         assert _connect(page).startswith("connect: demo-zeiss-rough connected")
         page.disconnect()
         assert page.join(JOIN_S)
@@ -396,13 +385,13 @@ def test_the_connect_outcome_keeps_the_recovery_blocks_line_breaks(
         outcome = _connect(page)
 
         assert "MTB STUCK" in outcome
-        # What the CLI prints: each line of the block on a line of its own, so that the lines
-        # can be pasted as they are into PowerShell (the block says so).
-        if not any(
-            line.startswith("Stop-Process -Name ZISProtocolServerx64")
-            for line in outcome.splitlines()
-        ):
-            raise RecoveryBlockFlattenedError(outcome)
+        # What the CLI prints: the block's lines, character for character and each on a line of
+        # its own, so that they can be pasted as they are into PowerShell (the block says so).
+        assert outcome.endswith(f"\n{mtb_session.MTB_RECOVERY}"), outcome
+        # A login that did not return is final for the process: the page says to restart, not
+        # to run a command again.
+        assert "restart smc and press Connect" in outcome
+        assert "run the command again" not in outcome
     finally:
         _let_go_of(page)
 
