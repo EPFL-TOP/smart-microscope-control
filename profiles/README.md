@@ -115,6 +115,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # [holder]                     # where the plate holder puts a plate: an estimate the plate page draws, never a registration (m5 §15)
 # plate_centre_xy_um = [400.0, -325.0]   # stage XY of the centre of the plate's grid of wells, seated in its holder
 # measured = "2026-11-10, sessions 2 and 3 (#334, #405): ..."   # required with a value
+# xy_restarts_at_power_on = false   # true where XY counts from where the stage stands at each power-on: the centre is then not used
 # back = "+Y"                  # stage direction towards the back of the stand, seen from the front (m5 §16)
 # right = "+X"                 # stage direction towards the operator's right; both or neither, on different axes
 # directions_measured = "..."  # required with back and right
@@ -182,6 +183,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `condenser.for_objective` / `condenser.measured` | Objective label (as the objective turret names it) -> the condenser position (as the condenser names it) that follows it. A turn of the objective sets that position, after the objective reads back and Z is still, in the same action; an objective left out leaves the condenser where it is, and says so. A mapped position the condenser does not have refuses the turn before anything is sent. No key and no value is blank, and a map needs a `measured` that is not blank. Empty (the default): the condenser never follows, and a turn is what it was before. A map on a stand with no `condenser` role is a WARNING when the stand opens. See [`[condenser]`](#condenser-the-position-that-follows-the-objective). |
 | `focus_plane.glass_under_focus_of` / `focus_plane.measured` | Objective label (as the objective turret names it) -> the label of the objective under whose focus its glass plane lies: a lower Z, as the focus drive reads it. `scan` at a key's objective refuses a start Z above the Z `plate-walls` ran at under the value's, before anything moves; at or under it, it runs and says that the plane is not proven to be the glass's. No key and no value is blank, a key is not its own value, and a map needs a `measured` that is not blank. The labels are not checked against the stand: a label that names no objective is never matched, and `scan` says so. Empty (the default): no objective is checked, and `scan` says nothing about it. See [`[focus_plane]`](#focus_plane-which-focus-the-glass-plane-lies-under). |
 | `holder.plate_centre_xy_um` / `holder.measured` | The stage XY, in µm, of the centre of a plate's grid of wells when the plate sits in its holder: exactly two numbers, finite, not booleans, each within ±150 000 µm (a stage is not longer: a larger value is a unit mistake). It needs a `measured` that is not blank. Omitted: the stand does not say where its plate lies. An **estimate**, never a registration: see [`[holder]`](#holder-where-the-holder-puts-a-plate). |
+| `holder.xy_restarts_at_power_on` | `true` where XY counts from where the stage stands at each power-on (the Zeiss, #1038), so that a position written in a file is wrong after the next one. `plate_centre_xy_um` is then **not used**, and `smc doctor` says so when it is set. The time-lapse recipe asks the operator for one well instead, once a plate. Default `false`. See [XY that restarts](#xy_restarts_at_power_on-a-stand-that-forgets-where-the-plate-is). |
 | `holder.back` / `holder.right` / `holder.directions_measured` | The stage directions (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`) towards the back of the stand and towards the operator's right, seen from the front. Both or neither, on different axes, with a `directions_measured` that is not blank. Omitted: the plate page speaks in stage terms. See [`back`, `right`](#back-right-the-sides-of-the-stand). |
 | `recipe.measure_objective_shift` | `true` (the default): the recipe's step `shift` (*The shift between* the two objectives) runs `objective-shift` on the first two wells clicked, turning between the two objectives over the loaded plate (its first ask names those turns), and `nis-export` corrects the list by the plate's shift when the positions were found at the map objective. `false`: the step is `not needed`, the first ask does not name those turns, and the list says it is not corrected; the recipe **skips the three steps that only serve the shift** too: the turn to the scan objective, the question of its focus and the check of its kept calibration each end `not needed: the profile's [recipe] measure_objective_shift is false, so nothing is measured at <objective>` (m5 §35 D8, #868). See [`objective-shift`](../docs/plugins/objective-shift.md). |
 | `recipe.default` | The recipe the operator's tool offers first on a plate whose run document holds no step yet: its name, `"plate-to-nis"` or `"plate-to-timelapse"` (timelapse D34). Omitted: the first of the tool's list (`plate-to-nis`). A name that matches no recipe of this smc is said in the page's problems and the first one is offered; the operator can still choose the other in the *Recipe* select until the first press of the plate. A smc older than this key refuses the whole profile (its `[recipe]` models forbid a key they do not know, FM-107): remove the line before going back to one. |
@@ -350,6 +352,20 @@ measured = "2026-11-10, sessions 2 and 3 (#334, #405): the Greiner 24-well's cen
   centred on the stage origin; were `[sample]` to set `a1_center_xy_um`, that value would be
   wrong and the map would still say *estimated*.
 
+### `xy_restarts_at_power_on`: a stand that forgets where the plate is
+
+`true` says that XY counts from where the stage stands at each power-on, as the Zeiss's does
+(#1038): the same plate, not touched, reads other positions the next day, and nothing in a file
+says so. What follows from it (design: `docs/design/timelapse.md` §4.5):
+
+- `plate_centre_xy_um` is not used, by any tool. A profile that holds both loads, and `smc doctor`
+  says `[holder] plate_centre_xy_um is not used: this stand's XY restarts at each power-on`.
+- The time-lapse recipe asks the operator to bring one well under the objective, once a plate, and
+  keeps the plate's place in memory until the stand is disconnected
+  ([the tool](../docs/ui/tool.md#at-a-stand-that-forgets-where-the-plate-is)).
+- A registration made before the stand was connected is refused on the page, and a WARNING at a
+  console.
+
 ### `back`, `right`: the sides of the stand
 
 Which way the stage moves towards the back of the stand, and towards the operator's
@@ -398,7 +414,7 @@ the stand once it is open.
 | --- | --- | --- | --- |
 | a map objective | `[recipe] map_objective` | yes | yes |
 | a scan objective | `[recipe] scan_objective` | yes | no (it scans nothing at the scan objective) |
-| the holder's centre | `[holder] plate_centre_xy_um` (with its `measured`) | yes | yes |
+| the holder's centre | `[holder] plate_centre_xy_um` (with its `measured`) | yes | yes, or `[holder] xy_restarts_at_power_on = true`: it then asks the operator for one well |
 | an autofocus that holds focus | the stand's autofocus (`Autofocus.can_engage()`): not a profile key | yes | yes (it shares the map's steps) |
 
 A profile that lacks one of the first three is refused before the stand is opened; a stand whose
@@ -407,8 +423,9 @@ stand is left open. Not declared: the turret's labels (said once the stand is co
 kept camera calibrations (made on the bench while the service runs) and `[suggest.*]` (the
 plugins run at their defaults without them). Of the shipped profiles, as `smc recipes check
 plate-to-nis -p <name> --no-stand` reads them: `demo-sample`, `demo-zeiss` and `nikon-ti2` lack
-nothing in the file; `demo` and `nikon-tie` name none of the three keys; `zeiss-observer7` has no
-`[holder] plate_centre_xy_um` (its XY restarts at each power-on, #1038). Once the stand is open,
+nothing in the file; `demo` and `nikon-tie` name none of the three keys; `zeiss-observer7` and
+`demo-zeiss-rough` have no centre that may be used (their XY restarts at each power-on, #1038), and
+`plate-to-timelapse` runs there all the same (#1153). Once the stand is open,
 `demo-zeiss` and the Zeiss lack the autofocus, until #1067 gives them a recipe of their own.
 
 ## Shipped profiles
@@ -531,7 +548,7 @@ session (`profiles/demo-zeiss-rough.toml`; design in `docs/design/m1-hardware-la
 | Name | What the stand does |
 | --- | --- |
 | `rows-toward-plus-y` | The plate's rows run toward +Y: A1 is at -Y of the plate's centre (`[holder] back = "-Y"`, `right = "+X"`), as the stand's do (session 3, #1036 F9, #1037). A key of the profile's file. |
-| `xy-restarts-at-power-on` | XY restarted at the stand's last power-on, so the plate lies (+8688.8, -4152.5) µm from where the holder's centre says: `[sample] a1_center_xy_um` is the centred A1 of the mirrored 24-well plate moved by that shift (session 3, #1036 F8, #1038). The shift's source, and that the holder's centre was written before the power-on, are assumed. A key of the profile's file. |
+| `xy-restarts-at-power-on` | XY restarted at the stand's last power-on, so the plate lies (+8688.8, -4152.5) µm from where the holder's centre says: `[sample] a1_center_xy_um` is the centred A1 of the mirrored 24-well plate moved by that shift (session 3, #1036 F8, #1038), and `[holder] xy_restarts_at_power_on = true` says that the centre written is not used (#1153). The shift's source, and that the holder's centre was written before the power-on, are assumed. Two keys of the profile's file. |
 | `login-hangs` | The login of every second open of a process waits for ever, as a server stuck in an earlier client's logout does: the open gives up after 60 s with `MTB STUCK` and the recovery block (2 hangs in 70 connections, sessions 2 and 3, #967, #1039). Every second open is assumed: a page that connects, disconnects and connects meets it once, and a command line, which opens once, never does. A knob of the fake MTB. |
 | `z-frame-in-doubt` | Z is in a frame of its own: an absolute Z move is refused ("the frame of Z is in doubt") until smc is started again after an objective turn made with nothing on the stage (sessions 2 and 3, #968). That the stand starts so at every open is assumed. A knob of the fake MTB. |
 

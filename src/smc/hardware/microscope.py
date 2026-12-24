@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import sys
 import threading
 import time
@@ -48,6 +49,7 @@ import weakref
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, TypeVar, cast
@@ -506,6 +508,9 @@ class Microscope:
         """
         self._core: CMMCorePlus | None = core
         self.profile = profile
+        self._opened_utc = datetime.now(timezone.utc)
+        #: Where the operator showed smc the plate on this connection (``place_plate_um``).
+        self._placed_um: tuple[float, float] | None = None
         timeout_ms = profile.micromanager.device_timeout_ms
         if core is None:
             self.devices = []
@@ -942,6 +947,42 @@ class Microscope:
         fails is a frame in doubt naming the failure.
         """
         return self._safety.read_z_frame()
+
+    # --- where the plate lies ------------------------------------------------
+
+    @property
+    def opened_utc(self) -> datetime:
+        """When this facade was built: what was measured before it may be in another XY frame.
+
+        A power-on ends the connection (assumed, timelapse §4.5 D57), so a stand whose XY
+        restarts then has kept its frame since this moment and no longer.
+        """
+        return self._opened_utc
+
+    def place_plate_um(self, x_um: float, y_um: float) -> None:
+        """Keep the centre of the plate's grid of wells found on this connection, stage XY in µm (D57).
+
+        In memory and nowhere else: a place written to a file would be read after a power-on
+        that moved it, and nothing would say so (#1038). It moves nothing.
+
+        Raises:
+            ValueError: A coordinate is not a finite number.
+        """
+        if not (math.isfinite(x_um) and math.isfinite(y_um)):
+            raise ValueError(
+                f"the plate's place must be two finite numbers of µm, got ({x_um}, {y_um})"
+            )
+        self._placed_um = (float(x_um), float(y_um))
+
+    @property
+    def plate_centre_um(self) -> tuple[float, float] | None:
+        """The centre of the plate's grid of wells: the place found, else the profile's fixed one (D57).
+
+        An estimate, never a registration. No device is read.
+        """
+        if self._placed_um is not None:
+            return self._placed_um
+        return self.profile.holder.fixed_centre_um
 
     # --- capabilities ------------------------------------------------------
 

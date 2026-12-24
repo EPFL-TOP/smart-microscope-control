@@ -171,6 +171,12 @@ _NO_HOLDER = (
     "no wells given, and the profile has no [holder] plate_centre_xy_um to start from: "
     "give refs, or an expert adds the holder to the profile"
 )
+#: The same where a centre written in the profile is not used (timelapse §4.5 D56).
+_NO_PLACE = (
+    "no wells given, and this stand's XY restarts at each power-on, so no place of the "
+    "plate is known until one is shown on this connection: give refs, or let the "
+    "time-lapse recipe find the plate from a well"
+)
 _TWO_WELLS_LINE = (
     "two wells: the residual checks their distance only; a third well checks the fit"
 )
@@ -649,13 +655,14 @@ def _holder_estimate(
     holder puts them on a stand whose rows run toward +Y (m3 §35 D8).
 
     Raises:
-        PluginRunError: The profile has no ``[holder] plate_centre_xy_um``, or ``useq``
+        PluginRunError: No place of the plate (``Microscope.plate_centre_um``), or ``useq``
             cannot place the plate. Nothing has moved; ``useq``'s error is taken as text
             and raised outside its handler (FM-98).
     """
-    centre = microscope.profile.holder.plate_centre_xy_um
+    centre = microscope.plate_centre_um
     if centre is None:
-        raise PluginRunError(_NAME, _NO_HOLDER)
+        restarts = microscope.profile.holder.xy_restarts_at_power_on
+        raise PluginRunError(_NAME, _NO_PLACE if restarts else _NO_HOLDER)
     problem = ""
     try:
         return holder_estimate(

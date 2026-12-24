@@ -3,9 +3,9 @@
 # m1-hardware-layer.md section 8, "The rough demo-zeiss stand", #1069): the plate's rows run
 # toward +Y (#1037), XY restarts at each power-on (#1038), a login to a stuck MTB server waits
 # for ever (#1039) and Z is in a frame of its own until the first turn after a power-on (#968).
-# Everything below is demo-zeiss.toml's but this header, [microscope], [holder] measured,
-# [sample] a1_center_xy_um and the [rough] table at the end, each with its comment where it is
-# set. A test (tests/unit/test_rough_stand_zeiss.py) pins the differences by name, so a key
+# Everything below is demo-zeiss.toml's but this header, [microscope], [holder] measured and
+# xy_restarts_at_power_on, [sample] a1_center_xy_um and the [rough] table at the end, each with its
+# comment where it is set. A test (tests/unit/test_rough_stand_zeiss.py) pins the differences by name, so a key
 # added to demo-zeiss.toml alone turns it red, which is meant. smc.testing.rough_stand names
 # each behaviour with the session and the issue that measured it; `smc doctor -p
 # demo-zeiss-rough` prints them.
@@ -67,11 +67,14 @@ pixel_size_um = { "Fluar 10x/0.50" = 1.1, "Plan-Apochromat 40x/0.95" = 0.275 }
 # The stage XY of the centre of the plate's grid of wells (m5 section 15 D2), as it was written down
 # before the stand's last power-on. The sample's plate was centred on the stage origin then; it is
 # not now (see [sample] a1_center_xy_um), so the plate page's estimated map lies off where the
-# camera's image does (m1 section 8 D18). The real profile leaves this key unset, and the
-# time-lapse recipe is refused for it before its first step (#1067): this one sets it so that the
-# walk reaches the first step that meets the shift.
+# camera's image does (m1 section 8 D18). The real profile leaves this key unset; this one keeps
+# it as the trap it is: with xy_restarts_at_power_on below nothing uses it, `smc doctor` says so,
+# and the time-lapse recipe finds the plate from the well the operator shows (#1153).
 plate_centre_xy_um = [0.0, 0.0]
 measured = "by construction, as written before the stand's last power-on: the centre of the plate in the frame XY had then, which the power-on restarted (m1 section 8 D18, #1038)"
+# The profile's half of `xy-restarts-at-power-on`, with [sample] a1_center_xy_um: no centre written
+# in a file is used on this stand (timelapse section 4.5 D56).
+xy_restarts_at_power_on = true
 # The sides of the stand (m5 section 16 D1): the Zeiss's own, so that the stage's axes are mirrored
 # as the Zeiss's are and the sample's plate rows run toward +Y (m3 section 35 D11, #1037). With
 # a1_center_xy_um below, these three keys are what `rows-toward-plus-y` is: remove them and the
@@ -99,8 +102,8 @@ plate = "24-well"              # a useq plate name ending in "-well": 4 rows by 
 # of the mirrored 24-well plate, (-47500.0, -28500.0) um (centred_a1_um("24-well", mirrored=True)),
 # moved by (+8688.8, -4152.5) um = -(-8683.69, 4179.27) + (5.1, 26.8), session 2's last position
 # and session 3's first read (#1036 F8). ASSUMED: that source, and that the holder's centre was
-# written before the power-on; the cause is not known. Remove the key to start the plate where
-# the holder says.
+# written before the power-on; the cause is not known. Remove this key and [holder]
+# xy_restarts_at_power_on to start the plate where the holder says.
 a1_center_xy_um = [-38811.2, -32652.5]
 rotation_deg = 0.0             # the plate's rotation about A1, in [-45, 45]
 camera_rotation_deg = 0.0      # the camera's, in [-180, 180]
@@ -129,6 +132,7 @@ like = "zeiss-observer7"       # the catalogue: the stand whose measured behavio
 # hangs on every second open of a process, ends after 60 s in a result that says MTB STUCK) and
 # "z-frame-in-doubt" (Z in a frame of its own, until the first objective turn after a power-on, which
 # only the next process sees: this off is the world after that turn). "rows-toward-plus-y" and
-# "xy-restarts-at-power-on" are keys of this file ([holder] back, right, directions_measured; [sample]
-# a1_center_xy_um) and cannot be named here: remove the keys. The catalogue has no plates (plate = 1).
+# "xy-restarts-at-power-on" are keys of this file ([holder] back, right, directions_measured; [holder]
+# xy_restarts_at_power_on and [sample] a1_center_xy_um) and cannot be named here: remove the keys. The
+# catalogue has no plates (plate = 1).
 off = []

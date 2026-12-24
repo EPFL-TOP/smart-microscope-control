@@ -112,6 +112,7 @@ __all__ = [
     "GOTO_ROW_AT_ESTIMATE",
     "GOTO_ROW_GOING",
     "GOTO_UNPLACED",
+    "GOTO_UNPLACED_RESTARTS",
     "GOTO_WALL_NEEDS_REGISTRATION",
     "LAY_OUT_FIRST",
     "LEFT_NOT_KNOWN_NO_TIMING",
@@ -120,6 +121,7 @@ __all__ = [
     "MAP_NOT_COPIED",
     "MAP_NO_LOCKED_FRAME",
     "MAX_POSITIONS",
+    "MEASURED_BEFORE",
     "MEASURE_AFTER_THE_SCAN",
     "MEASURE_NOT_IN_A_DRY_RUN",
     "MEASURE_THE_TIME",
@@ -238,6 +240,7 @@ __all__ = [
     "capture_centre_label",
     "capture_note",
     "capture_wall_label",
+    "captured_before",
     "centre_rows",
     "centres_reach_note",
     "centres_text",
@@ -433,6 +436,34 @@ GOTO_UNPLACED = (
     "holder puts a plate ([holder] plate_centre_xy_um): register the plate, or "
     "drive with the arrows"
 )
+
+#: The same at a stand whose XY restarts at each power-on (timelapse §4.5 D56): a centre
+#: written in its profile is not used, so the words do not ask for one.
+GOTO_UNPLACED_RESTARTS = (
+    "the plate is not registered, and this stand's XY restarts at each power-on, so "
+    "nothing says where the plate is: register the plate, or drive with the arrows"
+)
+
+#: Why the page runs no tool on a place measured before the stand was connected again, at a
+#: stand whose XY restarts (timelapse §4.5 D60). ``{slot}`` is what the tool reads.
+MEASURED_BEFORE = (
+    "the stand was connected again since the {slot} was measured: it may have been "
+    "switched off, and the plate's place is not known any more. Start a new plate on the "
+    "operator's tool, or register the plate again"
+)
+
+
+def captured_before(names: Sequence[str]) -> str:
+    """Why captures made before the stand was connected are not registered from, on a stand whose XY restarts (timelapse §4.5 D60).
+
+    ``names`` are the captures as the page says them (``the centre of A1``). Plain text.
+    """
+    return (
+        f"captured before the stand was connected again: {', '.join(names)}. It may have "
+        f"been switched off since, and XY then counts from another place: capture them "
+        f"again, or press Forget"
+    )
+
 
 #: Why a wall of an *estimated* well is not driven to (m3 §5.5 D6): the holder's estimate
 #: can be a few hundred µm off, more than a wall's offset from the centre.

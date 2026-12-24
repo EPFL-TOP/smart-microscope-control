@@ -4303,6 +4303,9 @@ class PlatePageView:
             # to the centres themselves when the stage did not move (FM-151).
             page.capture_objectives,
             page.walls,
+            # A connection makes them old on a stand whose XY restarts, and a recapture at the
+            # same place makes one new with nothing above changed (timelapse §4.5 D60).
+            page.captures_from_before,
             page.current,
             page.activities_ended,
             # The controller's loaded preset, by identity: another tab's load changes
@@ -4312,6 +4315,9 @@ class PlatePageView:
             # bench open beside it draws the new document's checklist and header, not the
             # last plate's, with no reload. Nothing above changes for a plate the same size.
             page.run_doc,
+            # The place the recipe found places the map, and a Disconnect loses it (timelapse
+            # §4.5 D57).
+            page.session.plate_centre_um,
             # A mark the tool placed or removed ends no activity (timelapse D28): one ``stat`` a
             # tick, the marks read again only when the file changed (FM-145).
             page.marks(),

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from smc import __version__
+from smc.hardware.capabilities import XYStage
 from smc.hardware.errors import CapabilityMissingError
 from smc.plugins.api import (
     Plugin,
@@ -61,11 +62,24 @@ from smc.run.document import (
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
 
-__all__ = ["check_ready", "check_run_doc", "reachable_checkpoint", "run_plugin"]
+__all__ = [
+    "NOT_A_PLACE",
+    "before_the_connection",
+    "check_ready",
+    "check_run_doc",
+    "reachable_checkpoint",
+    "run_plugin",
+]
 
 log = logging.getLogger("smc.plugins.runner")
 
 _ABSENT = object()
+
+#: The slots that hold no place in stage XY (timelapse §4.5 D60): a power-on that restarts XY
+#: leaves them true. A slot this list does not name counts as one that does.
+NOT_A_PLACE: frozenset[str] = frozenset(
+    {"camera-calibration", "objective-offsets", "objective-shift", "timings"}
+)
 
 
 def check_ready(
@@ -141,6 +155,61 @@ def check_ready(
             f"{name} read its inputs from an earlier run, so its checkpoint no "
             f"longer matches them; run it without --resume",
         )
+
+
+def before_the_connection(
+    plugin: Plugin[Any, Any],
+    doc: RunDocument,
+    microscope: Microscope,
+    *,
+    resume: bool = False,
+) -> tuple[StageRecord, ...]:
+    """The records ``plugin`` would read whose places in XY are from before ``microscope`` was opened (timelapse §4.5 D60).
+
+    ``()`` on every stand whose XY keeps its origin, in a dry run and offline. On the others a
+    power-on may lie between the record and this connection, and moves every place in it with
+    nothing that says so (#1038). Only slots the run would read: usable, and not
+    ``NOT_A_PLACE``. The page refuses on them; the runner, whose every command is a connection
+    of its own, warns.
+
+    A ``resume`` goes on from the plugin's own record too: ``timelapse`` reads no slot, its
+    positions are in its parameters and its checkpoint, and it would drive to them. A record a
+    killed process left has no end, so its start is what is compared.
+    """
+    if (
+        not microscope.profile.holder.xy_restarts_at_power_on
+        or microscope.dry_run
+        or microscope.is_offline
+    ):
+        return ()
+    found: list[StageRecord] = []
+    for slot in (*plugin.reads, *plugin.reads_optional):
+        if slot in NOT_A_PLACE:
+            continue
+        record = doc.provider(slot, excluding=plugin.name)
+        if (
+            record is None
+            or record.finished_utc is None
+            or record.finished_utc >= microscope.opened_utc
+            or doc.unusable(
+                slot,
+                profile=microscope.profile.microscope.name,
+                dry_run=False,
+                reader=plugin.name,
+            )
+            is not None
+        ):
+            continue
+        found.append(record)
+    own = doc.stages.get(plugin.name) if resume else None
+    if (
+        own is not None
+        and XYStage in plugin.requires
+        and own.provides not in NOT_A_PLACE
+        and (own.finished_utc or own.started_utc) < microscope.opened_utc
+    ):
+        found.append(own)
+    return tuple(found)
 
 
 def check_run_doc(
@@ -318,6 +387,17 @@ def run_plugin(
     dry_run = microscope.dry_run
     doc = RunDocument.load_or_new(run_doc)
     check_ready(plugin, doc, params, profile=profile, dry_run=dry_run, resume=resume)
+    for old in before_the_connection(plugin, doc, microscope, resume=resume):
+        log.warning(
+            "%s uses %s, which %s measured at %s, before this connection: this stand's XY "
+            "restarts at each power-on, so if it was switched off since, every position in "
+            "it is wrong; run %s again then",
+            plugin.name,
+            old.provides,
+            old.plugin,
+            f"{old.finished_utc or old.started_utc:%Y-%m-%d %H:%M:%S} UTC",
+            old.plugin,
+        )
     check_run_doc(plugin, params, run_doc)
     _require(plugin, microscope)
 

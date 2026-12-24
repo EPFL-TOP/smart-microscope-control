@@ -438,8 +438,9 @@ def _estimate_target(
     ``useq`` error is taken as text in the handler and raised outside it (FM-98).
 
     Raises:
-        UpstreamError: No ``plate`` parameter, or no ``[holder]
-            plate_centre_xy_um``: the text starts with why the slot was not read.
+        UpstreamError: No ``plate`` parameter, or no place of the plate
+            (``Microscope.plate_centre_um``: found on this connection, else the
+            profile's): the text starts with why the slot was not read.
         PluginRunError: A wall side, a plate ``useq`` does not know, a well not
             on the plate, or an empty turret position.
     """
@@ -451,7 +452,16 @@ def _estimate_target(
             f"{why}; or give plate=<a useq plate name> to drive to the estimate of "
             f"the profile's [holder]",
         )
-    centre = microscope.profile.holder.plate_centre_xy_um
+    centre = microscope.plate_centre_um
+    if centre is None and microscope.profile.holder.xy_restarts_at_power_on:
+        # Never "write the key": a centre written there is not used (timelapse §4.5 D56).
+        raise UpstreamError(
+            _NAME,
+            "plate",
+            f"{why}; and this stand's XY restarts at each power-on, so no place of the "
+            f"plate is known until one is shown on this connection: register the plate, "
+            f"or let the time-lapse recipe find it from a well",
+        )
     if centre is None:
         raise UpstreamError(
             _NAME,

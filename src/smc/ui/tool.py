@@ -5,7 +5,7 @@ button are a function of where the recipe stands (its run document's timeline), 
 is open, and which activity goes. That function is here, with no Panel and no Bokeh, so that a rule
 is tested on a timeline written by hand and the view (``smc.ui.tool_page``) only draws it.
 
-Pure: it imports ``smc.recipes.shape``, ``smc.recipes.needs``, ``smc.run.document`` and the
+Pure: it imports ``smc.recipes`` (the shape, the needs, a step's key), ``smc.run.document`` and the
 activity's name in ``smc.ui.guide`` (a test loads it with Panel and Bokeh barred).
 """
 
@@ -17,6 +17,7 @@ from pathlib import PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Final, Literal
 
 from smc.recipes.needs import LACKS_HEADLINE
+from smc.recipes.plate_to_timelapse import FIND_PLATE
 from smc.recipes.shape import (
     CHOICE_ASK,
     MARKS_ASK,
@@ -44,6 +45,7 @@ __all__ = [
     "LABEL_MARKED",
     "LABEL_NEW_PLATE",
     "LABEL_PLATE_ON",
+    "LABEL_PLATE_SHOWN",
     "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
     "LACKS_INSTEAD",
@@ -72,6 +74,7 @@ __all__ = [
     "still_line",
     "tool_mode",
     "tool_state",
+    "xy_arrows",
 ]
 
 ToolScreen = Literal["plate", "focus", "marks", "choice", "going", "ended", "done"]
@@ -102,6 +105,9 @@ LABEL_CONNECT: Final = "Connect the stand"
 LABEL_BEGIN: Final = "Begin"
 LABEL_PLATE_ON: Final = "The plate is on: go on"
 LABEL_FOCUSED: Final = "In focus: go on"
+#: The same screen where the operator shows smc a well (timelapse §4.5 D58): nothing is
+#: focused there, and a button that said so would send the operator to the Z buttons.
+LABEL_PLATE_SHOWN: Final = "The well is there: go on"
 #: The ``marks`` screen's button, and why it waits while the document holds no ticked mark
 #: (timelapse D27, D49: the time-lapse images the ticked marks only).
 LABEL_MARKED: Final = "Chosen: go on"
@@ -186,6 +192,7 @@ def tool_state(
     lacking: bool = False,
     marked: bool = False,
     route_problem: str | None = None,
+    place_lost: bool = False,
 ) -> ToolState:
     """The screen the recipe's position draws and its button, from facts read once (D4, D5).
 
@@ -228,6 +235,11 @@ def tool_state(
         route_problem: Why the latest ``route`` record cannot be read now (the document's
             ``unusable("route")``), ``None`` when it can: on the ``choice`` screen the button
             waits with ``CHOICE_NOT_USABLE`` until a choice ends ``done`` (m5 §34 D5).
+        place_lost: Whether the plate was found before the stand was connected again, on a
+            stand whose XY restarts (``StandSession.place_lost``, timelapse §4.5 D60). Then
+            the screen is ``ended`` with no button, whatever question waits: every press of
+            the recipe is refused, and *Start a new plate* is the way out. ``going`` and
+            ``done`` are unchanged.
     """
     position = next_position(recipe, timeline)
     step = None if position is None else recipe.steps[position.step].key
@@ -237,6 +249,8 @@ def tool_state(
         return ToolState("done", None, None, None)
     if recipe_pressed and _the_worker_is_mid_recipe(timeline, running):
         return ToolState("going", step, None, None)
+    if place_lost:
+        return ToolState("ended", step, None, None)
     ask = pending_ask(recipe, timeline)
     key = recipe.steps[position.step].key
     screen = _screen(
@@ -271,6 +285,8 @@ def tool_state(
     label: str | None = labels[screen] if connected else LABEL_CONNECT
     if connected and screen == "plate" and ask is None and _no_stamp(timeline):
         label = LABEL_BEGIN
+    elif connected and screen == "focus" and ask is not None and ask.key == FIND_PLATE:
+        label = LABEL_PLATE_SHOWN
     return ToolState(
         screen,
         step,
@@ -278,6 +294,33 @@ def tool_state(
         label,
         blocked,
     )
+
+
+def xy_arrows(
+    right: str | None, back: str | None
+) -> tuple[tuple[str, tuple[int, int]], ...]:
+    """The four XY arrows as ``(name, (x, y))``: what the button says and the way the stage counts (timelapse §4.5 D62).
+
+    Named for where the view goes on the plate as the operator faces it, from ``[holder]
+    right`` and ``back`` (``"+X"``, ``"-Y"``...): the sign of an axis says nothing to an
+    operator, and the Zeiss's back is -Y (#1037). A stand that does not state both sides
+    names its axes, never a side nobody measured.
+    """
+    if right is None or back is None:
+        return (("X -", (-1, 0)), ("X +", (1, 0)), ("Y -", (0, -1)), ("Y +", (0, 1)))
+    to_right, to_back = _way(right), _way(back)
+    return (
+        ("Left", (-to_right[0], -to_right[1])),
+        ("Right", to_right),
+        ("Back", to_back),
+        ("Front", (-to_back[0], -to_back[1])),
+    )
+
+
+def _way(direction: str) -> tuple[int, int]:
+    """``"+X"`` as ``(1, 0)``, and so on for the profile's four directions."""
+    sign = 1 if direction[0] == "+" else -1
+    return (sign, 0) if direction[1] == "X" else (0, sign)
 
 
 def tool_mode(state: ToolState, *, halted: bool) -> ToolMode:

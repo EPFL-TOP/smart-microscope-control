@@ -18,13 +18,16 @@ import pytest
 
 import smc.recipes.plate_to_timelapse as plate_to_timelapse_module
 from smc.hardware.profile import Profile, RecipeSection
-from smc.plugins.slots import CameraCalibration, TimelapseResult
+from smc.plugins.slots import CameraCalibration, PlateResult, TimelapseResult
+from smc.plugins.slots.plate import holder_estimate, well_geometry
 from smc.plugins.timelapse.companion import COMPANION_NAME
 from smc.recipes import (
     AUTOFOCUS_HOLDS,
-    HOLDER_CENTRE,
     LACK_AUTOFOCUS_HOLDS,
+    LACK_HOLDER_CENTRE,
+    LACK_HOLDER_CENTRE_RESTARTS,
     MAP_OBJECTIVE,
+    PLATE_PLACE,
     PLATE_TO_NIS,
     PLATE_TO_TIMELAPSE,
     SCAN_OBJECTIVE,
@@ -42,6 +45,7 @@ from smc.recipes import (
 )
 from smc.recipes.plate_to_nis import ASK_PLATE_ON, NO_PLATE, NO_WELLS
 from smc.recipes.plate_to_timelapse import (
+    ASK_FIND_PLATE,
     ASK_FOCUS_EYE,
     ASK_MARKS,
     EYE_STEPS,
@@ -50,12 +54,17 @@ from smc.recipes.plate_to_timelapse import (
     NO_MAP_OBJECTIVE,
     NO_TICK,
     NOT_AT_THE_MAP,
+    PLATE_NOT_AT_THE_MAP,
     PROPOSALS_AGAIN,
     ROOT_COMPANION,
     SHARED_STEPS,
     SKIP_CALIBRATION,
     SKIP_EYE,
+    SKIP_FIND,
     SKIP_LOCK,
+    edges_missed,
+    place_is_lost,
+    plate_centre_shown,
     timelapse_companion,
     timelapse_notes,
 )
@@ -198,7 +207,8 @@ def _step(key: str) -> Any:
 
 def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
     # D29, amended by timelapse §4.3 D38: the seven shared steps are ``PLATE_TO_NIS``'s own
-    # objects, five of them the very steps and two (``focus-map``, ``map``) copies with a skip
+    # objects, four of them the very steps, two (``focus-map``, ``map``) copies with a skip and one
+    # (``register``) with the check of a stand whose XY restarts (timelapse §4.5 D59); the two are copies
     # whose ``actions`` and ``closed`` are the same objects. A change of one of them is a change
     # of this recipe, so the version of the recipe they come from is pinned: the developer who
     # raises it reads every shared step's title, ask and check against this recipe (none may name
@@ -212,6 +222,7 @@ def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
         "stand",
         "plate-on",
         "map-objective",
+        "find-plate",
         "focus-map",
         "focus-eye",
         "calibrate-map",
@@ -236,7 +247,18 @@ def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
     assert EYE_STEPS == ("focus-eye", "map-eye")
     replaced = {"focus-map", "map"}
     for key in SHARED_STEPS:
-        if key in replaced:
+        if key == "register":
+            # The walls' run is theirs but for what a refusal and a failure do (D59).
+            assert _step(key).title is own[key].title
+            assert _step(key).skip_when is own[key].skip_when
+            [mine], [theirs] = _step(key).actions, own[key].actions
+            assert isinstance(theirs, Run)
+            assert mine == replace(
+                theirs,
+                rerun_unless_closed=True,
+                failed_words=mine.failed_words,
+            )
+        elif key in replaced:
             # The step carries the skip; what it does and when it is closed are theirs.
             assert _step(key) is not own[key], key
             assert _step(key).actions is own[key].actions, key
@@ -256,7 +278,7 @@ def test_the_shared_steps_are_plate_to_nis_version_11s_own_objects() -> None:
     assert eye_runs[0] is own_plan
     assert (PLATE_TO_TIMELAPSE.name, PLATE_TO_TIMELAPSE.version) == (
         "plate-to-timelapse",
-        3,
+        4,
     )
 
 
@@ -265,7 +287,7 @@ def test_plate_to_timelapse_declares_the_map_objective_and_the_holder() -> None:
     # eye's path runs, so no autofocus that holds is needed; it never turns to the scan
     # objective, so it needs none (a stand that names the map objective alone is not refused for
     # the scan's).
-    assert PLATE_TO_TIMELAPSE.needs == (MAP_OBJECTIVE, HOLDER_CENTRE)
+    assert PLATE_TO_TIMELAPSE.needs == (MAP_OBJECTIVE, PLATE_PLACE)
     assert AUTOFOCUS_HOLDS not in PLATE_TO_TIMELAPSE.needs
     assert SCAN_OBJECTIVE not in PLATE_TO_TIMELAPSE.needs
     # Both recipes are judged on one stand value, and only the scan objective tells them apart.
@@ -288,6 +310,13 @@ def test_plate_to_timelapse_declares_the_map_objective_and_the_holder() -> None:
     )
     assert lacks(PLATE_TO_TIMELAPSE.needs, one_shot) == ()
     assert lacks(PLATE_TO_NIS.needs, one_shot) == (LACK_AUTOFOCUS_HOLDS,)
+    # timelapse §4.5 D61: a place is needed, or a stand whose XY restarts, where it is asked. The
+    # NIS recipe asks nothing, and does not tell anybody to write a key that is not used.
+    nowhere = replace(stand, scan_objective=FORTY_X, holder_centre_um=None)
+    assert lacks(PLATE_TO_TIMELAPSE.needs, nowhere) == (LACK_HOLDER_CENTRE,)
+    restarts = replace(nowhere, xy_restarts=True)
+    assert lacks(PLATE_TO_TIMELAPSE.needs, restarts) == ()
+    assert lacks(PLATE_TO_NIS.needs, restarts) == (LACK_HOLDER_CENTRE_RESTARTS,)
 
 
 def test_a_one_shot_stand_skips_the_lock_steps_and_a_holding_stand_skips_the_eye_steps() -> (
@@ -319,7 +348,7 @@ def test_a_one_shot_stand_skips_the_lock_steps_and_a_holding_stand_skips_the_eye
     # The five other steps have no skip of their own: the objects are PLATE_TO_NIS's.
     assert [
         step.key for step in PLATE_TO_TIMELAPSE.steps if step.skip_when is not None
-    ] == ["focus-map", "focus-eye", "map-eye", "map"]
+    ] == ["find-plate", "focus-map", "focus-eye", "map-eye", "map"]
 
 
 def test_a_closed_stand_skips_neither_path() -> None:
@@ -670,6 +699,7 @@ def test_every_ask_of_the_timelapse_recipe_carries_parts_the_scrub_leaves_alone(
     ]
     assert [ask.key for ask in asks] == [
         "plate-on",
+        "find-plate",
         "focus-map",
         "focus-eye",
         MARKS_ASK,
@@ -1005,11 +1035,14 @@ def test_the_recipe_module_imports_no_ui_no_backend_and_no_plugin() -> None:
 
     assert found <= {
         "__future__",
+        "collections.abc",
         "dataclasses",
+        "datetime",
         "json",
         "typing",
         "pydantic",
         "smc.plugins.slots",
+        "smc.plugins.slots.plate",
         "smc.recipes.needs",
         "smc.recipes.plate_to_nis",
         "smc.recipes.shape",
@@ -1056,3 +1089,183 @@ def test_a_profile_that_names_only_the_map_objective_still_gives_the_recipe_its_
         )
         is None
     )
+
+
+# --- version 4: the operator shows smc one well (timelapse §4.5, #1153) ---------------------------
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+@pytest.mark.parametrize("orientation", ["not-turned", "turned-180"])
+@pytest.mark.parametrize("well", ["B2", "A5", "D1"])
+def test_the_centre_is_the_position_minus_the_wells_offset(
+    well: str, orientation: str, mirrored: bool
+) -> None:
+    # D58: the centre computed puts the shown well where the stage stands, on every layout. A5
+    # and D1 are on no diagonal of the plate, so a swapped or mirrored axis does not cancel.
+    facts = _facts(
+        wells=(well, "C3"), orientation=orientation, mirrored=mirrored, xy_restarts=True
+    )
+
+    centre = plate_centre_shown(facts, 12_345.0, -6_789.0)
+
+    assert not isinstance(centre, str), centre
+    plan = holder_estimate(
+        "24-well",
+        centre,
+        orientation,  # type: ignore[arg-type]
+        mirrored=mirrored,
+    )
+    assert well_geometry(plan, well).center_um == pytest.approx((12_345.0, -6_789.0))
+
+
+def test_the_centre_of_a_mirrored_plate_by_hand() -> None:
+    # The Zeiss's layout in numbers written down, not computed by smc: 19 mm pitch, rows toward
+    # +Y, so B2 of a 24-well plate (4 x 6) is 1.5 columns left and half a row back of the centre.
+    facts = _facts(mirrored=True, xy_restarts=True)
+
+    assert plate_centre_shown(facts, 0.0, 0.0) == pytest.approx((28_500.0, 9_500.0))
+
+
+def test_the_centre_is_refused_in_words_with_no_plate_no_well_or_a_well_off_the_plate() -> (
+    None
+):
+    assert plate_centre_shown(_facts(plate=None), 0.0, 0.0) == NO_PLATE
+    assert plate_centre_shown(_facts(wells=()), 0.0, 0.0) == NO_WELLS
+    assert isinstance(plate_centre_shown(_facts(wells=("H12",)), 0.0, 0.0), str)
+
+
+def test_the_answer_is_refused_with_the_turret_elsewhere() -> None:
+    # FM-169: read at the click, in the terms of the focus question.
+    [ask, _place] = _step("find-plate").actions
+    assert isinstance(ask, Ask)
+    assert ask.refuse_when is not None
+    good = _facts(xy_restarts=True)
+    assert ask.refuse_when(good) is None
+    refused = ask.refuse_when(replace(good, objective=FORTY_X))
+    assert refused == PLATE_NOT_AT_THE_MAP.format(
+        why=f"the turret reads {FORTY_X}, not {TEN_X}", well="B2", map=TEN_X
+    )
+    closed = ask.refuse_when(replace(good, connected=False))
+    assert closed is not None
+    assert closed.startswith("the stand is not connected")
+    assert ask.refuse_when(replace(good, objective=FORTY_X, dry_run=True)) is None
+
+
+def test_find_plate_is_skipped_where_xy_keeps_its_origin() -> None:
+    step = _step("find-plate")
+    assert step.skip_when is not None
+    assert step.skip_when(_facts()) == SKIP_FIND
+    assert step.skip_when(_facts(xy_restarts=True)) is None
+    # Closed by a place, and by nothing else.
+    assert step.closed(_facts(xy_restarts=True)) is None
+    assert step.closed(_facts(xy_restarts=True, holder_centre_um=None)) is not None
+
+
+def test_the_find_plate_words_are_ascii_and_name_the_first_well() -> None:
+    assert ASK_FIND_PLATE.format(well="B2").headline == "Bring B2 under the objective"
+    for words in (ASK_FIND_PLATE.format(well="B2").sentence(), SKIP_FIND):
+        assert words.isascii()
+
+
+@pytest.mark.parametrize(
+    ("wells", "missed"),
+    [
+        (("A1", "C6"), ("row D",)),
+        (("D1", "B6"), ("row A",)),
+        (("A1", "D5"), ("column 6",)),
+        (("A2", "D6"), ("column 1",)),
+        (("B2", "C3"), ("row A", "row D", "column 1", "column 6")),
+        (("A1", "D6"), ()),
+        (("A1", "D6", "A5"), ()),
+    ],
+)
+def test_edges_missed_names_each_edge_no_well_lies_on(
+    wells: tuple[str, ...], missed: tuple[str, ...]
+) -> None:
+    assert edges_missed("24-well", wells) == missed
+
+
+def _registered(*wells: str) -> RunDocument:
+    result = PlateResult.model_validate(
+        {
+            "plate": "24-well",
+            "a1_center_xy_um": (0.0, 0.0),
+            "rotation_deg": 0.0,
+            "method": "wall-images",
+            "residual_um": 0.02,
+            "scale_error": 0.0,
+            "n_refs": len(wells),
+            "refs": [{"well": well, "x_um": 0.0, "y_um": 0.0} for well in wells],
+            "objective": TEN_X,
+        }
+    ).model_dump(mode="json")
+    record = _record("plate-walls", result).model_copy(update={"provides": "plate"})
+    return _document(record)
+
+
+def test_register_does_not_close_on_wells_that_miss_an_edge_of_the_plate() -> None:
+    # D59: the plate's two silent rows, measured on the rough stand (A2 named for B2, C2 for B2),
+    # and the set a plate where the operator says gives.
+    register = _step("register")
+    shifted = {("A1", "C6"): "row D", ("D1", "B6"): "row A"}
+    for wells, edge in shifted.items():
+        facts = _facts(document=_registered(*wells), xy_restarts=True)
+        problem = register.closed(facts)
+        assert problem is not None, wells
+        assert problem.startswith(
+            f"smc found no well of {edge}: is the well you brought"
+        )
+        assert "Start a new plate" in problem
+        # Every other stand's check is PLATE_TO_NIS's, and a dry run measures nothing.
+        assert register.closed(replace(facts, xy_restarts=False)) is None, wells
+    whole = _facts(document=_registered("A1", "D6", "A5"), xy_restarts=True)
+    assert register.closed(whole) is None
+
+
+def test_a_failed_registration_names_the_well_to_check_only_where_xy_restarts() -> None:
+    [run] = _step("register").actions
+    assert isinstance(run, Run)
+    assert run.failed_words is not None
+    assert run.failed_words(_facts(), "no well measured") == "no well measured"
+    assert run.failed_words(_facts(xy_restarts=True), "no well measured") == (
+        "no well measured; the well you brought under the objective must be B2"
+    )
+
+
+def _timeline(*events: tuple[str, str, str | None, str | None, int]) -> RecipeTimeline:
+    """``(step, kind, action, how, minutes)`` each."""
+    return RecipeTimeline(
+        recipe=PLATE_TO_TIMELAPSE.name,
+        version=PLATE_TO_TIMELAPSE.version,
+        events=tuple(
+            RecipeEvent.model_validate(
+                {
+                    "utc": T0 + timedelta(minutes=minutes),
+                    "step": step,
+                    "kind": kind,
+                    "action": action,
+                    "how": how,
+                }
+            )
+            for step, kind, action, how, minutes in events
+        ),
+    )
+
+
+def test_a_place_is_lost_once_the_stand_was_opened_after_it_was_found() -> None:
+    # D60: before the connection it may be in another frame; after it, never.
+    found = _timeline(
+        ("find-plate", "answered", "ask find-plate", None, 1),
+        ("find-plate", "ended", None, "done", 2),
+    )
+    assert place_is_lost(PLATE_TO_TIMELAPSE, found, T0 + timedelta(minutes=3))
+    assert not place_is_lost(PLATE_TO_TIMELAPSE, found, T0)
+    # An answer whose XY was not read yet is as old as the place would be: B2 may not be under
+    # the objective any more.
+    answered = _timeline(("find-plate", "answered", "ask find-plate", None, 1))
+    assert place_is_lost(PLATE_TO_TIMELAPSE, answered, T0 + timedelta(minutes=3))
+    # Nothing shown yet, no timeline, another recipe: nothing to lose.
+    asked = _timeline(("find-plate", "asked", "ask find-plate", None, 1))
+    assert not place_is_lost(PLATE_TO_TIMELAPSE, asked, T0 + timedelta(minutes=3))
+    assert not place_is_lost(PLATE_TO_TIMELAPSE, None, T0)
+    assert not place_is_lost(PLATE_TO_NIS, found, T0 + timedelta(minutes=3))

@@ -733,22 +733,26 @@ def read_autofocus(microscope: Microscope) -> AutofocusReading:
 
 
 def recipe_stand_side(profile: Profile, stand: Microscope | None) -> StandSide:
-    """The five facts a recipe's needs read, from the profile and the stand (m5 §35 D3).
+    """The facts a recipe's needs read, from the profile and the stand (m5 §35 D3, timelapse §4.5 D61).
 
     The worker builds the same value from its facts (``RecipeFacts.stand_side``); the tool
     and ``smc recipes check`` build it here, so that the three judge one value with
     ``smc.recipes.needs.lacks``. The autofocus is read through its capability,
     ``can_engage()``, a constant that reads no device (m4 §11.9, ADR-0003), so that this is
     safe at every tick of the page (FM-145); a stand with no autofocus, or none open, cannot
-    engage. ``stand`` ``None`` is a closed stand: only the profile's needs are judged then.
+    engage. ``stand`` ``None`` is a closed stand: only the profile's needs are judged then, and
+    no place found is known (timelapse §4.5 D57).
     """
     autofocus = None if stand is None else stand.get(Autofocus)
     return StandSide(
         connected=stand is not None,
         map_objective=profile.recipe.map_label,
         scan_objective=profile.recipe.scan_objective,
-        holder_centre_um=profile.holder.plate_centre_xy_um,
+        holder_centre_um=(
+            profile.holder.fixed_centre_um if stand is None else stand.plate_centre_um
+        ),
         autofocus_can_engage=autofocus is not None and autofocus.can_engage(),
+        xy_restarts=profile.holder.xy_restarts_at_power_on,
     )
 
 

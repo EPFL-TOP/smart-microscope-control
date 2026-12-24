@@ -236,7 +236,33 @@ MTB's focus axis (`IMTBAxis`), at every read.
 **XY restarts at each power-on (#1038).** It is counted from where the stage
 stands at that moment, and the first read is (5.1, 26.8) µm. This was found by
 comparing the wells of two visits: one row apart to 0.3 mm in that frame,
-8 mm off otherwise. No registration and no position is valid on another day.
+8 mm off otherwise. No registration and no position is valid after another
+power-on. The profile says it (`[holder] xy_restarts_at_power_on = true`,
+#1153): see *What the operator does first*, below.
+
+**What the operator does first** (the time-lapse recipe, #1153; walked on
+`demo-zeiss-rough`, not yet at the stand):
+
+1. Switch the stand on. **With nothing on the stage**, turn the objective turret
+   once from the touch screen, to the 5x and back: Z is in the absolute frame from
+   then on (#968).
+2. Start smc, or start it again if it was running: it reads Z's frame when it
+   connects. Open the tool, choose *From the plate to a tracked time-lapse* and
+   press *Connect the stand*.
+3. Put the plate on, choose it in the list, click the wells, and press *The plate
+   is on: go on*.
+4. The tool asks `Bring B2 under the objective` (B2: the first well clicked).
+   Read B2 on the plate itself. Drive with *Left*, *Right*, *Back* and *Front*
+   under the picture, or with the joystick, until the light goes through B2; with
+   *Live*, bring its middle into the picture, to about 2 mm; press *The well is
+   there: go on*.
+5. Go on as the tool asks. If it says `smc found no well of row D ...`, the well
+   under the objective was not the one it named: *Start a new plate*, and show it
+   again.
+
+Each new plate is asked for once. After a *Disconnect*, a restart of smc or a
+power-on the tool says `The plate's place is not known any more`: press *Start a
+new plate*.
 
 **Rows go toward +Y, columns toward +X (#1037).** smc's plate model has rows
 toward −Y. Until #1037 is fixed, register with two wells **of the row to be
@@ -349,11 +375,19 @@ stand (list at the end).
   from the bench, then *Light off*, the TL shutter read closed and the lamp off
   on the plate, the outcome saying `closed too: the shutter of channel BF`; the
   same with STOP, whose note ends `Closed: ...`. Measured on `demo-zeiss` only.
-- *The time-lapse recipe at this stand* (`plate-to-timelapse` version 3: the
+- *The time-lapse recipe at this stand* (`plate-to-timelapse` version 4: the
+  operator shows smc one well, timelapse §4.5, #1153, then the
   operator focuses by eye, the wells are scanned at that focus with the
   autofocus off, the embryos are found on each well's picture and the operator
   ticks the ones to image, timelapse §4.3 D37 to D44, #1067, and §4.4, #1068).
-  Measured on `demo-zeiss` only; five things to check at the stand:
+  Measured on `demo-zeiss` and `demo-zeiss-rough` only; six things to check at
+  the stand:
+  - One well shown (*What the operator does first*): that *Right* and *Back* take
+    the view to the operator's right and to the back, that XY read by smc follows
+    the joystick, how far from the middle a well centred by eye is, and how long
+    the question takes (about a minute is assumed). That a power-on always ends
+    MTB's connection is assumed too: if smc stays connected through one, the
+    place it kept is wrong and nothing says so (#1038).
   - A turn with nothing on the stage **before smc starts** (Z's frame, #968):
     otherwise the drive to a mark is refused and the page says so.
   - The focus by eye at the 5x, on the tool's *Live* in the first well, then

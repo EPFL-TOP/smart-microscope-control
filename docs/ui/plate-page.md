@@ -458,7 +458,11 @@ disclosure shows the `smc run` line it makes.
   the Nikon 40X.` (or `... with different objectives (...): redo them with one objective.`),
   and the click that still arrives starts nothing and writes nothing. Only the objectives the
   page read are compared: a capture restored from a run document, or taken while the turret
-  could not be read, refuses nothing. The captures stay across a turn. With a plate already
+  could not be read, refuses nothing. The captures stay across a turn. **At a stand whose XY
+  restarts at each power-on** (the Zeiss, `[holder] xy_restarts_at_power_on`) it is also refused
+  from centres or walls captured before the stand was connected, those a run document gave back
+  included: `captured before the stand was connected again: the centre of A1, ...`. Capture them
+  again, or press *Forget*; `plate-walls` is refused in the same way. With a plate already
   registered it says, **under the result line**, that **registering again replaces that plate**
   and that a failed run leaves none
   (the centres captured stay: *Redo* the wrong one and register again). On a Windows PC the

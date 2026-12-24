@@ -36,6 +36,7 @@ from smc.ui.tool import (
     folder_is_open,
     short_folder,
     tool_state,
+    xy_arrows,
 )
 
 T0 = datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc)
@@ -79,6 +80,7 @@ def state(
     running: str | None = None,
     recipe_pressed: bool = True,
     lacking: bool = False,
+    place_lost: bool = False,
 ) -> ToolState:
     return tool_state(
         PLATE_TO_NIS,
@@ -88,6 +90,7 @@ def state(
         running=running,
         recipe_pressed=recipe_pressed,
         lacking=lacking,
+        place_lost=place_lost,
     )
 
 
@@ -694,3 +697,28 @@ def test_the_tool_state_imports_without_panel() -> None:
     )
 
     assert done.returncode == 0, done.stderr
+
+
+def test_a_lost_place_ends_every_question_with_no_button_and_changes_no_going_nor_done() -> (
+    None
+):
+    # timelapse §4.5 D60: every press of the recipe would be refused, so none is offered.
+    asked = asking("focus-map", "focus-map")
+    assert state(asked, place_lost=True) == ToolState("ended", "focus-map", None, None)
+    going = state(asked, place_lost=True, running=RUN_THE_RECIPE)
+    assert going == state(asked, running=RUN_THE_RECIPE)
+    over = Stamps().done(*KEYS).timeline()
+    assert state(over, place_lost=True) == state(over)
+
+
+def test_a_stand_that_states_one_side_names_its_axes() -> None:
+    # A side nobody measured is never named.
+    names = [name for name, _way in xy_arrows("+X", None)]
+    assert names == [name for name, _way in xy_arrows(None, None)]
+    assert names == ["X -", "X +", "Y -", "Y +"]
+    assert dict(xy_arrows("+Y", "+X")) == {
+        "Left": (0, -1),
+        "Right": (0, 1),
+        "Back": (1, 0),
+        "Front": (-1, 0),
+    }

@@ -390,7 +390,10 @@ ZEISS_OBSERVER7: tuple[Misbehaviour, ...] = (
             "written before the power-on; the cause is not known"
         ),
         apply=_nothing,
-        file_keys={"sample": ("a1_center_xy_um",)},
+        file_keys={
+            "holder": ("xy_restarts_at_power_on",),
+            "sample": ("a1_center_xy_um",),
+        },
     ),
     Misbehaviour(
         name="login-hangs",
@@ -606,14 +609,14 @@ def _keys_not_set(entry: Misbehaviour, profile: Profile) -> list[str]:
     """The keys of ``entry`` that ``profile`` does not set, as ``"[holder] back"``; empty for an entry that is no key.
 
     A key is not set when its table is absent or holds the field's own default
-    (``None`` or ``""``): the file a person edited so that the stand does not do it.
+    (``None``, ``""`` or ``False``): the file a person edited so that the stand does not do it.
     """
     missing: list[str] = []
     for table, keys in entry.file_keys.items():
         held = getattr(profile, table, None)
         for key in keys:
             value = None if held is None else getattr(held, key, None)
-            if value is None or value == "":
+            if value is None or value == "" or value is False:
                 missing.append(f"[{table}] {key}")
     return missing
 
