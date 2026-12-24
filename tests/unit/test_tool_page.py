@@ -37,6 +37,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pn = pytest.importorskip("panel")
 
+from bokeh.document import Document
 from bokeh.events import Tap
 from test_objective_shift_texture import _scene
 from test_shift_overlay import _edge as _shift_edge
@@ -5652,8 +5653,12 @@ def _marks_view(
     monkeypatch: pytest.MonkeyPatch,
     flips: MapFlips = NO_FLIPS,
     wells: tuple[str, ...] = ("B2", "B3"),
+    before_the_question: Callable[[ToolView], None] | None = None,
 ) -> tuple[ToolView, ScanPlanResult]:
-    """The marks screen on a connected stand, after a map scan of ``wells`` that ended done."""
+    """The marks screen on a connected stand, after a map scan of ``wells`` that ended done.
+
+    ``before_the_question`` is called with the view, drawn once, before the question is asked.
+    """
     connect(page)
     held = hold_mosaics(page, monkeypatch)
     real_view = page.view
@@ -5680,8 +5685,16 @@ def _marks_view(
         for k, (f, z) in enumerate(zip(plan.fields, _z_of(plan).values(), strict=True))
     )
     monkeypatch.setattr("smc.ui.session._map_frames", lambda doc: frames)
+    view = None
+    if before_the_question is not None:
+        view = shown(page)
+        view.tick()
+        before_the_question(view)
     ask(page, "marks", MARKS_ASK, "Mark each embryo.")
-    view = shown(page)
+    if view is None:
+        view = shown(page)
+    else:
+        view.refresh()  # A drawn view does not see a recipe stamped by hand.
     view.tick()
     return view, plan
 
@@ -6846,6 +6859,39 @@ def test_the_marks_well_select_lists_the_wells_in_plate_order(
     view, _plan = _marks_view(page, monkeypatch, wells=("B3", "B2"))
 
     assert list(view.mosaic_well.options.values()) == ["B2", "B3"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_browser_gets_the_plate_order_after_the_scan_screen_drew_the_scans_order(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The server's value alone says nothing: param takes a reorder for no change and Panel
+    # then sends nothing, so the browser kept B3 before B2 (seen by /ui-check, FM-161).
+    browser: list[Any] = []
+
+    def draw_in_a_browser(view: ToolView) -> None:
+        browser.append(view.mosaic_well.get_root(Document()))
+        assert [value for _label, value in browser[0].options] == ["B3", "B2"]
+
+    _marks_view(
+        page, monkeypatch, wells=("B3", "B2"), before_the_question=draw_in_a_browser
+    )
+
+    assert [value for _label, value in browser[0].options] == ["B2", "B3"]
+
+
+def test_the_browser_gets_the_choices_wells_in_the_order_the_keys_walk_them(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    model = view.choice_well.get_root(Document())
+    view._sync_choice_well(("A1", "A2"), {}, listed=False)
+    assert [value for _label, value in model.options] == ["A1", "A2"]
+
+    # A new route that visits the same wells the other way round: the same labels and values.
+    view._sync_choice_well(("A2", "A1"), {}, listed=False)
+
+    assert [value for _label, value in model.options] == ["A2", "A1"]
 
 
 def test_n_and_p_go_through_the_choice_screens_wells_and_stop_at_each_end(

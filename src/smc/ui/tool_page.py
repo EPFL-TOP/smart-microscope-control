@@ -743,6 +743,17 @@ def _say(pane: TextPane, text: str) -> None:
     pane.visible = bool(text)
 
 
+def _set_options(select: Any, options: tuple[tuple[str, str], ...]) -> None:
+    """Write a select's ``(label, value)`` options so that the browser gets them whatever changed.
+
+    Param takes a dict whose keys only changed places for no change, so Panel would send
+    nothing and the browser would keep the old order (timelapse §4.6 D70: the marks screen's
+    plate order over the scan's), while ``N`` and ``P`` walk the server's (FM-161).
+    """
+    select.options = dict(options)
+    select.param.trigger("options")
+
+
 #: The chip's CSS name and its width (the longest words, ``smc is waiting for you``, at 1em bold),
 #: and the name of the two panels that say the request or the work.
 MODE_CHIP_NAME = "smc-tool-mode"
@@ -3136,7 +3147,7 @@ class ToolView:
         try:
             if options != self._mosaic_options:
                 self._mosaic_options = options
-                self.mosaic_well.options = dict(options)
+                _set_options(self.mosaic_well, options)
             if self._mosaic_well is not None and (
                 self.mosaic_well.value != self._mosaic_well
                 and self._mosaic_well in wells
@@ -4042,7 +4053,7 @@ class ToolView:
         try:
             if options != self._choice_options:
                 self._choice_options = options
-                self.choice_well.options = dict(options)
+                _set_options(self.choice_well, options)
             if (
                 self._choice_well is not None
                 and self.choice_well.value != self._choice_well
