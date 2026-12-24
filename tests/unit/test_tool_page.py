@@ -6821,6 +6821,8 @@ def test_a_key_of_a_tab_whose_marks_screen_is_over_does_nothing(
 
     _key(view, "n")
     _key(view, "d")
+    # The buttons of that tab read the screen on the server too.
+    view.on_mark_step(1)
 
     assert visited == ["B2_1"]
     assert _ticks(page)["B2_1"] is True
