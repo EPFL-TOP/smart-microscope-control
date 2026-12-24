@@ -8,11 +8,17 @@ import pytest
 from smc.data.draw import Canvas
 from smc.plugins.slots import ScanFrame, WellObject
 from smc.run import Mark, MosaicField
+from smc.ui.field_editor import EDIT_KEYS
 from smc.ui.marks import (
+    FIRST_STEP,
+    MARK_KEYS,
     MARK_RADIUS_PX,
+    NO_MARK_TO_VISIT,
     adopt_proposals,
+    drive_end_words,
     field_z_um,
     mark_near,
+    mark_standing_line,
     neighbour,
     new_mark,
     next_mark_name,
@@ -310,6 +316,91 @@ def test_next_and_previous_start_at_the_first_and_stop_at_the_ends() -> None:
     assert neighbour(order, "B2_1", -1) is None
     assert neighbour([], None, 1) is None
     assert neighbour(["B2_1"], "B2_1", 1) is None
+
+
+# --- the keys and the one status line (timelapse §4.6) ---------------------------------------
+
+
+def test_the_marks_keys_are_next_previous_keep_drop_and_leave_with_no_space_or_enter() -> (
+    None
+):
+    assert dict(MARK_KEYS) == {
+        "n": "next",
+        "PageDown": "next",
+        "p": "previous",
+        "PageUp": "previous",
+        "k": "keep",
+        "d": "drop",
+        "Delete": "drop",
+        "Escape": "leave",
+    }
+    # A focused button takes both (D66, m5 §36 D9); letters are sent in lower case.
+    assert " " not in MARK_KEYS
+    assert "Enter" not in MARK_KEYS
+    assert all(len(key) > 1 or key == key.lower() for key in MARK_KEYS)
+    # The keys the editor also has mean the same there.
+    assert {EDIT_KEYS[key] for key in ("n", "PageDown")} == {"next"}
+    assert {EDIT_KEYS[key] for key in ("p", "PageUp")} == {"previous"}
+    assert {EDIT_KEYS[key] for key in ("d", "Delete")} == {"delete"}
+
+
+def test_the_standing_line_says_the_current_mark_the_first_step_or_that_none_exists() -> (
+    None
+):
+    marks = [
+        _mark("B3_1"),
+        _mark("B2_2").model_copy(update={"ticked": False}),
+        _mark("B2_1"),
+    ]
+    marks[0] = marks[0].model_copy(update={"well": "B3"})
+
+    # D51: the plate's order and then the mark's number, whatever the list's order.
+    assert mark_standing_line(marks, "B2_1") == "B2_1: 1 of 3, to image"
+    assert mark_standing_line(marks, "B2_2") == "B2_2: 2 of 3, not to image"
+    assert mark_standing_line(marks, "B3_1") == "B3_1: 3 of 3, to image"
+    assert mark_standing_line(marks, None) == FIRST_STEP
+    # A current mark that another tab removed is none.
+    assert mark_standing_line(marks, "B9_9") == FIRST_STEP
+    assert mark_standing_line([], None) == NO_MARK_TO_VISIT
+    assert mark_standing_line([], "B2_1") == NO_MARK_TO_VISIT
+
+
+def test_a_drive_that_ends_done_says_nothing_and_one_that_does_not_says_the_mark_was_not_reached() -> (
+    None
+):
+    title = "Go to a mark"
+
+    def words(outcome: str | None) -> str:
+        return drive_end_words("B2_1", outcome, title=title)
+
+    assert words(None) == ""
+    assert words("") == ""
+    # The `assumed:` tail of a done drive stays in the record and the log (D69).
+    assert words("Go to a mark done in 1.2 s; assumed: the autofocus was off") == ""
+    assert words("Go to a mark done in 0.3 s") == ""
+    assert words("Go to a mark failed: X is outside the soft limits") == (
+        "B2_1 was not reached: X is outside the soft limits"
+    )
+    assert words("Go to a mark stopped by STOP") == (
+        "B2_1 was not reached: stopped by STOP"
+    )
+    assert words("Go to a mark stopped") == "B2_1 was not reached: stopped"
+
+
+def test_a_drive_that_ran_but_was_not_recorded_is_not_said_as_not_reached() -> None:
+    # The record could not be written (FM-24): the stage moved all the same.
+    outcome = "Go to a mark ran, but its record could not be written: run.json is held"
+
+    said = drive_end_words("B2_1", outcome, title="Go to a mark")
+
+    assert said == "B2_1: ran, but its record could not be written: run.json is held"
+    assert "not reached" not in said
+
+
+def test_another_activitys_outcome_says_nothing_of_the_drive() -> None:
+    # A Live started right after the drive ended and ended before the next tick.
+    assert drive_end_words("B2_1", "Live ended", title="Go to a mark") == ""
+    assert drive_end_words("B2_1", "Snap done in 0.1 s", title="Go to a mark") == ""
 
 
 # --- the card's crop (D53) -------------------------------------------------------------------

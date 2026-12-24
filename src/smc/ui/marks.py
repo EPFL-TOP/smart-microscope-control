@@ -21,6 +21,10 @@ Version 3 adds what the proposals of ``well-objects`` need (timelapse §4.4): ``
 turns the plugin's objects into marks the operator has not ticked yet (D47), ``neighbour`` is the
 Next and Previous of the marks screen (D52) and ``thumbnail`` the crop of a card of its sheet
 (D53). Pure like the rest: arrays and plain values in, so that the tests reach every case.
+
+The marks are also chosen at the keyboard (timelapse §4.6): ``MARK_KEYS`` is the screen's one key
+map (D66), and the screen's one status line (D69) is said by ``mark_standing_line`` when no
+action has words of its own, and by ``drive_end_words`` when a drive to a mark ends.
 """
 
 from __future__ import annotations
@@ -35,23 +39,33 @@ from PIL import Image
 
 from smc.data.draw import Canvas
 from smc.plugins.slots import ScanFrame, WellObject
-from smc.run import Mark, MosaicField
+from smc.run import Mark, MosaicField, ordered_marks
 from smc.ui.frames import SPOT_RADIUS_PX
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.tool import LABEL_END_LIVE
 from smc.ui.well_mosaic import drawn_point
 
 __all__ = [
+    "FIRST_STEP",
     "GOTO_MARK_DURING_LIVE",
+    "MARK_AT",
+    "MARK_KEYS",
+    "MARK_KEYS_LINE",
+    "MARK_NOT_TO_IMAGE",
     "MARK_RADIUS_PX",
+    "MARK_TO_IMAGE",
     "MAX_MARKS",
+    "NOT_REACHED_MARK",
     "NO_FRAME_HERE",
+    "NO_MARK_TO_VISIT",
     "THUMB_PX",
     "THUMB_SIDE_UM",
     "TOO_MANY_MARKS",
     "adopt_proposals",
+    "drive_end_words",
     "field_z_um",
     "mark_near",
+    "mark_standing_line",
     "neighbour",
     "new_mark",
     "next_mark_name",
@@ -84,13 +98,86 @@ THUMB_SIDE_UM: Final = 1600.0
 #: The side of a card's image, in pixels.
 THUMB_PX: Final = 120
 
-#: A click on a mark with Drive on while Live goes: the stand is the operator's until they end
-#: it (m5 §5.2), so the drive is refused with what to press, as a click on the map's well is
-#: (``GOTO_REFUSED_DURING_LIVE``, m5 §23.2 D6).
+#: A visit of a mark while Live goes (a click with Drive on, *Next*, *Previous*, ``N``, ``P``, a
+#: card's *Go to*): the stand is the operator's until they end it (m5 §5.2), so the drive is
+#: refused with what to press, as a click on the map's well is (``GOTO_REFUSED_DURING_LIVE``,
+#: m5 §23.2 D6).
 GOTO_MARK_DURING_LIVE: Final = (
-    f"live is running, so the stage did not move: press {LABEL_END_LIVE}, then click "
-    "the mark again"
+    f"live is running, so the stage did not move: press {LABEL_END_LIVE}, then go to "
+    "it again"
 )
+
+#: The keys of the marks screen (timelapse D66), read as the editor's (m5 §36 D9): letters in
+#: lower case, no modifier, no repeat, and no ``Space`` and no ``Enter``, which a focused button
+#: takes. ``N``, ``P``, ``D`` and ``Delete`` mean what they mean in the editor; ``K`` keeps and
+#: ``D`` drops, so that a key pressed twice cannot undo itself (#1131 asked for a toggle).
+MARK_KEYS: Final[Mapping[str, str]] = {
+    "n": "next",
+    "PageDown": "next",
+    "p": "previous",
+    "PageUp": "previous",
+    "k": "keep",
+    "d": "drop",
+    "Delete": "drop",
+    "Escape": "leave",
+}
+#: The keys, listed on the screen under the buttons (timelapse D65).
+MARK_KEYS_LINE: Final = "Keys: N next, P previous, K keep, D drop, Esc leave the review"
+
+#: Where the stage is among the marks (timelapse D52, D69): ``{state}`` is ``MARK_TO_IMAGE`` or
+#: ``MARK_NOT_TO_IMAGE``.
+MARK_TO_IMAGE: Final = "to image"
+MARK_NOT_TO_IMAGE: Final = "not to image"
+MARK_AT: Final = "{name}: {i} of {n}, {state}"
+#: The line while there are marks and none is current, and what ``K`` and ``D`` say then.
+FIRST_STEP: Final = "press N to go to the first object"
+#: The line with no mark at all, and what *Next* says then.
+NO_MARK_TO_VISIT: Final = "no object to go to yet: click the mosaic to add one"
+#: A drive to a mark that did not end ``done``; ``{why}`` is the run's own words without their
+#: title (timelapse D69).
+NOT_REACHED_MARK: Final = "{name} was not reached: {why}"
+
+
+def mark_standing_line(marks: Sequence[Mark], current: str | None) -> str:
+    """The marks screen's status line when no action has words of its own (timelapse D69).
+
+    ``MARK_AT`` for the ``current`` mark, its place counted in the order the sheet shows and
+    the time-lapse images in (``ordered_marks``); ``FIRST_STEP`` while there are marks and none
+    is current (a mark removed in another tab is not current); ``NO_MARK_TO_VISIT`` with none.
+    """
+    ordered = ordered_marks(marks)
+    for i, mark in enumerate(ordered, start=1):
+        if mark.name == current:
+            return MARK_AT.format(
+                name=mark.name,
+                i=i,
+                n=len(ordered),
+                state=MARK_TO_IMAGE if mark.ticked else MARK_NOT_TO_IMAGE,
+            )
+    return FIRST_STEP if ordered else NO_MARK_TO_VISIT
+
+
+def drive_end_words(name: str, outcome: str | None, *, title: str) -> str:
+    """What to say of a drive to the mark ``name`` that ended with ``outcome``, ``""`` when nothing (timelapse D69).
+
+    A drive that ended ``done`` says nothing: the standing line says where the stage is, and
+    the outcome's ``assumed: ...`` words stay in the run's record and the log. A drive that
+    ended otherwise says ``name`` was not reached and why, in the run's own words without the
+    tool's ``title``.
+
+    An outcome that does not start with ``title`` is another activity's (a Live started right
+    after the drive ended, seen at the next tick) and says nothing: nothing is known of the
+    drive from it. A drive that ran but whose record could not be written (a run folder a sync
+    client holds, FM-24) has moved the stage, so it is not said as not reached.
+    """
+    if not outcome or not outcome.startswith(f"{title} "):
+        return ""
+    rest = outcome[len(title) + 1 :]
+    if rest == "done" or rest.startswith("done "):
+        return ""
+    if rest.startswith("ran, "):
+        return f"{name}: {rest}"
+    return NOT_REACHED_MARK.format(name=name, why=rest.removeprefix("failed: "))
 
 
 def next_mark_name(well: str, given: Mapping[str, int]) -> str:
