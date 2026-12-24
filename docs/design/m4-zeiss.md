@@ -1997,7 +1997,7 @@ prints it in place of `z_text`; numbers by `um_text`:
 |---|---|
 | `None` | `Z 12.34 µm` (`z_text`, unchanged) |
 | absolute | `Z 6266.94 µm, absolute; the stand's display: 14.99 µm` |
-| in doubt | `Z 14.99 µm, frame in doubt; the stand's display: 14.99 µm. Absolute Z moves are refused. {advice}` |
+| in doubt (cause added by D14) | `Z 14.99 µm, frame in doubt ({cause}); the stand's display: 14.99 µm. Absolute Z moves are refused. {advice}` |
 | origin `None` | `the stand's display: not read` in place of the number |
 
 **D8. The seam (extends §4, §5, §6, §9.1).**
@@ -2067,3 +2067,97 @@ page, the XY frame (#1038), and any conversion of Z.
   20` moves; after one turn and a new process, `absolute`, and the display
   matches the touch screen; the reflection of `GetMeasurementOrigin`'s
   parameters on MTB 3.14.
+
+### 15.4 What the guard did not reach (#1096)
+
+Fixed by `/plan 1096` (2026-12-24), from the review of #1094 and the Report of
+#1069. The rule of D1 does not change: no absolute Z is sent in doubt, and no
+stored Z is reached by a jog in its place. Measured on the zeiss fake in doubt
+(Z 14.991 µm, limits in the absolute frame) on 2026-12-24, at `2416c00`:
+
+| Call in doubt | What it did |
+|---|---|
+| a turn with a ceiling at 6260 µm | `at or under the registration's focus`, `reached=True` |
+| the same turn in dry run | `would turn to ..., no higher than 6260.00 µm` |
+| a dry turn with `turret_turn_z_um` | `would turn to ...`; the real one is refused |
+| `goto-point` with a Z | XY moved, then Z refused, even for the Z the drive reads |
+| one engage that takes a first lock | four reads of `Safety.z_soft_limits_um` |
+
+**D10. A plugin asks before it moves.** The facade gains
+
+```python
+class Microscope:
+    def check_z_target_um(self, z_um: float) -> None: ...  # D10
+    def z_limits_lacking(self) -> str: ...  # D12
+```
+
+`check_z_target_um` raises what `ZStage.move_to_um(z_um)` would raise now, in the
+same words, and sends nothing: it is `Safety.check_z_absolute_target_um`. It is a
+question, not the guard: the gate of D5 still judges the move when it is sent.
+
+**D11. `goto-point` is refused whole, or goes whole.** With a Z asked, before the
+autofocus is switched off and before XY moves, in dry run too:
+1. the frame is read; in doubt, Z is read, and when it lies within
+   `Z_ALREADY_THERE_UM = 0.5` (assumed: a drive at rest reads within it) of the
+   Z asked, **no Z move is sent**: XY goes, the result's `z_um` is `None` (Z was not
+   moved) and an `assumed` line says `Z was not moved: it already reads {here} µm,
+   the {asked} µm asked, and the frame of Z is in doubt, so an absolute Z move is
+   refused`;
+2. otherwise `check_z_target_um(z_um)`: a frame in doubt or a Z outside the soft
+   limits is refused with nothing moved, in the layer's words.
+
+In an absolute frame, and on a stand that declares none, the Z move is sent even
+to where Z is, as before. The comparison of point 1 is between two numbers whose
+frames may differ (a mark kept from before another power-on). It is allowed because
+it can only lead to *not* moving Z, which is what a click with no Z does, and the
+line says what was read; it never picks a Z to send (FM-361).
+
+Refused: reaching a mark by a relative move while in doubt. A mark does not record
+the connection its Z was read in, so nothing proves that both are in one frame,
+and D1 is the owner's. It would need that record first.
+
+**D12. A refusal for limits not in force names the frame.** `z_limits_lacking()`
+(on `Safety`, which the facade calls) says why `ZStage.limits_um()` is `None`:
+
+| State | Text |
+|---|---|
+| none declared (no frame is read) | `the profile must set [safety] z_soft_limits_um` |
+| declared, in doubt | `the [safety] z_soft_limits_um are not in force while the frame of Z is in doubt ({cause}). {advice}` |
+| declared, absolute at this read | `the frame of Z could not be read a moment ago, so the [safety] z_soft_limits_um were not in force: run it again` |
+
+`check_sweep_bounds` (`cell_focus`, `focus-on-cells`, `well-planes`) says `{subject}
+moves Z: {z_limits_lacking()}`: unchanged for the first state. In the first lock's
+list of what is missing, limits declared and not in force read `[safety]
+z_soft_limits_um in force (the frame of Z is in doubt)`.
+
+**D13. A turn is judged in doubt before anything is switched off, dry run
+included.** With `turret_turn_z_um` set, a focus drive and an objective to turn to,
+the frame is checked at the start of the turn, before the autofocus is switched
+off, and again at the lowering (a frame can stop reading in between). One text, the
+one of D5's refusal.
+
+The turn's ceiling (m2 §15.7) is not compared in doubt: the clause is `; not checked
+against the registration's focus under {objective!r}: the frame of Z is in doubt
+({cause})`, `reached=False`, and no Z is sent. The dry run says the same in place of
+`no higher than`, `reached=False` too. The turn itself is not refused: it is the way
+out (D5).
+
+**D14. `smc z get` names the cause.** The line in doubt reads `frame in doubt
+({cause})`, whatever the cause: `Focus reports Frame = 'in doubt'`, or `Focus: its
+frame could not be read: ...`, which the turn's advice alone hid.
+
+**D15. One engage reads the limits once.** `MMAutofocus` reads
+`Safety.z_soft_limits_um` once per engage check, once per seed and once per second
+lock, and hands the value to the guard, the missing list and the seed's check, so
+that no first lock is allowed by limits its guard then does not have.
+
+**D16. A jog refused inside its action says so.** When the limits were in force as
+the jog was described and the frame reads in doubt inside the action, the refusal
+is `Z jog {dz} µm refused: the frame of Z is in doubt ({cause}), so the soft limits
+cannot judge where it would end; nothing was sent. {advice}`, never forceable,
+from `Safety.check_z_jog_target_um(z_um, dz_um)`.
+
+**Not verified, for the next Zeiss visit**, beside §15.3's list: the unit of
+`GetMeasurementOrigin` where MTB 3.14 offers only the overload with no argument
+(`Frame` compares with zero and does not depend on it; `MeasurementOrigin-um` and
+the display of `smc z get` do).

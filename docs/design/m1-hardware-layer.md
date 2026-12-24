@@ -2779,8 +2779,9 @@ a fake or a key of a table shows today.
   reach the marks and a click that goes is a strict `xfail` naming #1038, whose
   second acceptance criterion (a position kept before the last power-on is not used
   as current) is what the words would say, and a second test pins where it stops.
-  (2) The XY entry removed: the walk reaches the marks, and the click that goes is
-  refused in the layer's words, Z and XY unmoved. (3) The XY entry removed and
+  (2) The XY entry removed: the walk reaches the marks; the click to a mark at the Z
+  the stand reads moves XY and sends no Z, and after a Z jog the same click is
+  refused in the layer's words, Z and XY unmoved (m4 §15.4 D11, #1096). (3) The XY entry removed and
   `z-frame-in-doubt` off: the walk reaches the marks and the click lands. (4) The
   hang through the page and through `smc doctor`, each ending in a result with the
   diagnosis in the bound. The page's Connect outcome that flattens the recovery
