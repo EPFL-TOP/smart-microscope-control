@@ -15,17 +15,33 @@ from pathlib import Path
 
 import pytest
 
+from recording_autofocus import RecordingAutofocus
 from smc import drive
 from smc.hardware import Microscope
 from smc.hardware.backends.zeiss_mtb.api import MTBError
 from smc.hardware.backends.zeiss_mtb.devices import Z_FRAME_ADVICE
-from smc.hardware.capabilities import Autofocus, Limits, ObjectiveTurret, ZStage
+from smc.hardware.capabilities import (
+    Autofocus,
+    Limits,
+    ObjectiveTurret,
+    XYStage,
+    ZStage,
+)
 from smc.hardware.errors import (
     AutofocusExcursionError,
     HardwareError,
     SafetyRefusedError,
 )
 from smc.hardware.profile import SafetySection
+from smc.hardware.safety import ZFrame
+from smc.plugins import PluginRunError, run_plugin
+from smc.plugins.cell_focus.loop import check_sweep_bounds
+from smc.plugins.goto_point import (
+    GotoPointParams,
+    GotoPointPlugin,
+    GotoPointResult,
+)
+from smc.plugins.objectives import TurnCeiling
 from smc.testing.fake_mtb import FakeMTB
 from smc.testing.fixtures import open_zeiss_fake
 
@@ -153,8 +169,14 @@ def test_a_jog_whose_frame_fails_between_its_two_reads_is_not_sent_unjudged(
 
     with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
         focus.measurement_origin_um = origin_then_fails  # type: ignore[method-assign]
-        with pytest.raises(SafetyRefusedError, match="GetMeasurementOrigin raised"):
+        with pytest.raises(SafetyRefusedError) as refused:
             m.require(ZStage).move_by_um(20.0)
+        # The jog's own words: the absolute move's say that jogs stay allowed.
+        text = str(refused.value)
+        assert text.startswith("Z jog 20.0 µm refused: the frame of Z is in doubt")
+        assert "GetMeasurementOrigin raised" in text
+        assert "Z move to" not in text
+        assert refused.value.how_to_force == ""
     assert _focus_moves(fake) == []
 
 
@@ -270,3 +292,207 @@ def test_a_stand_without_a_frame_property_reads_none(
 ) -> None:
     # Every stand but the Zeiss: its Z is taken as absolute, as before.
     assert demo_microscope.z_frame() is None
+
+
+# -- what the guard did not reach (#1096, m4 §15.4) ------------------------------
+
+#: The registration's focus, recorded in the absolute frame: far above 14.991 µm.
+CEILING = TurnCeiling(z_um=6260.0, objective="Fluar 10x/0.50")
+NOT_CHECKED = (
+    "; not checked against the registration's focus under 'Fluar 10x/0.50': the frame "
+    "of Z is in doubt (Focus reports Frame = 'in doubt')"
+)
+
+
+def test_a_ceiling_in_the_absolute_frame_is_not_compared_in_doubt(
+    tmp_path: Path,
+) -> None:
+    # Compared, 14.991 reads "at or under" 6260 and the cap is skipped (FM-361).
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        done = drive.set_objective(m, FORTY_X, confirm=True, ceiling=CEILING)
+        assert m.require(ObjectiveTurret).current() == FORTY_X  # the way out: it turns
+    assert NOT_CHECKED in done.text
+    assert "at or under" not in done.text
+    assert done.reached is False
+    assert _focus_moves(fake) == []
+
+    dry = _powered_on()
+    with open_zeiss_fake(dry, tmp_path, z_soft_limits_um=LIMITS, dry_run=True) as m:
+        would = drive.set_objective(m, FORTY_X, confirm=True, ceiling=CEILING)
+    assert would.text.startswith(f"[dry-run] would turn to {FORTY_X!r}{NOT_CHECKED}")
+    assert "no higher than" not in would.text
+    assert would.reached is False
+    assert _focus_moves(dry) == []
+
+
+def test_a_ceiling_in_an_absolute_frame_still_caps_the_turn(tmp_path: Path) -> None:
+    fake = FakeMTB(focus_um=ABSOLUTE_Z_UM, focus_origin_um=ORIGIN_UM)
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS, dry_run=True) as m:
+        would = drive.set_objective(m, FORTY_X, confirm=True, ceiling=CEILING)
+    assert "no higher than 6260.00 µm (the registration's focus under" in would.text
+    assert would.reached is True
+    # A fake serves one login: the real turn is another process's.
+    fake = FakeMTB(focus_um=ABSOLUTE_Z_UM, focus_origin_um=ORIGIN_UM)
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        done = drive.set_objective(m, FORTY_X, confirm=True, ceiling=CEILING)
+    assert "then down to 6260.00 µm" in done.text
+    assert done.reached is True
+    assert _focus_moves(fake)[-1] == pytest.approx(6260.0)
+
+
+def _refused_turn(m: Microscope) -> str:
+    turret = m.require(ObjectiveTurret)
+    before = turret.current()
+    with pytest.raises(HardwareError) as refused:
+        turret.select(FORTY_X, confirm=True)
+    assert turret.current() == before
+    return str(refused.value)
+
+
+def test_a_dry_turn_with_a_turn_height_is_refused_in_doubt_like_the_real_one(
+    tmp_path: Path,
+) -> None:
+    texts = []
+    for dry_run in (False, True):
+        fake = _powered_on()
+        with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+            safety = _with_turn_height(m, 6100.0).profile.safety
+            profile = m.profile.model_copy(update={"safety": safety})
+            lowering = Microscope.from_core(m.core, profile, dry_run=dry_run)
+            assert lowering.dry_run is dry_run
+            texts.append(_refused_turn(lowering))
+        assert _focus_moves(fake) == []
+    real, dry = texts
+    assert "the frame of Z is in doubt" in real
+    assert real == dry
+
+
+def test_a_turn_refused_in_doubt_leaves_the_autofocus_as_it_was(tmp_path: Path) -> None:
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        lowering = _with_turn_height(m, 6100.0)
+        af = RecordingAutofocus(engaged=True)
+        lowering.override(Autofocus, af)
+        text = _refused_turn(lowering)
+        assert "disengage" not in af.calls
+        assert af.engaged is True
+    assert text.endswith("nothing turned")
+
+
+def test_a_frame_lost_between_the_turns_two_checks_still_refuses_the_lowering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeMTB(focus_um=ABSOLUTE_Z_UM, focus_origin_um=ORIGIN_UM)
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        lowering = _with_turn_height(m, 6100.0)
+        # Frames are counted, not property gets: one read of the frame is several.
+        source = lowering._safety._z_frame
+        assert source is not None
+        frames: list[ZFrame | None] = []
+
+        def one_then_fails() -> ZFrame | None:
+            frames.append(source())
+            fake.axes["MTBFocus"].origin_fails = True
+            return frames[-1]
+
+        monkeypatch.setattr(lowering._safety, "_z_frame", one_then_fails)
+        text = _refused_turn(lowering)
+    assert frames[0] is not None
+    assert frames[0].absolute is True
+    assert "GetMeasurementOrigin raised" in text
+    assert "nothing turned" in text
+    assert _focus_moves(fake) == []
+
+
+def test_a_sweep_in_doubt_names_the_frame_and_not_the_profile(tmp_path: Path) -> None:
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        with pytest.raises(PluginRunError) as refused:
+            check_sweep_bounds(
+                "scan", "cell_focus", m, m.require(ZStage), "range_um", 20.0, 2.0
+            )
+        text = str(refused.value)
+    assert "cell_focus moves Z: the [safety] z_soft_limits_um are not in force" in text
+    assert "Focus reports Frame = 'in doubt'" in text
+    assert Z_FRAME_ADVICE in text
+    assert "the profile must set" not in text
+
+
+def _goto(m: Microscope, tmp_path: Path, z_um: float) -> GotoPointResult:
+    record = run_plugin(
+        GotoPointPlugin(),
+        m,
+        GotoPointParams(x_um=1200.0, y_um=-800.0, z_um=z_um),
+        tmp_path / "run.json",
+    )
+    return GotoPointResult.model_validate(record.result)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("off_um", [20.0, 0.6, -0.6])
+def test_goto_point_in_doubt_is_refused_before_anything_moves(
+    tmp_path: Path, off_um: float, dry_run: bool
+) -> None:
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS, dry_run=dry_run) as m:
+        af = RecordingAutofocus(engaged=True)
+        m.override(Autofocus, af)
+        before = m.require(XYStage).position_um()
+        with pytest.raises(SafetyRefusedError) as refused:
+            _goto(m, tmp_path, POWER_ON_Z_UM + off_um)
+        assert m.require(XYStage).position_um() == before
+        assert "disengage" not in af.calls
+    assert str(refused.value).startswith("Z move to ")
+    assert Z_FRAME_ADVICE in str(refused.value)
+    assert _focus_moves(fake) == []
+
+
+def test_goto_point_in_doubt_whose_z_reads_no_number_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # NaN compares false against every bound (FM-104): it is near no Z.
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        before = m.require(XYStage).position_um()
+        monkeypatch.setattr(m.require(ZStage), "position_um", lambda: float("nan"))
+        with pytest.raises(SafetyRefusedError, match="the frame of Z is in doubt"):
+            _goto(m, tmp_path, POWER_ON_Z_UM)
+        assert m.require(XYStage).position_um() == before
+
+
+@pytest.mark.parametrize(
+    ("off_um", "asked"), [(0.0, "14.99"), (0.4, "15.39"), (-0.4, "14.59")]
+)
+def test_goto_point_in_doubt_at_the_z_the_drive_reads_moves_xy_and_sends_no_z(
+    tmp_path: Path, off_um: float, asked: str
+) -> None:
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        af = RecordingAutofocus(engaged=True)
+        m.override(Autofocus, af)
+        result = _goto(m, tmp_path, POWER_ON_Z_UM + off_um)
+        here = m.require(XYStage).position_um()
+        assert (here.x_um, here.y_um) == pytest.approx((1200.0, -800.0), abs=0.5)
+        assert af.engaged is False  # XY moves, so no lock crosses a wall (FM-223)
+    assert result.z_um is None
+    assert result.target_um[2] == pytest.approx(POWER_ON_Z_UM + off_um)
+    assert result.assumed[0].startswith("the autofocus was switched off")
+    assert result.assumed[1:] == (
+        f"Z was not moved: it already reads 14.99 µm, the {asked} µm asked, and the "
+        "frame of Z is in doubt, so an absolute Z move is refused",
+    )
+    assert _focus_moves(fake) == []
+
+
+def test_goto_point_in_doubt_in_dry_run_says_the_z_line_then_the_dry_run_line(
+    tmp_path: Path,
+) -> None:
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS, dry_run=True) as m:
+        result = _goto(m, tmp_path, POWER_ON_Z_UM)
+    assert result.z_um is None
+    assert result.assumed[0].startswith("Z was not moved: it already reads 14.99 µm")
+    assert result.assumed[1:] == (
+        "dry run: the stage did not move; x_um and y_um are the target",
+    )
