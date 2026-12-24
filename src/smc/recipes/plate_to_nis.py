@@ -61,7 +61,9 @@ at the scan objective and the scan starts. The value is the plate's, in the run 
 to the list; a run that measured none (an edge not found, wells that disagree) closes the step
 and the list says it is not corrected. The first ask names these turns too (FM-14). The
 profile's ``[recipe] measure_objective_shift = false`` skips the step (``SKIP_SHIFT``) and drops
-the turns from the ask. Seventeen steps. A timeline of version 5 is another recipe's.
+the turns from the ask. Seventeen steps. A timeline of version 5 is another recipe's. Since
+#1112 the step takes only a shift read on the texture (``measured_from``, m3 §34.10 D24): a
+restart measures again a record that was not, and says why (``SHIFT_NOT_ON_TEXTURE``).
 
 **Version 7** (#946, m5 §30.12) goes from the map to the list with no 40x scan (the owner,
 2026-12-09: D50). The dark objects are found on the map's own frames (``objects``: ``cells``
@@ -161,6 +163,7 @@ from smc.plugins.slots import (
     CellsResult,
     FocusMapUse,
     NisExportResult,
+    ObjectiveShiftResult,
     RouteResult,
     ScanPlanResult,
     ScanResult,
@@ -227,6 +230,8 @@ __all__ = [
     "PLATE_TO_NIS",
     "REFOCUS_PAIRS",
     "SELECTOR",
+    "SHIFT_AGAIN",
+    "SHIFT_NOT_ON_TEXTURE",
     "SHIFT_WELLS",
     "SKIP_AT_THE_SCAN",
     "SKIP_CALIBRATE_MAP",
@@ -403,6 +408,15 @@ SKIP_SHIFT: Final[str] = (
 SKIP_AT_THE_SCAN: Final[str] = (
     "the profile's [recipe] measure_objective_shift is false, so nothing is measured at {scan}"
 )
+#: Why the ``shift`` step does not take the shift the document holds (m3 §34.10 D24): a record
+#: written before #1043 (no ``measured_from``), whose value is the walls' fit, or one that does
+#: not read as a shift. Said while the step measures again and at the head of its outcome.
+SHIFT_NOT_ON_TEXTURE: Final[str] = (
+    "the shift kept in this run document was not read on the texture both objectives show, "
+    "so it is not used"
+)
+#: The ``shift`` step's words when its check refuses such a record: the next press measures again.
+SHIFT_AGAIN: Final[str] = "{words}; press Try again to measure it again"
 
 #: The collaborator's algorithm, by its registered names (m5 §30.12 D53): the cells stage's
 #: detector and ``route``'s selector. Strings, never an import: whatever is registered under
@@ -992,15 +1006,40 @@ def _nothing_at_the_scan(facts: RecipeFacts) -> str | None:
     return SKIP_AT_THE_SCAN.format(scan=_scan(facts))
 
 
+def _shift_not_on_texture(facts: RecipeFacts) -> str | None:
+    """Why the usable ``objective-shift`` record is not taken, ``None`` when it is or there is none (m3 §34.10 D24).
+
+    A record written before #1043 has no ``measured_from``: its shift is the walls' fit, about
+    110 µm off on the Ti2-E on 2026-12-15, and ``nis-export`` applies none of it (D17), so a
+    step left open after its measure took it as already done and wrote the list uncorrected. A
+    record that does not read as a shift is data that is not one (FM-125) and is not taken
+    either. ``None`` when the step is skipped or nothing usable is there: the run says its own.
+    """
+    if (
+        not facts.measure_objective_shift
+        or facts.unusable("objective-shift") is not None
+    ):
+        return None
+    shift = _result_of(facts.document, "objective-shift", ObjectiveShiftResult)
+    if shift is not None and shift.measured_from == "texture":
+        return None
+    return SHIFT_NOT_ON_TEXTURE
+
+
 def _shift_closed(facts: RecipeFacts) -> str | None:
-    """``shift``'s check: nothing when skipped, else a usable ``objective-shift`` record.
+    """``shift``'s check: nothing when skipped, else a usable record whose shift was read on the texture.
 
     A ``done`` record with no shift closes it (m5 §30.12 D57): the list is written
-    uncorrected and says so, and the operator is not stopped.
+    uncorrected and says so, and the operator is not stopped. A record of the walls' fit does
+    not (m3 §34.10 D24): the step's ``rerun_unless_closed`` measures it again.
     """
     if not facts.measure_objective_shift:
         return None
-    return facts.unusable("objective-shift")
+    problem = facts.unusable("objective-shift")
+    if problem is not None:
+        return problem
+    why = _shift_not_on_texture(facts)
+    return None if why is None else SHIFT_AGAIN.format(words=why)
 
 
 def _objects_pairs(facts: RecipeFacts) -> tuple[str, ...]:
@@ -1354,7 +1393,8 @@ PLATE_TO_NIS = Recipe(
         # Version 6 (m3 §34 D9): the plate's shift between the map and the scan objectives,
         # from two wall edges of the first two wells clicked, at the scan objective that
         # scan-objective turned to and with calibrate-scan's document. A `done` record with no
-        # shift closes it: the list says it is not corrected. Skipped when the profile says so.
+        # shift closes it: the list says it is not corrected; one not read on the texture does
+        # not, and a restart measures it again (m3 §34.10 D24). Skipped when the profile says so.
         # The plugin leaves the stage at its last wall frame (D2), over a wall: the GoTo brings
         # it back to the first well clicked, after a restart from a STOP too (#924's Plan
         # deviation), so that the run ends with a well under the objective.
@@ -1366,6 +1406,8 @@ PLATE_TO_NIS = Recipe(
                     "objective-shift",
                     _shift_pairs,
                     skip_when=_shift_not_measured,
+                    rerun_unless_closed=True,
+                    not_taken=_shift_not_on_texture,
                 ),
                 GoTo(),
             ),

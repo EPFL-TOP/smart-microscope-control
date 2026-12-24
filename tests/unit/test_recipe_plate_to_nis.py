@@ -28,6 +28,7 @@ import smc.recipes.times as times_module
 from smc.plugins.slots import (
     CameraCalibration,
     CellsResult,
+    ObjectiveShiftResult,
     holder_estimate,
     well_geometry,
 )
@@ -67,6 +68,8 @@ from smc.recipes.plate_to_nis import (
     PLANES_MISSING,
     REFOCUS_PAIRS,
     SELECTOR,
+    SHIFT_AGAIN,
+    SHIFT_NOT_ON_TEXTURE,
     SKIP_AT_THE_SCAN,
     SKIP_CALIBRATE_MAP,
     SKIP_PLANES,
@@ -161,6 +164,26 @@ def _calibration(objective: str | None) -> dict[str, Any]:
         response=0.9,
         return_error_um=None,
         step_um=300.0,
+    ).model_dump(mode="json")
+
+
+def _shift_result(*, on_texture: bool = True) -> dict[str, Any]:
+    """An ``objective-shift`` record's result; ``on_texture=False`` as the code before #1043 wrote it, no ``measured_from``."""
+    return ObjectiveShiftResult(
+        origin=TEN_X,
+        target=FORTY_X,
+        wells=(),
+        shift_xy_um=(16.0, -40.0),
+        spread_um=None,
+        max_spread_um=5.0,
+        problem=None,
+        profile_xy_um=None,
+        calibration_origin="the run document",
+        calibration_target="calibrations/position-3.json",
+        frames=8,
+        folder=None,
+        elapsed_s=1.0,
+        measured_from="texture" if on_texture else None,
     ).model_dump(mode="json")
 
 
@@ -871,10 +894,62 @@ def test_the_shift_is_skipped_when_the_profile_says_so_and_the_step_closes_witho
     # Measured: the step runs, and is closed only by a usable record.
     assert run.skip_when(_facts()) is None
     assert step.closed(_facts()) is not None
-    measured = _document(_record("objective-shift", result={}))
+    measured = _document(_record("objective-shift", result=_shift_result()))
     assert step.closed(_facts(document=measured)) is None
     failed = _document(_record("objective-shift", status=StageStatus.failed))
     assert step.closed(_facts(document=failed)) is not None
+
+
+def test_the_shift_step_takes_only_a_record_measured_on_the_texture() -> None:
+    # m3 §34.10 D24: a record of before #1043 (no `measured_from`), whose value is the walls'
+    # fit, and one that does not read as a shift close nothing: the step measures it again.
+    step = _step("shift")
+    measured = _document(_record("objective-shift", result=_shift_result()))
+    assert step.closed(_facts(document=measured)) is None
+    again = SHIFT_AGAIN.format(words=SHIFT_NOT_ON_TEXTURE)
+    assert again == (
+        "the shift kept in this run document was not read on the texture both objectives "
+        "show, so it is not used; press Try again to measure it again"
+    )
+    walls = _shift_result(on_texture=False)
+    assert "measured_from" not in walls
+    for result in (walls, {}):
+        document = _document(_record("objective-shift", result=result))
+        assert step.closed(_facts(document=document)) == again
+    # Skipped, the step closes without reading the record.
+    skipped = _facts(
+        document=_document(_record("objective-shift", result=walls)),
+        measure_objective_shift=False,
+    )
+    assert step.closed(skipped) is None
+    # No record, or one that failed: the document's own words, not the texture's.
+    for facts in (
+        _facts(),
+        _facts(
+            document=_document(_record("objective-shift", status=StageStatus.failed))
+        ),
+    ):
+        assert step.closed(facts) == facts.unusable("objective-shift")
+
+
+def test_the_shift_run_says_why_it_does_not_take_a_kept_record() -> None:
+    run = _step("shift").actions[0]
+    assert isinstance(run, Run)
+    assert run.not_taken is not None
+    walls = _document(
+        _record("objective-shift", result=_shift_result(on_texture=False))
+    )
+    assert run.not_taken(_facts(document=walls)) == SHIFT_NOT_ON_TEXTURE
+    assert (
+        run.not_taken(_facts(document=_document(_record("objective-shift", result={}))))
+        == SHIFT_NOT_ON_TEXTURE
+    )
+    texture = _document(_record("objective-shift", result=_shift_result()))
+    failed = _document(_record("objective-shift", status=StageStatus.failed))
+    # A texture's record, none, a failed one: nothing to say, the run does what it does.
+    for facts in (_facts(document=texture), _facts(), _facts(document=failed)):
+        assert run.not_taken(facts) is None
+    assert run.not_taken(_facts(document=walls, measure_objective_shift=False)) is None
 
 
 def test_plate_to_nis_declares_both_objectives_the_holder_and_an_autofocus_that_holds() -> (
@@ -1292,16 +1367,23 @@ def test_at_edge_says_higher_up_or_lower_down() -> None:
     assert "the sharpest plane at the sweep's edge" in asks.text(old, "H12")
 
 
-def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() -> None:
-    # m5 §28.10 D21: exactly two Runs. The objects and the fields are not flagged: a record
-    # that does not close its step is the operator's Try again, never a silent second run.
+def test_only_the_register_calibration_the_map_scan_and_the_shift_rerun_unless_closed() -> (
+    None
+):
+    # m5 §28.10 D21 and m3 §34.10 D24: exactly three Runs. The objects and the fields are not
+    # flagged: a record that does not close its step is the operator's Try again, never a
+    # silent second run.
     flagged = [
         (step.key, action.plugin)
         for step in PLATE_TO_NIS.steps
         for action in step.actions
         if isinstance(action, Run) and action.rerun_unless_closed
     ]
-    assert flagged == [("calibrate-register", "camera-calibration"), ("map", "scan")]
+    assert flagged == [
+        ("calibrate-register", "camera-calibration"),
+        ("map", "scan"),
+        ("shift", "objective-shift"),
+    ]
     calibration = _step("calibrate-register").actions[0]
     assert calibration.pairs(_facts()) == ("from_kept=true",)
     assert calibration.into == "run-doc"
