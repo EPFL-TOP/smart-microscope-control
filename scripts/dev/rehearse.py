@@ -131,6 +131,9 @@ class Line:
     text: str
     kind: str
     source: str
+    #: The statement before its redirection was cut, for the ``%NAME%`` check: cmd expands a
+    #: variable in the file a redirection names too. Not part of ``lines``'s output.
+    whole: str = ""
 
 
 @dataclass(frozen=True)
@@ -376,10 +379,11 @@ def _is_placeholder(tokens: Sequence[str]) -> bool:
 
 
 def _make_lines(
-    number: int, section: str, statements: Sequence[str], source: str
+    number: int, section: str, statements: Sequence[tuple[str, str]], source: str
 ) -> list[Line]:
+    """One ``Line`` per statement, each given as (its redirection cut off, as written)."""
     out: list[Line] = []
-    for k, statement in enumerate(statements, start=1):
+    for k, (statement, whole) in enumerate(statements, start=1):
         tokens = _tokens(statement)
         if not tokens:
             continue
@@ -396,14 +400,15 @@ def _make_lines(
                 if run and classify(run[0]) == "cli"
                 else classify(tokens[0]),
                 source=source,
+                whole=whole,
             )
         )
     return out
 
 
 def _fence_lines(command: str, number: int, section: str) -> list[Line]:
-    statements = [_cut_redirection(s) for s in _raw_statements(command)]
-    return _make_lines(number, section, [s for s in statements if s], "fence")
+    statements = [(_cut_redirection(s), s) for s in _raw_statements(command)]
+    return _make_lines(number, section, [s for s in statements if s[0]], "fence")
 
 
 def _inline_lines(span: str, number: int, section: str) -> list[Line]:
@@ -422,7 +427,7 @@ def _inline_lines(span: str, number: int, section: str) -> list[Line]:
         tokens = _tokens(statement)
         if tokens[:1] == ["smc"] and (len(tokens) == 1 or _is_placeholder(tokens)):
             continue  # `smc` alone, `smc ...`, `smc run ...`
-        kept.append(_cut_redirection(statement))
+        kept.append((_cut_redirection(statement), statement))
     return _make_lines(number, section, kept, "inline")
 
 
@@ -746,7 +751,8 @@ def check(
     builtin = {name.upper() for name in CMD_VARIABLES}
     for line in scan.lines:
         seen: set[str] = set()
-        for found in _VARIABLE.finditer(line.text):
+        written = line.whole or line.text
+        for found in _VARIABLE.finditer(written):
             name = found[1].upper()
             if (
                 name not in builtin
@@ -757,7 +763,7 @@ def check(
                 findings.append(
                     Finding(
                         line.number,
-                        line.text,
+                        written,
                         f"%{found[1]}% is used before any line sets it "
                         f"(write 'set {found[1]}=' first: cmd passes it as typed)",
                     )
@@ -995,7 +1001,10 @@ def _cmd_lines(args: argparse.Namespace) -> int:
         "count": len(lines),
         "kinds": kinds,
         "fences_read_as_output": _skipped_counts(_scan(text)),
-        "lines": [vars(line) for line in lines],
+        "lines": [
+            {key: value for key, value in vars(line).items() if key != "whole"}
+            for line in lines
+        ],
     }
     _say(json.dumps(document, indent=1, ensure_ascii=True))
     return 0

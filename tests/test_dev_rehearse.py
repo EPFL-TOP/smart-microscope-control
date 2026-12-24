@@ -550,6 +550,10 @@ def test_a_microscope_with_no_rough_stand_gets_exit_3_and_a_line_saying_so(
         "if a== b",
         "if a ==b",
         "if /i a equ b",
+        "if a neq b",
+        "if 1 lss 2",
+        "if 1 leq 2",
+        "if 1 gtr 2",
         "if not 1 GEQ 2",
         "if exist r.json call",
         "call if exist r.json",
@@ -584,12 +588,48 @@ def test_an_if_runs_only_what_follows_its_condition() -> None:
     assert [f.problem.startswith("%X% is used") for f in unset] == [True]
 
 
+def test_a_blocks_parentheses_are_cut_outside_quotes_and_what_is_inside_is_read_on() -> (
+    None
+):
+    # A quoted `)` is the value's, not the block's: the `--param` after it is still checked.
+    quoted = 'if exist x (smc run goto-well --param "well=a)b" --param wel=up)'
+    assert ["no param 'wel'" in f.problem for f in run_check(fence(quoted))] == [True]
+    # What follows the block's `)` (an `else`) is not the command's: its option is not the command's.
+    assert (
+        run_check(fence("if exist r.json (smc z get) else (git log --oneline)")) == []
+    )
+    # A `call` inside a block is read on.
+    inside = fence("if exist x (call smc z nudge 5)")
+    assert [f.problem for f in run_check(inside)] == ["no command 'z nudge'"]
+
+
+@pytest.mark.parametrize(
+    ("line", "names"),
+    [
+        (r"smc z get>%S%\d.txt", ["%S%"]),
+        (r"smc z get > %S%\d.txt 2>&1", ["%S%"]),
+        (r"if exist r.json smc z get>>%S%\d.txt", ["%S%"]),
+        (r"smc z get<%IN%", ["%IN%"]),
+    ],
+)
+def test_a_variable_in_the_file_a_redirection_names_is_still_read(
+    line: str, names: list[str]
+) -> None:
+    # cmd expands `%NAME%` when it reads the line, the redirection's file included: cutting the
+    # redirection from the statement must not cut the check with it.
+    found = run_check(fence(line))
+    assert [f.problem.split()[0] for f in found] == names
+    assert found[0].text == line
+    assert run_check(fence("set S=C:\\out", "set IN=x", line)) == []
+
+
 @pytest.mark.parametrize(
     ("line", "read"),
     [
         ("smc doctor>log.txt", "smc doctor"),
         ("smc doctor>>log.txt", "smc doctor"),
         ("smc doctor<in.txt", "smc doctor"),
+        ("smc doctor<in.txt >out.txt", "smc doctor"),
         ("smc doctor>log 2>&1", "smc doctor"),
         ("smc doctor2>log", "smc doctor2"),
         ("smc doctor 2>log", "smc doctor"),
