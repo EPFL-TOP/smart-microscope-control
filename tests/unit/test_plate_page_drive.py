@@ -994,6 +994,8 @@ def test_end_live_drops_a_waiting_drive_action_and_says_so(
     ), status.outcome
     assert not status.halted
     assert fake_microscope.state().z_um == 0.0
+    # A dropped jog is no engage's end (#1134).
+    assert page.engage_answer is None
 
 
 def test_an_engage_that_locked_is_kept_as_reached_and_numbered(

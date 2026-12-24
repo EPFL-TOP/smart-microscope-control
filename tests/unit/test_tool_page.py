@@ -57,6 +57,7 @@ from smc.drive import ONE_SHOT_AUTOFOCUS
 from smc.hardware import Microscope
 from smc.hardware.backends import mm
 from smc.hardware.capabilities import Autofocus, XYStage
+from smc.hardware.errors import HardwareError
 from smc.hardware.profile import (
     AutofocusSection,
     HolderSection,
@@ -326,13 +327,15 @@ def _recipe_profile() -> Profile:
     )
 
 
-def _closed_page(tmp_path: Path, profile: Profile) -> Iterator[PlatePage]:
+def _closed_page(
+    tmp_path: Path, profile: Profile, *, dry_run: bool = False
+) -> Iterator[PlatePage]:
     """A closed page over a fake stand of ``profile``, with the two test plugins; the fixtures' body."""
     opened: list[Microscope] = []
 
     def opener() -> Microscope:
         microscope = Microscope.from_core(
-            cast("Any", FakeCore.demo_like()), profile, dry_run=False
+            cast("Any", FakeCore.demo_like()), profile, dry_run=dry_run
         )
         opened.append(microscope)
         return microscope
@@ -340,6 +343,7 @@ def _closed_page(tmp_path: Path, profile: Profile) -> Iterator[PlatePage]:
     controller = PlatePage.closed(
         profile,
         tmp_path / "run.json",
+        dry_run=dry_run,
         opener=opener,
         entry_points=[
             EntryPoint(name="slow", value=f"{__name__}:Slow", group=GROUP),
@@ -359,6 +363,12 @@ def _closed_page(tmp_path: Path, profile: Profile) -> Iterator[PlatePage]:
 def page(tmp_path: Path) -> Iterator[PlatePage]:
     """A closed page over a fake stand whose profile names what both recipes need of it: the tool has its button (m5 §35)."""
     yield from _closed_page(tmp_path, _recipe_profile())
+
+
+@pytest.fixture
+def dry_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """``page`` in dry run."""
+    yield from _closed_page(tmp_path, _recipe_profile(), dry_run=True)
 
 
 @pytest.fixture
@@ -3065,9 +3075,13 @@ def test_a_lock_that_does_not_come_is_said_and_the_press_that_locks_says_nothing
     assert view.message.object == NOT_LOCKED
     assert view.message.visible
     assert view.lock_button.visible
-    # Said once, and the line stays through the ticks that follow.
+    # The line stays through the ticks that follow.
     view.tick()
     assert view.message.object == NOT_LOCKED
+    # Said once: another press that works takes it away, and no later tick brings it back.
+    view.resume_button.clicks += 1
+    view.tick()
+    assert view.message.object == ""
 
     press_lock(view)
     assert lock_page.session._stand().require(Autofocus).is_locked()
@@ -3092,6 +3106,105 @@ def test_a_lock_that_did_not_come_while_live_ran_it_is_said(
 
     assert view.message.object == NOT_LOCKED
     assert lock_page.is_live
+
+
+def held_engage(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, *, raises_at: int | None = None
+) -> tuple[threading.Event, threading.Event]:
+    """The stand's engage, held at its start until released: ``(entered, release)``.
+
+    ``raises_at`` is the number of the call that raises instead of engaging.
+    """
+    autofocus = page.session._stand().require(Autofocus)
+    engage = autofocus.engage
+    entered, release = threading.Event(), threading.Event()
+    calls: list[None] = []
+
+    def held(*args: Any, **kwargs: Any) -> bool:
+        calls.append(None)
+        entered.set()
+        assert release.wait(WAIT_S), "the test never released the engage"
+        if len(calls) == raises_at:
+            raise HardwareError("no lock this time")
+        return engage(*args, **kwargs)
+
+    monkeypatch.setattr(autofocus, "engage", held)
+    return entered, release
+
+
+def test_a_tick_while_the_engage_goes_keeps_the_press(
+    lock_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A refused lock takes seconds at a stand, and the view ticks through every one of them.
+    view = at_the_lock(lock_page, refused=1)
+    entered, release = held_engage(lock_page, monkeypatch)
+    view.lock_button.clicks += 1
+    try:
+        assert entered.wait(WAIT_S)
+        view.tick()
+        assert view.message.object == ""
+    finally:
+        release.set()
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == NOT_LOCKED
+
+
+@pytest.mark.parametrize(
+    ("refused", "raises_at", "line"),
+    [
+        pytest.param(1, None, "", id="the-second-locks"),
+        pytest.param(
+            0,
+            2,
+            "autofocus engage: HardwareError: no lock this time",
+            id="the-second-fails",
+        ),
+    ],
+)
+def test_a_second_press_while_live_runs_the_first_engage_says_how_the_second_ended(
+    lock_page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: int,
+    raises_at: int | None,
+    line: str,
+) -> None:
+    # Live runs the first engage and keeps the second waiting. The first's end is not what
+    # the stand comes to: saying it left `did not lock` over a locked autofocus.
+    view = at_the_lock(lock_page, refused=refused)
+    entered, release = held_engage(lock_page, monkeypatch, raises_at=raises_at)
+    view.live_button.clicks += 1
+    view.lock_button.clicks += 1
+    try:
+        assert entered.wait(WAIT_S), "Live did not take the first engage"
+        view.lock_button.clicks += 1
+        view.tick()
+        assert view.message.object == ""
+    finally:
+        release.set()
+    deadline = time.monotonic() + WAIT_S
+    while (answer := lock_page.engage_answer) is None:
+        assert time.monotonic() < deadline, "Live did not run both engages"
+        time.sleep(0.02)
+    view.tick()
+
+    assert answer.number == 2
+    assert view.message.object == line
+
+
+def test_a_dry_runs_lock_says_nothing(dry_page: PlatePage) -> None:
+    # A dry run's engage reports the commanded lock and switches nothing on: the answer is the
+    # layer's (`DriveResult.reached`), never a read of the autofocus.
+    view = at_the_lock(dry_page)
+    press_lock(view)
+
+    assert view.message.object == ""
+    assert dry_page.session._stand().require(Autofocus).is_locked() is False
+    answer = dry_page.engage_answer
+    assert answer is not None
+    assert answer.reached
+    assert answer.text.startswith("[dry-run]")
 
 
 @pytest.mark.parametrize(
@@ -3154,6 +3267,10 @@ def test_a_press_refused_while_another_activity_goes_keeps_no_lock_to_report(
     view.tick()
 
     assert view.message.object == "slow is running"
+    # The press that raised is not waited for: the later engage has its answer.
+    answer = lock_page.engage_answer
+    assert answer is not None
+    assert answer.number == 1
 
 
 def test_a_lock_said_inside_a_handlers_tick_keeps_its_line(

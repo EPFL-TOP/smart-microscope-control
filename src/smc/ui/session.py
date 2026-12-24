@@ -2222,8 +2222,10 @@ class StandSession:
         self._goto = ""
         self._goto_answer: GotoAnswer | None = None
         self._last_ended: _Ended | None = None
-        # How the latest autofocus engage ended, under ``_lock`` (#1134), replaced whole.
+        # How the latest autofocus engage ended, under ``_lock`` (#1134), replaced whole, and
+        # how many were asked: more asked than answered means one has not ended yet.
         self._engage_answer: EngageAnswer | None = None
+        self._engages_asked = 0
         self._frame: Frame | None = None
         # The last series number a live frame carried, under ``_lock`` (m5 §24.4): a
         # view averages only the frames of one series, and a series begins with each
@@ -2477,9 +2479,16 @@ class StandSession:
 
     @property
     def engage_answer(self) -> EngageAnswer | None:
-        """How the latest autofocus engage ended, ``None`` before any (#1134); no device is read."""
+        """How the latest autofocus engage ended (#1134); no device is read.
+
+        ``None`` before any, and while one that was asked has not ended. Live's worker keeps a
+        second engage waiting while it runs the first, so the first's end is not what the stand
+        comes to: a view that said it would leave ``did not lock`` over a locked autofocus.
+        """
         with self._lock:
-            return self._engage_answer
+            answer = self._engage_answer
+            answered = 0 if answer is None else answer.number
+            return answer if self._engages_asked <= answered else None
 
     def _keep_engage(self, reached: bool, text: str) -> None:
         """Replace the engage's answer by the next one; never called with ``_lock`` held."""
@@ -4199,13 +4208,14 @@ class StandSession:
                     self._drive_running = waiting.name
             if waiting is not None and waiting.switch_off:
                 ran = self._run_handed(waiting)
+            elif waiting is not None and waiting.name == ENGAGE_ACTIVITY:
+                # The press ends with the autofocus not locked: kept like any other end
+                # (#1134), here so that no way out of live leaves it unanswered.
+                self._keep_engage(False, f"{waiting.name} was not run")
         if waiting is None:
             return outcome
         if ran is not None:
             return f"{outcome}; {ran}"
-        if waiting.name == ENGAGE_ACTIVITY:
-            # The press ends with the autofocus not locked: kept like any other end (#1134).
-            self._keep_engage(False, f"{waiting.name} was not run")
         return f"{outcome}; {waiting.name} was not run"
 
     def _run_handed(self, handed: _Handed) -> str:
@@ -4600,6 +4610,9 @@ class StandSession:
                 self._engage_and_keep,
                 lacks=self.autofocus_engage_lacks,
             )
+            # After the call, so that one refused with a raise is not waited for.
+            with self._lock:
+                self._engages_asked += 1
             if refused is not None:
                 self._keep_engage(False, refused)
         else:
