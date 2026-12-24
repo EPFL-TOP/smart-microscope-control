@@ -66,6 +66,7 @@ from smc.hardware.profile import (
 )
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.geometry import Matrix2
+from smc.plugins.kept_times import RecipeTimes, keep_times
 from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     NisExportResult,
@@ -10376,3 +10377,320 @@ def test_a_well_is_clicked_on_the_plate_screen_while_nothing_says_where_the_plat
     view.on_tap(tap(view, "B2"))
 
     assert page.selection == ("B2",)
+
+
+# --- the time left, and the turn (m5 §40, #1143) -----------------------------------------------
+
+
+def _keep(page: PlatePage, *, wells: int = 2, seconds_each: float = 600.0) -> None:
+    """A last finished run of this stand's ``plate-to-nis``: ``seconds_each`` a step, ended at noon UTC."""
+    keep_times(
+        RecipeTimes(
+            profile=page.session.profile.microscope.name,
+            recipe=PLATE_TO_NIS.name,
+            recipe_version=PLATE_TO_NIS.version,
+            ended_utc=datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc),
+            wells=wells,
+            seconds={step.key: seconds_each for step in PLATE_TO_NIS.steps},
+        )
+    )
+
+
+def time_of(view: ToolView) -> tuple[str, str]:
+    """The time on the rail's bar line and its title, as the HTML a browser gets; ``("", "")`` when the rail draws none."""
+    found = re.search(
+        rf'class="{tool_page.RAIL_TIME_NAME}"(?: title="([^"]*)")? style="[^"]*">(.*?)</span>',
+        str(view.rail.object),
+    )
+    if found is None:
+        return "", ""
+    return html.unescape(found.group(2)), html.unescape(found.group(1) or "")
+
+
+def _minutes_left(seconds: float) -> str:
+    """``about {m} min`` or ``about {h} h {mm} min`` for ``seconds``, rounded up (m5 §40 D4)."""
+    minutes = int(-(-seconds // 60))
+    if seconds < 3600:
+        return f"about {minutes} min left"
+    return f"about {minutes // 60} h {minutes % 60:02d} min left"
+
+
+def test_the_rail_draws_the_time_left_from_the_kept_run(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _keep(page)
+    view = shown(page)
+    # Before the first stamp: every step, and the last run's wells since none is answered.
+    words, title = time_of(view)
+    assert words == f"{_minutes_left(600.0 * len(KEYS))} (last run: 2 wells)"
+    assert title == (
+        "smc's own work, as timed in the run of 2026-11-01 on this stand. "
+        "The time you take is not in it."
+    )
+
+    # A question: what the step's own work took before it counts, the hour it has waited does not.
+    reach(page, "focus-map")
+    now = datetime.now(timezone.utc)
+
+    def ago(seconds: float) -> datetime:
+        return now - timedelta(seconds=seconds)
+
+    stamp(page, "started", "focus-map", utc=ago(3720))
+    stamp(page, "started", "focus-map", "goto-well", utc=ago(3700))
+    stamp(page, "ended", "focus-map", "goto-well", how="done", utc=ago(3650))
+    stamp(
+        page,
+        "asked",
+        "focus-map",
+        "ask focus-map",
+        text="Focus it.",
+        utc=ago(3600),
+    )
+    view._now = lambda: now
+    update(view)
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    later = 600.0 * (len(KEYS) - KEYS.index("focus-map") - 1)
+    words, _ = time_of(view)
+    assert words == f"{_minutes_left(480.0 + later)} (last run: 2 wells)"
+
+    # Answered with the last run's number of wells: the count is not said any more, and while
+    # the recipe goes the step's time runs on to now.
+    stamp(
+        page,
+        "answered",
+        "focus-map",
+        utc=ago(60),
+        plate="24-well",
+        wells=["B2", "B3"],
+    )
+    _with_line(
+        page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(4, "The focus plane")
+    )
+    update(view)
+    assert view.state.screen == "going"
+    words, _ = time_of(view)
+    step_keys = KEYS[3:]
+    # The line says step 4; 120 s of its own work before the question, 60 s since the answer.
+    assert words == _minutes_left(600.0 - 180.0 + 600.0 * (len(step_keys) - 1))
+
+
+def test_the_rail_says_more_than_once_the_step_outlasts_the_last_run(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _keep(page, seconds_each=60.0)
+    now = datetime.now(timezone.utc)
+    reach(page, "map")
+    stamp(page, "started", "map", utc=now - timedelta(seconds=200))
+    _with_line(
+        page,
+        monkeypatch,
+        running=RUN_THE_RECIPE,
+        recipe=_line(KEYS.index("map") + 1, "The map"),
+    )
+    view = ToolView(page)
+    view._now = lambda: now
+    view.tick()
+
+    words, _ = time_of(view)
+    later = 60.0 * (len(KEYS) - KEYS.index("map") - 1)
+    assert words.startswith(f"more than {int(-(-later // 60))} min left")
+
+
+def test_the_rail_says_the_time_is_not_known_without_a_kept_run_and_nothing_when_done(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+    words, title = time_of(view)
+    assert words == "time left not known yet"
+    assert title == ""
+
+    finish(page)
+    update(view)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert time_of(view) == ("", "")
+
+
+def test_the_store_is_not_read_at_a_tick(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+    real = page.session.recipe_times
+
+    def counted(recipe: Any) -> Any:
+        reads.append(recipe.name)
+        return real(recipe)
+
+    monkeypatch.setattr(page.session, "recipe_times", counted)
+    view = shown(page)
+    assert reads == [PLATE_TO_NIS.name]
+
+    for _ in range(3):
+        view.tick()
+
+    assert reads == [PLATE_TO_NIS.name]
+
+
+def test_an_offline_step_says_its_pace_and_a_scan_does_not(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _scan_status(page, monkeypatch)
+    # Reports at 10 s (1 of 12) and 25 s (4 of 12): 5 s a field, 8 left.
+    clock = RunClock(elapsed_s=30.0, first=(10.0, 1), last=(25.0, 4))
+    say(done=4, clock=clock, running="still")
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert "about 0:40 left at this pace" in str(view.state_panel.words.object)
+
+    say(running="scan")
+    view.tick()
+
+    assert "left at this pace" not in str(view.state_panel.words.object)
+
+
+def test_the_tab_title_follows_the_chip(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _with_line(page, monkeypatch)
+    view = shown(page)
+    assert view.turn_notice.page_title == "smc: waiting for you"
+
+    ask(page, "focus-map", "focus-map")
+    say.update(running=RUN_THE_RECIPE, recipe=_line(4, "The focus plane"))
+    update(view)
+    assert view.turn_notice.page_title == "smc: working"
+
+    say["halted"] = True
+    view.tick()
+    assert view.turn_notice.page_title == "smc: stopped"
+
+    say.update(halted=False, running=None, recipe=None)
+    finish(page)
+    update(view)
+    assert view.turn_notice.page_title == "smc: done"
+
+
+def test_the_notice_is_in_the_layout_of_the_view(page: PlatePage) -> None:
+    view = shown(page)
+
+    assert view.turn_notice in view.layout.objects
+
+
+def _turns(view: ToolView) -> list[list[str]]:
+    """Every ``turn`` written from here on, the same value written twice included."""
+    written: list[list[str]] = []
+    view.turn_notice.param.watch(
+        lambda event: written.append(list(event.new)), "turn", onlychanged=False
+    )
+    return written
+
+
+def test_a_question_after_work_is_one_turn_and_none_while_it_holds(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _with_line(
+        page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(1, "The stand")
+    )
+    view = shown(page)
+    written = _turns(view)
+
+    ask(page, "focus-map", "focus-map")
+    say.update(running=None, recipe=_line(4, "The focus plane"))
+    update(view)
+    for _ in range(3):
+        view.tick()
+
+    assert len(written) == 1
+    identity, title, body = written[0]
+    last = events(page)[-1]
+    assert identity == f"{last.utc.isoformat()} waiting"
+    assert title == "smc: waiting for you"
+    assert body == rail(view)[0]
+
+
+def test_two_tabs_give_one_turn_the_same_identity(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _with_line(
+        page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(1, "The stand")
+    )
+    one, two = shown(page), shown(page)
+
+    ask(page, "focus-map", "focus-map")
+    say.update(running=None, recipe=_line(4, "The focus plane"))
+    update(one)
+    update(two)
+
+    assert one.turn_notice.turn == two.turn_notice.turn != []
+
+
+def test_a_stop_is_one_turn_once_the_step_ended(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _scan_status(page, monkeypatch)
+    view = shown(page)
+    written = _turns(view)
+
+    # STOP is pressed while the step runs: the chip says stopped, and the step has not ended.
+    say(halted=True)
+    view.tick()
+    assert view.turn_notice.page_title == "smc: stopped"
+    assert written == []
+
+    stamp(page, "ended", "map", how="stopped")
+    say(running=None)
+    update(view)
+    view.tick()
+
+    assert len(written) == 1
+    assert written[0][1] == "smc: stopped"
+
+
+def test_a_page_opened_on_a_question_has_no_turn_and_a_refused_press_is_none(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _with_line(page, monkeypatch)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    written = _turns(view)
+    view.tick()
+    assert written == []
+
+    # A press that the worker refuses: the screen goes and comes back with nothing stamped,
+    # as Live started and ended at a question does.
+    say.update(running=RUN_THE_RECIPE, recipe=_line(4, "The focus plane"))
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "going"
+    say.update(running=None, recipe=None)
+    view.tick()
+
+    assert written == []
+
+
+def test_no_turn_is_told_from_a_document_that_cannot_be_read(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _scan_status(page, monkeypatch)
+    view = shown(page)
+    written = _turns(view)
+    real_document = page.session.document
+    unreadable = True
+
+    def document() -> Any:
+        doc, problem = real_document()
+        return (doc, "held by a sync client") if unreadable else (doc, problem)
+
+    monkeypatch.setattr(page.session, "document", document)
+    say(running=None)
+    update(view)
+    assert written == []
+
+    unreadable = False
+    stamp(page, "ended", "map", how="failed")
+    update(view)
+
+    assert [turn[1] for turn in written] == ["smc: stopped"]

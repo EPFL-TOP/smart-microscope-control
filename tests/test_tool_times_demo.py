@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -71,6 +72,18 @@ def _made_up(profile: str, **changes: object) -> RecipeTimes:
     return RecipeTimes.model_validate(given)
 
 
+def _wait_for_step(view: ToolView, step: str) -> None:
+    """Wait until the recipe's worker has stamped ``step``."""
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        doc, unreadable = view.page.session.document()
+        timeline = None if unreadable is not None else doc.recipe
+        if timeline is not None and any(e.step == step for e in timeline.events):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"the recipe did not reach {step}")
+
+
 @pytest.mark.demo
 def test_a_finished_run_keeps_its_times_for_this_stand(
     make_view: Callable[[Path], ToolView], stand_in: object, tmp_path: Path
@@ -94,6 +107,11 @@ def test_a_finished_run_keeps_its_times_for_this_stand(
     assert kept.seconds == {key: seconds.get(key, 0.0) for key in KEYS}
     assert sum(kept.seconds.values()) > 0.0
 
+    # The next run of this stand reads them on the first screen, before anything is stamped:
+    # this view's own refresh read them after the run ended.
+    view.refresh()
+    assert view._kept == kept
+
 
 @pytest.mark.demo
 def test_a_stopped_run_keeps_the_last_finished_runs_times(
@@ -105,6 +123,9 @@ def test_a_stopped_run_keeps_the_last_finished_runs_times(
     _to_the_lock(view)
 
     view.on_button()
+    # STOP once the worker is past the answer: at once it would race the worker's own first
+    # checks, which read a halted stand's autofocus as not locked and leave the question.
+    _wait_for_step(view, "calibrate-map")
     view.page.stop()
     assert view.page.join(WAIT_S), "the stopped recipe did not end"
     view.tick()
