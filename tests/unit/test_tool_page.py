@@ -4227,6 +4227,8 @@ def test_a_connect_the_recipe_could_not_make_is_said_line_for_line(
             "$a | x"
         ), view.message.object
         assert view.message.styles["white-space"] == "pre-wrap"
+        # the ``<pre>`` in the shadow root follows the sheet, not the host's style (#252).
+        assert "white-space: pre-wrap" in view.message.stylesheets[0]
     finally:
         page.close()
         page.release()

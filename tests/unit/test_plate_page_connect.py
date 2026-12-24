@@ -458,6 +458,23 @@ def test_a_failed_connect_keeps_each_line_of_the_error_as_it_was_written(
     )
 
 
+def test_a_failed_connect_whose_error_cannot_be_said_still_ends_the_activity(
+    run_doc: Path,
+) -> None:
+    # An adapter's error whose message cannot be built (FM-117) must not leave the
+    # outcome unsaid or the activity running.
+    class UnsayableError(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("no message")
+
+    opener = Opener(fail_with=UnsayableError)
+    page = _closed(run_doc, opener)
+    page.connect()
+    assert page.join(5)
+    assert _outcome(page) == "connect: UnsayableError: "
+    assert page.activities_ended == 1
+
+
 def test_connect_when_connected_is_an_outcome_and_starts_no_thread(
     page: PlatePage, opener: Opener
 ) -> None:

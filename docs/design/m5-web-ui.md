@@ -6269,7 +6269,7 @@ the layer's own):
 
 | What happened | Where | The page says |
 | --- | --- | --- |
-| STOP, taken | the stop note under the outcome (`run_text`) | `[<Tool> told to stop; ]stopped: the stand is halted (Resume clears the halt)` |
+| STOP, taken | the stop note under the outcome (`run_text`; above an outcome of several lines, a failed Connect's, whose commands end the pane, #1102) | `[<Tool> told to stop; ]stopped: the stand is halted (Resume clears the halt)` |
 | STOP with nothing connected | the same | `[<Tool> told to stop; ]the stand is not connected: nothing to stop` |
 | STOP, refused as the profile declares | the same | `[prefix]the stand is halted (Resume clears the halt) and the autofocus (<label>) is switched off. <devices> refuse a stop on this stand: a move already sent finishes first[; a long one ends at the end of its current segment (at most <size> µm in XY, <size> µm in Z)]. Use the stand's own controls to stop a move that must not finish.` (§17.12 D25's fields; #544) |
 | STOP, failed (a device would not take it, not declared) | the same | `[prefix]the stop failed: <the facade's text, in the page's words>`, ending `then press Resume` (D36 for the per-device clause) |
