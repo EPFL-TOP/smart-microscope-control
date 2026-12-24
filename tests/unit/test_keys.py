@@ -60,6 +60,9 @@ def test_the_browser_side_filters_typing_modifiers_and_removes_its_listener() ->
     assert "altKey" in esm
     assert "metaKey" in esm
     assert "isContentEditable" in esm
+    # The elements that keep their keys, and no others: a focused button keeps none, which is
+    # what lets the arrows nudge after the editor's step is picked from its buttons (m5 §39 D5).
+    assert 'const TYPED = new Set(["INPUT", "TEXTAREA", "SELECT"]);' in esm
     assert 'model.on("remove"' in esm
     assert "removeEventListener" in esm
     # A held key sends once: its repeats are dropped after the scroll is prevented.

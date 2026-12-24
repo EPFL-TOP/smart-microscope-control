@@ -284,8 +284,11 @@ its 40x frame is drawn large on the right. The left column asks as every other s
 to the band*, so that both are in the stand's 620 px window. Under them the well's picture with
 every field (the one visited in white, a field that overlaps another in red, one that reaches
 into the band in the band's colour) and where the stage is, with no Bokeh toolbar (the wheel
-still zooms), then the field's line, the buttons, the step select and the problems' line, and last
-the time, light and focus lines in small grey.
+still zooms) and no scale bar. The picture is as high as the window leaves, from 150 to 340 px,
+so that in the 620 px window the rest of the column fits under it: the field's line, the eight
+buttons in two rows of four, the problems' line, and the step the arrows move by (three buttons,
+2, 10 and 50 um). The time, light and focus lines, in small grey, come last, a scroll away at
+620 px.
 
 | Key | Button | What it does |
 |---|---|---|
@@ -293,7 +296,7 @@ the time, light and focus lines in small grey.
 | `P`, `PageUp` | *Previous (P)* | the previous field |
 | `D`, `Delete` | *Delete (D)* | delete this field, go to the next |
 | `A` | *Add here (A)* | add a field where the stage is |
-| arrows, `Shift` + arrow | the step select | move this field toward that side of the image, by the step or five |
+| arrows, `Shift` + arrow | the step's buttons | move this field toward that side of the image, by the step or five |
 | `Z`, `Y` | *Undo (Z)*, *Redo (Y)* | undo or redo the last edit |
 | `T` | *Take again (T)* | take the frame again, after focusing with the stand's knob |
 | `L` | *Live (L)* | Live on or off: the newest frame is drawn, with the fields' layers and `Live` in its title, while you turn the focus knob |

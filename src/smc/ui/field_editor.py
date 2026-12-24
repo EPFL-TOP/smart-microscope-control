@@ -51,6 +51,8 @@ __all__ = [
     "DRY_RUN_NO_WALK",
     "EDITS_WOULD_BE_LOST",
     "EDIT_KEYS",
+    "EDIT_MAP_BELOW_PX",
+    "EDIT_MAP_MIN_PX",
     "EDIT_MAP_PX",
     "END_LIVE_FIRST",
     "FIELD_ACTIVITY",
@@ -114,8 +116,13 @@ NUDGE_STEPS_UM: Final = (2.0, 10.0, 50.0)
 DEFAULT_NUDGE_UM: Final = 10.0
 #: ``Shift`` + arrow moves by this many steps.
 SHIFT_STEPS: Final = 5
-#: The height of the well's picture in the editor's column (D1).
+#: The well's picture in the editor's column (D1, m5 §39 D2): it follows the window's height,
+#: ``calc(100vh - EDIT_MAP_BELOW_PX)``, between these two, so that the column's buttons and
+#: problems' line lie in the stand's 620 px window (160 px of picture) and from 800 px up the
+#: picture is as large as it was. ``EDIT_MAP_PX`` is the largest.
 EDIT_MAP_PX: Final = 340
+EDIT_MAP_MIN_PX: Final = 150
+EDIT_MAP_BELOW_PX: Final = 460
 #: A move whose readback lies farther than this from its target did not reach it: its edit
 #: is not written (D6). The demo's readbacks lie within 0.01 um (§36.1).
 REACHED_TOLERANCE_UM: Final = 1.0
