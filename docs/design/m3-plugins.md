@@ -15259,7 +15259,8 @@ can say is in §34.6.
   the scan objective: `Run("objective-shift", _shift_pairs,
   skip_when=_shift_not_measured)`, closed when skipped or when `f.unusable("objective-
   shift")` is `None` (a `done` record whose `shift_xy_um` is `None` closes it: the list is
-  written uncorrected and says so, m5 §30.12 D57). Its pairs: `origin=<map>`,
+  written uncorrected and says so, m5 §30.12 D57; D24 asks that the record be a texture's).
+  Its pairs: `origin=<map>`,
   `target=<scan>`, `wells=<the first SHIFT_WELLS = 2 wells clicked>`, `confirm_turns=true`
   and `calibrations=[<the scan objective's position document>]`, with the map objective's
   position document before it when the plate is not registered at the map objective
@@ -15712,7 +15713,7 @@ snapped, last) and `wall_here` that tuple or `str`; their parameters do not chan
 #### 34.8.5 Failure modes
 
 FM-107 (the new fields left out when `None`), FM-124, FM-131 (the coordinate map written
-out), FM-203, FM-207, FM-333, and a new entry, named here by its text: **a feature that
+out), FM-203, FM-207, FM-333, and FM-356, the entry this section added: **a feature that
 two imaging modes show at two places, fitted with a parameter they share**: the wall's
 edge in phase contrast and in DIC, one radius for both objectives; each fit is good, the
 rms small, and the difference of the two is the difference of the modes, not the shift
@@ -15834,6 +15835,54 @@ run holds each objective's calibrated matrix.
 
 FM-107 (the new fields left out when `None`), FM-131 (no matrix product on coordinates, no NaN
 compared), FM-75 (`float64` throughout), FM-207, FM-356.
+
+### 34.10 What the texture's shift left open (#1112)
+
+Fixed by #1112's plan (design session, 2026-12-24), from the Report and the adversarial
+review of #1081.
+
+#### 34.10.1 What was measured (`main` `8e6406be`, `demo-sample` and synthetic frames)
+
+- A plate whose `shift` step had ended `done`, its record then rewritten as before #1043
+  (no `measured_from`, (-48.1, +51.2) µm): the list was written with `offset_um` `None`
+  and D17's line. The walls' value is applied nowhere. A timeline of `plate-to-nis` v10 is
+  refused at the click, and every timeline of v11 is written by code that holds D17.
+- A step left open after its measure (its `GoTo` failed), with the same rewritten record:
+  `Objective shift: already done`, the step closed, the list not corrected. With D24 the
+  next click measured again and the list was moved by the new shift.
+- The target's template spans `2 * HALF_SHARE` of the target's shorter side (D13). With
+  two frames of 512 px, the target at 0.5 µm a pixel: an origin pixel of 0.99 times the
+  target's gave the shift to 0.01 µm, 0.95 and 0.92 left no second match to compare the
+  best with, 0.9 and below no placement at all. Such a run turns the turret and walks
+  every edge before it says so.
+- A grating of 0.95 µm, 600 counts, in the target's frame only, on §34.8.4's scene: with
+  D13's smoothing the shift is 0.10 µm off at a ratio of 2.77, as without the grating;
+  with no smoothing the ratio is 1.07 and there is no shift.
+
+#### 34.10.2 Decisions
+
+- **D24. The recipe takes only a texture's shift.** `_shift_closed` (D9) also refuses a
+  usable `objective-shift` record whose `measured_from` is not `"texture"`, or that does
+  not validate, and the step's `Run` is `rerun_unless_closed`, so a step that restarts
+  measures it again. `Run` gains `not_taken: Callable[[RecipeFacts], str | None] | None =
+  None`, its last field: why the usable record the document holds is not taken, said on the
+  recipe's line while the plugin runs and at the head of the action's outcome. A step that
+  has ended `done` is not opened again: no smc that writes a timeline of the live recipe
+  version writes such a record, and D17 keeps its value out of the list. `version` stays
+  11: the steps and their actions are the same, and a new number would refuse every plate
+  in progress.
+- **D25. The origin's pixel is not finer than the target's.** An origin pixel below
+  `MIN_PIXEL_RATIO = 0.95` of the target's is refused by `objective-shift` before anything
+  turns or moves, and by `texture_shift` before anything is sampled, by one function of
+  `texture.py`. Two objectives of one magnification pass: their calibrations differ by a
+  percent or two (-0.79 % from one day to another at the Ti2-E).
+- **D26. D13's smoothing is held by a test** whose scene has a detail that the target
+  resolves and the origin does not.
+
+#### 34.10.3 Failure modes
+
+FM-125 (the record read as data), FM-236 (what a step that restarts may run again),
+FM-356.
 
 ## 35. A stand whose rows run toward +Y (#1037)
 
