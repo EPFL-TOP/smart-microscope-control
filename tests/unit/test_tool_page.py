@@ -10427,6 +10427,9 @@ def test_the_rail_draws_the_time_left_from_the_kept_run(
         "smc's own work, as timed in the run of 2026-11-01 on this stand. "
         "The time you take is not in it."
     )
+    # The time's line is taller than the bar: 1 px above it keeps the header row's height, which
+    # 3 px did not (m5 §40.1, measured in a browser: 41.1 px against 42.1).
+    assert "align-items: center; margin-top: 1px;" in view.rail.object
 
     # A question: what the step's own work took before it counts, the hour it has waited does not.
     reach(page, "focus-map")

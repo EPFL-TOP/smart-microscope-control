@@ -793,7 +793,9 @@ def _rail_html(
         f'<div class="{RAIL_WORDS_NAME}" title="{html.escape(words)}" '
         f'style="font-size: {LEAD_EM}; white-space: nowrap; overflow: hidden; '
         f'text-overflow: ellipsis;">{html.escape(words)}</div>'
-        '<div style="display: flex; gap: 8px; align-items: center; margin-top: 3px;">'
+        # 1 px, not 3: the time's text is taller than the bar, and at 3 px the rail pushed the
+        # header row from 41.1 to 42.1 px, so every screen moved down (m5 §40.1).
+        '<div style="display: flex; gap: 8px; align-items: center; margin-top: 1px;">'
         f'<div style="display: flex; gap: 2px; flex: 1 1 0; min-width: 0;">{segments}'
         f"</div>{left}</div>"
     )
