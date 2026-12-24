@@ -1317,9 +1317,10 @@ it.
      connected`, and no thread starts.
   4. Otherwise it starts the `connect` activity, whose body:
      - calls `opener()`. An exception becomes the outcome `connect: <Type>:
-       <message on one line>`, kept as text (FM-98). That covers a
+       <message, line for line>`, kept as text (FM-98). That covers a
        `CoreError` from a stand that NIS-Elements holds, and a `ProfileError`
-       for a `[sample]` stand.
+       for a `[sample]` stand. The line breaks are kept (#1102): a stuck MTB's
+       diagnosis ends on PowerShell commands that are pasted as they are.
      - then takes `_lock`. **When the page was closed meanwhile** (`close()`
        gave up waiting for a slow open), it does not keep the facade: it releases
        it outside the lock, and the outcome is `connect: <stand> was opened after

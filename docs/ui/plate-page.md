@@ -77,11 +77,12 @@ page is not stuck.
 
 - **Connect** opens the profile the command names (one PC serves one stand; the demo
   is another `smc ui -p demo` on another port), on the page's worker. It says
-  `connect: <stand> connected, <n> devices`, or why it could not, on one line: a
-  stand that NIS-Elements holds is `connect: CoreError: ...`, and the page stays
-  closed. STOP pressed while it opens halts the stand once it is open, and the line
-  ends `, and halted: STOP was pressed while it connected`. A new stand is never
-  halted: Connect clears the last STOP's note.
+  `connect: <stand> connected, <n> devices`, or why it could not, with the line breaks
+  of the error (a Zeiss stand whose MTB is stuck ends on the PowerShell commands to
+  paste, one a line): a stand that NIS-Elements holds is `connect: CoreError: ...`, and
+  the page stays closed. STOP pressed while it opens halts the stand once it is open,
+  and the line ends `, and halted: STOP was pressed while it connected`. A new stand is
+  never halted: Connect clears the last STOP's note.
 - **Disconnect** releases the stand for another program: `disconnect: <stand>
   released`. It waits, for up to 5 s, for a status read or a STOP that is inside the
   stand, then stops what still moves and unloads the devices, and **switches
