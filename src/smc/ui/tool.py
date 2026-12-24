@@ -11,7 +11,8 @@ activity's name in ``smc.ui.guide`` (a test loads it with Panel and Bokeh barred
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Final, Literal
@@ -59,8 +60,11 @@ __all__ = [
     "RECIPE_LABEL",
     "STAND_STEP",
     "STILL_LINE",
+    "TAB_TITLES",
+    "TIME_NOT_KNOWN",
     "RailPart",
     "RequestCard",
+    "TimeLeft",
     "ToolMode",
     "ToolScreen",
     "ToolState",
@@ -68,12 +72,15 @@ __all__ = [
     "lacks_card",
     "progress_words",
     "rail_parts",
+    "rail_time",
     "rail_words",
     "request_card",
     "short_folder",
     "still_line",
+    "time_left",
     "tool_mode",
     "tool_state",
+    "turn_id",
     "xy_arrows",
 ]
 
@@ -439,15 +446,24 @@ def still_line(running: str | None, offline: frozenset[str]) -> str:
     return STILL_LINE if running is not None and running in offline else ""
 
 
-def progress_words(progress: Progress | None, elapsed_s: float | None) -> str:
+def progress_words(
+    progress: Progress | None, elapsed_s: float | None, left_s: float | None = None
+) -> str:
     """The progress of the activity as words, with the time it has run: ``32 of 109: B3 B3_0037 (1:41 so far)`` (m5 §30.15 D103).
 
     The words change at every tick, which is what shows the operator that smc is working
     where nothing on the picture moves. ``{done} of {total}`` with a total, ``{done}`` without,
     the time alone with no report yet, and nothing when neither is known. The time is minutes
     and seconds, minutes unbounded, and never negative.
+
+    ``left_s`` is the time left at the activity's own pace (m5 §40 D5), said beside the time
+    so far: ``(1:41 so far, about 4:03 left at this pace)``. The caller gives it only for a
+    step whose pace says something (``smc.ui.guide.pace_left_s``).
     """
     since = "" if elapsed_s is None else _clock(elapsed_s) + " so far"
+    if left_s is not None:
+        left = f"about {_clock(left_s)} left at this pace"
+        since = f"{since}, {left}" if since else left
     if progress is None:
         return since
     counted = (
@@ -473,8 +489,7 @@ def rail_words(
     has begun. While the recipe goes, waits or has stopped, the step and its title. On the done
     screen (``done``): a recipe that ended at its last step says ``Done``, one that ended before
     it, a dry run's end, says after which step, so that a dry run never reads as a finished
-    recipe. No time left is said: it needs a measured source the tool does not keep yet (#1143
-    adds it).
+    recipe. No time left is in these words: it is ``rail_time``'s, on the bar's line (m5 §40 D4).
 
     Raises:
         ValueError: ``steps`` is below 1, ``step`` is outside ``1..steps``, or ``done`` is
@@ -510,6 +525,90 @@ def rail_parts(steps: int, step: int | None, *, done: bool) -> tuple[RailPart, .
     parts[: step - 1] = ["done"] * (step - 1)
     parts[step - 1] = "done" if done else "now"
     return tuple(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class TimeLeft:
+    """How long is left of the recipe, from the last finished run's times (m5 §40 D4).
+
+    ``over`` is whether the current step has taken longer than it did then: the words then say
+    ``more than``, and never count down to a zero that does not come.
+    """
+
+    seconds: float
+    over: bool
+
+
+def time_left(
+    steps: Sequence[str], kept: Mapping[str, float], step: int | None, spent_s: float
+) -> TimeLeft:
+    """The seconds left of the recipe of ``steps`` (their keys), from ``kept``, the last finished run's seconds per step.
+
+    What the current step took then, less what it has taken now (never below 0), plus all of
+    the later steps; before the first stamp (``step`` ``None``), all of them. ``step`` is
+    1-based, as the rail's. A step ``kept`` does not name counts 0: the caller uses times only
+    when they name every step (m5 §40 D3).
+    """
+    if step is None:
+        return TimeLeft(sum(kept.get(key, 0.0) for key in steps), False)
+    current = kept.get(steps[step - 1], 0.0)
+    later = sum(kept.get(key, 0.0) for key in steps[step:])
+    return TimeLeft(max(0.0, current - spent_s) + later, spent_s > current)
+
+
+#: What the rail says of the time where no finished run of this recipe is kept on this stand:
+#: the time is not known yet, never a number (m5 §40 D4).
+TIME_NOT_KNOWN: Final = "time left not known yet"
+
+
+def rail_time(left: TimeLeft | None, *, done: bool, wells: int, kept_wells: int) -> str:
+    """The time on the rail's bar line: ``about 4 min left``, ``time left not known yet``, or nothing when done (m5 §40 D4).
+
+    ``left`` is ``None`` when no kept run can be used (D3). The minutes are rounded up, so
+    that a page never says less than there is. ``wells`` are those the operator answered with
+    now (0 while none is) and ``kept_wells`` the last run's: when they differ, or none is
+    answered yet, the last run's count is said, because a scan's time goes with the wells and
+    scaling it would be a guess.
+    """
+    if done:
+        return ""
+    if left is None:
+        return TIME_NOT_KNOWN
+    if left.seconds < 60:
+        words = "longer than the last run" if left.over else "less than 1 min left"
+    else:
+        minutes = math.ceil(left.seconds / 60)
+        if left.seconds < 3600:
+            amount = f"{minutes} min"
+        else:
+            amount = f"{minutes // 60} h {minutes % 60:02d} min"
+        words = f"{'more than' if left.over else 'about'} {amount} left"
+    if wells == 0 or wells != kept_wells:
+        noun = "well" if kept_wells == 1 else "wells"
+        words += f" (last run: {kept_wells} {noun})"
+    return words
+
+
+#: The tab's title in each mode (m5 §40 D7): it follows the chip, so that a tab that is not
+#: looked at says in the browser's tab strip whose turn it is.
+TAB_TITLES: Final[dict[ToolMode, str]] = {
+    "working": "smc: working",
+    "waiting": "smc: waiting for you",
+    "stopped": "smc: stopped",
+    "done": "smc: done",
+}
+
+
+def turn_id(mode: ToolMode, timeline: RecipeTimeline | None) -> str | None:
+    """What names a turn: the timeline's last stamp and ``mode``, the same in every tab; ``None`` with no stamp (m5 §40 D6).
+
+    Two tabs that see the same turn give it the same name, which is how the browser keeps it
+    to one chime (D7). A mode that changes with nothing stamped (a press refused, Live at a
+    question) keeps its name.
+    """
+    if timeline is None or not timeline.events:
+        return None
+    return f"{timeline.events[-1].utc.isoformat()} {mode}"
 
 
 def _check_rail(steps: int, step: int | None, *, done: bool) -> None:

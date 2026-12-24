@@ -295,6 +295,7 @@ __all__ = [
     "orientation_label",
     "orientation_note",
     "orientation_order",
+    "pace_left_s",
     "page_words",
     "plain_default",
     "plan_calibration_frame",
@@ -2463,6 +2464,24 @@ def scan_wait(*, connected: bool, blocked: str | None, plan_usable: bool) -> str
     return blocked
 
 
+def pace_left_s(done: int, total: int, clock: RunClock | None) -> float | None:
+    """The seconds left at the pace between the first report and the latest, or ``None`` when it is not known (m5 §17.10.3, §40 D5).
+
+    The rate is measured **between the first report and the latest**, never from the click:
+    what comes before the first report (the start of a model, the travel to the first field)
+    is not what each of the rest takes. ``None`` until there are two reports a clock tick
+    apart (FM-197: Windows below Python 3.13 ticks every 15.6 ms, so two reports can carry one
+    stamp), and once ``done`` reaches ``total``: never a division by zero, never a negative
+    time.
+    """
+    if clock is None or done >= total:
+        return None
+    first, last = clock.first, clock.last
+    if first is None or last is None or last[1] <= first[1] or last[0] <= first[0]:
+        return None
+    return (total - done) * (last[0] - first[0]) / (last[1] - first[1])
+
+
 def scan_progress_lines(
     done: int,
     total: int,
@@ -2493,14 +2512,8 @@ def scan_progress_lines(
     if running and done < total and not timing_known:
         lines.append(LEFT_NOT_KNOWN_NO_TIMING)
     elif running and done < total:
-        first, last = (None, None) if clock is None else (clock.first, clock.last)
-        if (
-            first is not None
-            and last is not None
-            and last[1] > first[1]
-            and last[0] > first[0]
-        ):
-            left = (total - done) * (last[0] - first[0]) / (last[1] - first[1])
+        left = pace_left_s(done, total, clock)
+        if left is not None:
             lines.append(
                 f"Left about {duration_text(left)} (estimated from the fields so far)"
             )

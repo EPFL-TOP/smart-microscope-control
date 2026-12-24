@@ -15,9 +15,13 @@ from smc.ui.tool import (
     LACKS_WHY_CHOOSE,
     LACKS_WHY_STARTED,
     RECIPE_LABEL,
+    TIME_NOT_KNOWN,
+    TimeLeft,
     lacks_card,
     rail_parts,
+    rail_time,
     rail_words,
+    time_left,
 )
 
 TITLE = "From the plate to the NIS list"
@@ -54,6 +58,95 @@ def test_rail_on_the_done_screen_marks_every_step_done() -> None:
 
     assert words == "Done: 17 of 17 steps"
     assert rail_parts(17, 17, done=True) == ("done",) * 17
+
+
+STEPS = ["stand", "focus", "scan", "export"]
+#: The last finished run's seconds per step.
+KEPT = {"stand": 10.0, "focus": 20.0, "scan": 100.0, "export": 5.0}
+
+
+def test_time_left_is_the_rest_of_this_step_and_the_later_ones() -> None:
+    # 30 s of the scan's 100 are done: 70 of it, then the export's 5.
+    assert time_left(STEPS, KEPT, 3, 30.0) == TimeLeft(75.0, False)
+    assert time_left(STEPS, KEPT, 1, 0.0) == TimeLeft(135.0, False)
+    # The last step has no later one.
+    assert time_left(STEPS, KEPT, 4, 1.0) == TimeLeft(4.0, False)
+    # The current step has taken longer than it did: nothing of it is left, never below 0,
+    # and it is said over.
+    assert time_left(STEPS, KEPT, 3, 130.0) == TimeLeft(5.0, True)
+    # Exactly as long as last time is not over.
+    assert time_left(STEPS, KEPT, 3, 100.0) == TimeLeft(5.0, False)
+
+
+def test_time_left_before_the_first_stamp_is_the_whole_recipe() -> None:
+    assert time_left(STEPS, KEPT, None, 0.0) == TimeLeft(135.0, False)
+    # A step the kept times do not name counts 0.
+    assert time_left([*STEPS, "new"], KEPT, None, 0.0) == TimeLeft(135.0, False)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (0.0, "less than 1 min left"),
+        (59.0, "less than 1 min left"),
+        (60.0, "about 1 min left"),
+        (61.0, "about 2 min left"),
+        (3599.0, "about 60 min left"),
+        (3600.0, "about 1 h 00 min left"),
+        (3900.0, "about 1 h 05 min left"),
+        (3901.0, "about 1 h 06 min left"),
+    ],
+)
+def test_rail_time_words(seconds: float, words: str) -> None:
+    left = TimeLeft(seconds, False)
+
+    assert rail_time(left, done=False, wells=2, kept_wells=2) == words
+
+
+def test_rail_time_past_the_last_runs_time_never_counts_to_zero() -> None:
+    over = TimeLeft(200.0, True)
+    assert rail_time(over, done=False, wells=2, kept_wells=2) == "more than 4 min left"
+    assert rail_time(TimeLeft(4000.0, True), done=False, wells=2, kept_wells=2) == (
+        "more than 1 h 07 min left"
+    )
+    # Less than a minute of it left: no number at all.
+    for seconds in (0.0, 59.0):
+        assert rail_time(
+            TimeLeft(seconds, True), done=False, wells=2, kept_wells=2
+        ) == ("longer than the last run")
+
+
+def test_rail_time_names_the_last_runs_wells_when_they_differ() -> None:
+    left = TimeLeft(300.0, False)
+
+    assert rail_time(left, done=False, wells=3, kept_wells=1) == (
+        "about 5 min left (last run: 1 well)"
+    )
+    assert rail_time(left, done=False, wells=1, kept_wells=3) == (
+        "about 5 min left (last run: 3 wells)"
+    )
+    # None answered yet: the time cannot be for this plate's wells.
+    assert rail_time(left, done=False, wells=0, kept_wells=3) == (
+        "about 5 min left (last run: 3 wells)"
+    )
+    # As many as last time: nothing is added.
+    assert rail_time(left, done=False, wells=3, kept_wells=3) == "about 5 min left"
+    # The note is on the words that have no number too.
+    assert rail_time(TimeLeft(1.0, True), done=False, wells=1, kept_wells=2) == (
+        "longer than the last run (last run: 2 wells)"
+    )
+
+
+def test_rail_time_is_not_known_without_a_kept_run() -> None:
+    words = rail_time(None, done=False, wells=2, kept_wells=0)
+
+    assert words == TIME_NOT_KNOWN == "time left not known yet"
+    assert not any(character.isdigit() for character in words)
+
+
+def test_rail_time_says_nothing_on_the_done_screen() -> None:
+    assert rail_time(TimeLeft(100.0, False), done=True, wells=2, kept_wells=2) == ""
+    assert rail_time(None, done=True, wells=0, kept_wells=0) == ""
 
 
 def test_rail_after_a_dry_run_says_ended_after_its_step() -> None:

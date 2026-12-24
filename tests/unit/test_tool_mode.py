@@ -7,10 +7,13 @@ from the words of a line).
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from smc.plugins.api import Progress
 from smc.recipes.plate_to_nis import ASK_FOCUS_MAP, ASK_PLATE_ON, CONFIRM_PLANE
+from smc.run import RecipeEvent, RecipeTimeline
 from smc.run.document import AskText
 from smc.ui.tool import (
     CHOOSE_AND_CLICK,
@@ -23,12 +26,14 @@ from smc.ui.tool import (
     LABEL_TRY_AGAIN,
     MODE_WORDS,
     STILL_LINE,
+    TAB_TITLES,
     ToolScreen,
     ToolState,
     progress_words,
     request_card,
     still_line,
     tool_mode,
+    turn_id,
 )
 
 SCREENS: tuple[ToolScreen, ...] = (
@@ -204,6 +209,61 @@ def test_progress_words_without_a_report_say_the_time_alone() -> None:
     assert progress_words(None, None) == ""
     done_only = Progress(plugin="cells", done=3, total=9, message="B2")
     assert progress_words(done_only, None) == "3 of 9: B2"
+
+
+def test_progress_words_say_the_time_left_at_this_pace() -> None:
+    # m5 §40 D5: beside the time so far, in the same minutes and seconds.
+    cells = Progress(plugin="cells", done=32, total=109, message="B3 B3_0037")
+
+    assert progress_words(cells, 101.0, 243.6) == (
+        "32 of 109: B3 B3_0037 (1:41 so far, about 4:03 left at this pace)"
+    )
+    # No stamp read yet: the pace alone, with no stray comma.
+    assert progress_words(cells, None, 61.0) == (
+        "32 of 109: B3 B3_0037 (about 1:01 left at this pace)"
+    )
+    # A pace with no report cannot be: the caller has one only from reports.
+    assert progress_words(None, 5.0) == "0:05 so far"
+
+
+def test_turn_id_is_none_without_a_stamp() -> None:
+    empty = RecipeTimeline(recipe="plate-to-nis", version=10, events=())
+
+    assert turn_id("waiting", None) is None
+    assert turn_id("waiting", empty) is None
+
+
+def test_turn_id_changes_with_the_stamp_and_with_the_mode() -> None:
+    def timeline(minute: int) -> RecipeTimeline:
+        return RecipeTimeline(
+            recipe="plate-to-nis",
+            version=10,
+            events=(
+                RecipeEvent(
+                    utc=datetime(2026, 12, 24, 9, minute, tzinfo=timezone.utc),
+                    kind="asked",
+                    step="focus",
+                ),
+            ),
+        )
+
+    first = turn_id("waiting", timeline(1))
+
+    assert first is not None
+    # The same stamp and mode are the same turn, in every tab.
+    assert turn_id("waiting", timeline(1)) == first
+    assert turn_id("waiting", timeline(2)) != first
+    assert turn_id("stopped", timeline(1)) != first
+
+
+def test_the_tabs_titles_are_ascii_and_one_per_mode() -> None:
+    assert TAB_TITLES == {
+        "working": "smc: working",
+        "waiting": "smc: waiting for you",
+        "stopped": "smc: stopped",
+        "done": "smc: done",
+    }
+    assert set(TAB_TITLES) == set(MODE_WORDS)
 
 
 def test_progress_words_never_show_a_negative_time() -> None:
