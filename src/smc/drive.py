@@ -155,7 +155,8 @@ def z_frame_text(z_um: float, frame: ZFrame | None) -> str:
 
     The display reads ``Z - origin`` (#1036), so the operator can compare it
     with the touch screen; a stand whose focus declares no frame prints
-    ``z_text`` unchanged.
+    ``z_text`` unchanged. In doubt the line names the cause (m4 §15.4 D14): a
+    frame that could not be read is not put right by the turn the advice asks for.
     """
     if frame is None:
         return z_text(z_um)
@@ -168,7 +169,8 @@ def z_frame_text(z_um: float, frame: ZFrame | None) -> str:
         return f"Z {um_text(z_um)} µm, absolute; the stand's display: {display}"
     advice = f" {frame.advice}" if frame.advice else ""
     return (
-        f"Z {um_text(z_um)} µm, frame in doubt; the stand's display: {display}. "
+        f"Z {um_text(z_um)} µm, frame in doubt ({frame.cause}); the stand's display: "
+        f"{display}. "
         f"Absolute Z moves are refused.{advice}"
     )
 
@@ -402,7 +404,10 @@ def set_objective(
     disagree. A move back that did not run is ``reached=False`` with the
     layer's own words. With ``ceiling`` (the page's, from the run document's
     registration, m2 §15.7), a new objective that reads the label asked and
-    stands above it is moved down to it, once. Z is read in dry run too when a
+    stands above it is moved down to it, once. While the frame of Z is in doubt
+    the ceiling is not compared (it was recorded in the absolute frame), no Z is
+    sent, and the turn, which is the way out of the doubt, is made and is
+    ``reached=False``, in dry run too (m4 §15.4 D13). Z is read in dry run too when a
     height or a ceiling is in play (a read), so that the dry-run text names
     the heights.
 
@@ -452,9 +457,19 @@ def set_objective(
             )
         return DriveResult(not_restored, reached=False)
     current = turret.current()
+    # After the turn, once, and only for a ceiling that would be compared.
+    frame = None if capped is None else microscope.z_frame()
     if microscope.dry_run:
         return DriveResult(
-            _dry_turn_text(label, current, condenser, lowered=lowered, ceiling=capped)
+            _dry_turn_text(
+                label,
+                current,
+                condenser,
+                lowered=lowered,
+                ceiling=capped,
+                frame=frame,
+            ),
+            reached=frame is None or frame.absolute,
         )
     z_mid = None if zstage is None else _read_z(zstage)
     if z_mid is not None and not math.isfinite(z_mid):
@@ -470,7 +485,12 @@ def set_objective(
         clauses = _z_clause(z_before, z_mid)
     if zstage is not None and ceiling is not None and current == label and not already:
         clause, reached = _ceiling_clause(
-            zstage, ceiling, label, z_mid, decreasing=capped is not None
+            zstage,
+            ceiling,
+            label,
+            z_mid,
+            decreasing=capped is not None,
+            frame=frame,
         )
         clauses += clause
     if autofocus is not None and offset_before is not None:
@@ -522,6 +542,26 @@ def _lowered_clause(
     )
 
 
+def _under(ceiling: TurnCeiling) -> str:
+    """The words that name the ceiling in a turn's text."""
+    return f"the registration's focus under {ceiling.objective!r}"
+
+
+def _in_doubt_clause(ceiling: TurnCeiling, frame: ZFrame | None) -> str | None:
+    """Why the ceiling is not compared while the frame of Z is in doubt; ``None``: it may be.
+
+    The registration's focus was recorded in the absolute frame, 6 mm from the
+    one the Zeiss reads after a power-on: compared, Z read "at or under" it and
+    the cap was skipped without a word (m4 §15.4 D13, FM-361).
+    """
+    if frame is None or frame.absolute:
+        return None
+    return (
+        f"; not checked against {_under(ceiling)}: the frame of Z is in doubt "
+        f"({frame.cause})"
+    )
+
+
 def _ceiling_clause(
     zstage: ZStage,
     ceiling: TurnCeiling,
@@ -529,6 +569,7 @@ def _ceiling_clause(
     z_mid: float | None,
     *,
     decreasing: bool,
+    frame: ZFrame | None,
 ) -> tuple[str, bool]:
     """Cap the new objective at the registration's focus (m2 §15.2 D7); the clause and ``reached``.
 
@@ -536,9 +577,10 @@ def _ceiling_clause(
     profile says Z falls away from it and Z reads above the ceiling. A move
     that fails leaves the objective where ``scan`` would refuse its plane, so
     the turn is not reached; a halt or a stop passes unchanged (FM-64), and the
-    cause is kept as text (FM-98).
+    cause is kept as text (FM-98). ``frame`` is the frame ``z_mid`` was read in:
+    in doubt, nothing is compared or sent, and the turn is not reached.
     """
-    under = f"the registration's focus under {ceiling.objective!r}"
+    under = _under(ceiling)
     if not decreasing:
         return (
             "; not checked against the registration's focus: [safety] "
@@ -547,6 +589,9 @@ def _ceiling_clause(
         )
     if z_mid is None:
         return f"; not checked against {under}: Z could not be read", True
+    in_doubt = _in_doubt_clause(ceiling, frame)
+    if in_doubt is not None:
+        return in_doubt, False
     if z_mid <= ceiling.z_um:
         return f"; at or under {under} ({um_text(ceiling.z_um)} µm)", True
     cause: str | None = None
@@ -622,12 +667,14 @@ def _dry_turn_text(
     *,
     lowered: tuple[float, float] | None = None,
     ceiling: TurnCeiling | None = None,
+    frame: ZFrame | None = None,
 ) -> str:
     """What a turn in dry run would do: the turret's words, and the condenser's when it follows.
 
     ``lowered`` is ``(z_before, height)`` when the layer would lower Z for the
     turn, and ``ceiling`` the registration's focus the drive would cap the new
-    objective at (m2 §15.7); each adds its words to the turn's.
+    objective at (m2 §15.7); each adds its words to the turn's. While ``frame`` is
+    in doubt the ceiling's words are that it is not compared, as after a real turn.
     """
     if lowered is None:
         turn = f"[dry-run] would turn to {label!r}"
@@ -638,9 +685,8 @@ def _dry_turn_text(
             f"µm, turn to {label!r} and bring Z back by the stand's own step"
         )
     if ceiling is not None:
-        turn += (
-            f", no higher than {um_text(ceiling.z_um)} µm (the registration's focus "
-            f"under {ceiling.objective!r})"
+        turn += _in_doubt_clause(ceiling, frame) or (
+            f", no higher than {um_text(ceiling.z_um)} µm ({_under(ceiling)})"
         )
     wanted = None if condenser is None else condenser.for_objective(label)
     if condenser is None or wanted is None:
