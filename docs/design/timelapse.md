@@ -978,7 +978,8 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   with the new fields (`extra="forbid"`, FM-107, intended). `MAX_MARKS` (48, the time-lapse's cap) counts the
   **ticked** marks: the 49th tick, and a click that would place a 49th ticked mark, are refused with
   `TOO_MANY_MARKS`.
-- **D49. Version 3's steps.** Version 2's thirteen, and `proposals` between `map` and `marks`:
+- **D49. Version 3's steps.** Version 2's thirteen, and `proposals` between `map` and `marks` (*`ASK_MARKS`' first line amended
+  by [m5 §41](m5-web-ui.md) D8*):
 
   | # | Key | Title | Actions | Closed when |
   |---|---|---|---|---|
@@ -1007,7 +1008,8 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   `A10` before `B1`), in a well by the mark's number. The sheet (D53) and Next and Previous follow it, and
   `_timelapse_pairs` gives the ticked ones in it: one function that the recipe and the page both import, so that
   the two orders cannot part. Version 2 gave the marks in the order they were placed.
-- **D52. Visited by Next and Previous.** On the marks screen, beside Drive: buttons `Previous` and `Next`, and a
+- **D52. Visited by Next and Previous.** (*Amended by [m5 §41](m5-web-ui.md): the keys, one row with Drive, one status line.*)
+  On the marks screen, beside Drive: buttons `Previous` and `Next`, and a
   line `MARK_AT = "{name}: {i} of {n}, {state}"` (`state` is `to image` or `not to image`). Next goes to the
   mark after the current one in D51's order (the first when none is current), Previous to the one before; at an
   end, nothing moves and the line says `LAST_MARK = "{name} is the last one"` or `FIRST_MARK = "{name} is the first
@@ -1016,7 +1018,8 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   A visit refused (Live, an activity) says why in the line, as Drive's does, and the current mark does not change.
   The keyboard of the owner's note is a follow-up after #1074, which builds `smc.ui.keys.KeyListener` (m5 §36
   D9): `N` and `P` as Next and Previous, `Space` is not used (a focused button takes it); one owner per step.
-- **D53. The sheet of thumbnails.** Under the well's mosaic, a `pn.FlexBox` of one card per mark, in D51's order:
+- **D53. The sheet of thumbnails.** (*Its place and its scroll amended by [m5 §41](m5-web-ui.md) D1: the left column.*)
+  Under the well's mosaic, a `pn.FlexBox` of one card per mark, in D51's order:
   the crop of the well's picture centred on the mark (`smc.ui.marks.thumbnail(grey, canvas, flips, x_um, y_um,
   *, side_um=THUMB_SIDE_UM, out_px=THUMB_PX) -> NDArray[uint8]`, `THUMB_SIDE_UM = 1600` (a 10x field at the Zeiss
   is about 1300 µm), `THUMB_PX = 120`, black past the picture's edge, drawn with the map's flips), the checkbox
