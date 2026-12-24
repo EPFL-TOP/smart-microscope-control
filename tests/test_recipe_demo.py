@@ -66,6 +66,7 @@ from smc.hardware.capabilities import (
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
+from smc.plugins.goto_well import GotoWellPlugin
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.nis_export.format import decode
 from smc.plugins.objective_shift import plugin as shift_plugin
@@ -94,8 +95,10 @@ from smc.recipes.plate_to_nis import (
     CONFIRM_PLANE,
     FOCUS_NOT_LOCKED,
     MAP_AGAIN,
+    SHIFT_AGAIN,
+    SHIFT_NOT_ON_TEXTURE,
 )
-from smc.run import AskText, RecipeEvent, RunDocument, StageStatus
+from smc.run import AskText, RecipeEvent, RunDocument, StageStatus, write_stage
 from smc.run.files import retry_on_permission_error
 from smc.testing import FakeCore
 from smc.ui import session as session_module
@@ -1682,3 +1685,89 @@ def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_the_ob
         if e.step == "shift" and e.action == "objective-shift" and e.kind == "ended"
     ]
     assert runs == ["stopped", "done"]
+
+
+def _age_the_shift(run_doc: Path) -> bool:
+    """Rewrite the document's shift as the code of before #1043 wrote it, the walls' value of session 10; ``False`` without one."""
+    record = RunDocument.load(run_doc).stages.get("objective-shift")
+    if record is None or record.result is None:
+        return False
+    result = {k: v for k, v in record.result.items() if k != "measured_from"}
+    result["shift_xy_um"] = [-48.1, 51.2]
+    write_stage(run_doc, record.model_copy(update={"result": result}))
+    return True
+
+
+def test_a_resumed_plate_whose_shift_was_read_on_the_walls_is_measured_again(
+    make_page: Callable[..., PlatePage],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m3 §34.10 D24: the shift step left open after its measure (here the check after its GoTo
+    # refuses it, a step that ended done is not opened again), its record as the code of before
+    # #1043 wrote it. The restart measures it again instead of taking it as already done, and
+    # says why while it measures, on the line the going screen draws (FM-381).
+    page = make_page(profile=_shifted_profile(tmp_path))
+    aged: list[bool] = []
+    real_goto = GotoWellPlugin.run
+
+    def goto_then_age_the_shift(
+        self: Any, microscope: Any, params: Any, ctx: Any
+    ) -> Any:
+        result = real_goto(self, microscope, params, ctx)
+        if not aged and _age_the_shift(page.run_doc):
+            aged.append(True)
+        return result
+
+    lines: list[str] = []
+    real_shift = shift_plugin.ObjectiveShiftPlugin.run
+
+    def shift_reading_the_line(
+        self: Any, microscope: Any, params: Any, ctx: Any
+    ) -> Any:
+        recipe = page.status().recipe
+        assert recipe is not None
+        lines.append(recipe.text)
+        return real_shift(self, microscope, params, ctx)
+
+    monkeypatch.setattr(GotoWellPlugin, "run", goto_then_age_the_shift)
+    monkeypatch.setattr(
+        shift_plugin.ObjectiveShiftPlugin, "run", shift_reading_the_line
+    )
+    _to_the_lock_at_the_ten(page)
+    _to_b3s_plane(page)
+    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+
+    outcome = _click(page)
+
+    title = f"The shift between {TEN} and {FORTY}"
+    again = SHIFT_AGAIN.format(words=SHIFT_NOT_ON_TEXTURE)
+    assert outcome == f"Run the recipe stopped at {title}: {again}"
+    assert aged == [True]
+    first = RunDocument.load(page.run_doc).stages["objective-shift"]
+
+    # The next press measures again and goes on to the choice; the one after saves the list.
+    assert _click(page) == f"Run the recipe: {ASKS['choice']}"
+    measured = RunDocument.load(page.run_doc).stages["objective-shift"]
+    assert measured.attempt != first.attempt
+    shift = ObjectiveShiftResult.model_validate(measured.result)
+    assert shift.measured_from == "texture"
+    assert shift.shift_xy_um is not None
+    assert math.dist(shift.shift_xy_um, EXPECTED_SHIFT_UM) < 2.0, shift.shift_xy_um
+    said = f"{SHIFT_NOT_ON_TEXTURE}; "
+    head = f"Step 13 of 17, {title}: "
+    assert lines == [
+        f"{head}objective-shift\N{HORIZONTAL ELLIPSIS}",
+        f"{head}{said}objective-shift\N{HORIZONTAL ELLIPSIS}",
+    ]
+    ended = _ended_text(page, "shift", "objective-shift")
+    assert len(ended) == 2
+    assert SHIFT_NOT_ON_TEXTURE not in ended[0]
+    assert ended[1].startswith(said), ended[1]
+
+    outcome = _click(page)
+
+    assert outcome.startswith(DONE), outcome
+    doc = RunDocument.load(page.run_doc)
+    exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
+    assert exported.offset_um == pytest.approx(shift.shift_xy_um)
