@@ -632,12 +632,17 @@ class Safety:
         send the operator to a file with nothing to correct (m4 §15.4 D12,
         FM-155). No frame is read when no limit is declared. Limits that are in
         force at this read were not a moment ago, when the caller asked: the
-        frame's read had failed.
+        frame's read had failed. A stand that declares no frame has no such read
+        to fail, so there the limits are only missing from the drive the caller
+        asked, and the text is the one for a stand with none.
         """
+        unset = "the profile must set [safety] z_soft_limits_um"
         if self.declared_z_soft_limits_um is None:
-            return "the profile must set [safety] z_soft_limits_um"
+            return unset
         frame = self.read_z_frame()
-        if frame is None or frame.absolute:
+        if frame is None:
+            return unset
+        if frame.absolute:
             return (
                 "the frame of Z could not be read a moment ago, so the [safety] "
                 "z_soft_limits_um were not in force: run it again"

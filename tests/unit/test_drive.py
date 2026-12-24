@@ -336,6 +336,13 @@ def test_z_frame_text_without_an_origin_says_not_read() -> None:
         f"Z 14.99 µm, frame in doubt ({cause}); the stand's display: not read. "
         "Absolute Z moves are refused."
     )
+    stack = (
+        f"{cause} ---> System.Exception: inner\r\n   at Zeiss.Call()\r\n   at Main()"
+    )
+    with_stack = ZFrame(False, None, stack, "")
+    assert drive.z_frame_text(14.991, with_stack) == drive.z_frame_text(
+        14.991, in_doubt
+    )
 
 
 _DRY_RUN_CASES: list[tuple[str, Callable[[Microscope], DriveResult], str]] = [

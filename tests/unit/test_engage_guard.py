@@ -319,6 +319,17 @@ def test_the_jump_of_run_1_trips_the_guard_inside_the_settle_window(
         assert stand.microscope.state().moving == ()
 
 
+def test_an_engage_at_a_seen_offset_is_guarded_by_the_z_soft_limits() -> None:
+    # 40 µm up: inside the band (50 µm), past the soft limit (4350 µm).
+    with _stand(_guarded(declared=True), z_um=4330.0) as stand:
+        _see(stand)
+        _jumps_to(stand, 4370.0)
+        with pytest.raises(AutofocusExcursionError) as jumped:
+            stand.af.engage()
+        assert str(jumped.value) == _excursion(4330.0, 4370.0, OUTSIDE, declared=True)
+        assert stand.core.log == [ON, OFF]
+
+
 def test_a_tripped_guard_forgets_the_offset_so_the_next_engage_is_refused() -> None:
     with _stand(_guarded(declared=True)) as stand:
         _see(stand)

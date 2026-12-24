@@ -380,12 +380,15 @@ def test_a_turn_refused_in_doubt_leaves_the_autofocus_as_it_was(tmp_path: Path) 
     assert text.endswith("nothing turned")
 
 
+@pytest.mark.parametrize("height_um", [6100.0, 6300.0], ids=["above", "below"])
 def test_a_frame_lost_between_the_turns_two_checks_still_refuses_the_lowering(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, height_um: float
 ) -> None:
+    # "below": Z reads already under the height, so no Z move meets the layer's gate and
+    # only the turn's second check stands between a frame nobody knows and the turret.
     fake = FakeMTB(focus_um=ABSOLUTE_Z_UM, focus_origin_um=ORIGIN_UM)
     with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
-        lowering = _with_turn_height(m, 6100.0)
+        lowering = _with_turn_height(m, height_um)
         # Frames are counted, not property gets: one read of the frame is several.
         source = lowering._safety._z_frame
         assert source is not None
@@ -401,6 +404,7 @@ def test_a_frame_lost_between_the_turns_two_checks_still_refuses_the_lowering(
     assert frames[0] is not None
     assert frames[0].absolute is True
     assert "GetMeasurementOrigin raised" in text
+    assert "a height in the absolute frame" in text  # the turn's words, not the gate's
     assert "nothing turned" in text
     assert _focus_moves(fake) == []
 

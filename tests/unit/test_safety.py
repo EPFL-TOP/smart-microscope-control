@@ -512,11 +512,14 @@ def test_z_limits_lacking_in_doubt_names_the_frame_and_the_advice() -> None:
     assert silent.z_limits_lacking() == text
 
 
-@pytest.mark.parametrize("frame", [ABSOLUTE, None], ids=["absolute", "none"])
-def test_z_limits_lacking_with_limits_in_force_says_to_run_it_again(
-    frame: ZFrame | None,
-) -> None:
-    safety, _ = _framed(frame)
+def test_z_limits_lacking_on_a_stand_with_no_frame_blames_no_frame_read() -> None:
+    # The drive the caller asked has no limits and no frame was ever read (FM-155).
+    safety, _ = _framed(None)
+    assert safety.z_limits_lacking() == "the profile must set [safety] z_soft_limits_um"
+
+
+def test_z_limits_lacking_with_limits_in_force_says_to_run_it_again() -> None:
+    safety, _ = _framed(ABSOLUTE)
     assert safety.z_limits_lacking() == (
         "the frame of Z could not be read a moment ago, so the [safety] "
         "z_soft_limits_um were not in force: run it again"

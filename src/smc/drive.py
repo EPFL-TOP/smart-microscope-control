@@ -150,6 +150,17 @@ def z_text(z_um: float) -> str:
     return f"Z {um_text(z_um)} µm"
 
 
+def _cause(frame: ZFrame) -> str:
+    """Why the frame is in doubt, on one line, without a vendor's stack.
+
+    The cause of a frame that could not be read holds the exception's text, and
+    .NET's may put each inner exception after `` ---> `` and then the stack: in
+    the middle of a line, it would push Z off the console (FM-98).
+    """
+    first = next((line for line in frame.cause.splitlines() if line.strip()), "")
+    return first.split(" ---> ")[0].strip()
+
+
 def z_frame_text(z_um: float, frame: ZFrame | None) -> str:
     """``smc z get``'s line: Z, its frame and the stand's own display (m4 §15.2 D7).
 
@@ -169,7 +180,7 @@ def z_frame_text(z_um: float, frame: ZFrame | None) -> str:
         return f"Z {um_text(z_um)} µm, absolute; the stand's display: {display}"
     advice = f" {frame.advice}" if frame.advice else ""
     return (
-        f"Z {um_text(z_um)} µm, frame in doubt ({frame.cause}); the stand's display: "
+        f"Z {um_text(z_um)} µm, frame in doubt ({_cause(frame)}); the stand's display: "
         f"{display}. "
         f"Absolute Z moves are refused.{advice}"
     )
@@ -558,7 +569,7 @@ def _in_doubt_clause(ceiling: TurnCeiling, frame: ZFrame | None) -> str | None:
         return None
     return (
         f"; not checked against {_under(ceiling)}: the frame of Z is in doubt "
-        f"({frame.cause})"
+        f"({_cause(frame)})"
     )
 
 
