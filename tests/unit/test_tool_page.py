@@ -10617,6 +10617,44 @@ def test_a_question_after_work_is_one_turn_and_none_while_it_holds(
     assert body == rail(view)[0]
 
 
+def test_the_end_of_the_recipe_after_work_is_one_turn(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _with_line(
+        page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(1, "The stand")
+    )
+    view = shown(page)
+    written = _turns(view)
+
+    finish(page)
+    say.update(running=None, recipe=None)
+    update(view)
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert [turn[1] for turn in written] == ["smc: done"]
+
+
+def test_a_step_cut_off_by_a_dead_process_does_not_count_the_hours_since(
+    page: PlatePage,
+) -> None:
+    # The service restarted in the middle of the scan hours ago: the page is not going, and
+    # the time since the last stamp is not work (m5 §40 D1).
+    _keep(page)
+    reach(page, "map")
+    hours_ago = datetime.now(timezone.utc) - timedelta(hours=3)
+    stamp(page, "started", "map", utc=hours_ago)
+    stamp(page, "started", "map", "scan", utc=hours_ago)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    later = 600.0 * (len(KEYS) - KEYS.index("map") - 1)
+    words, _ = time_of(view)
+    assert words == f"{_minutes_left(600.0 + later)} (last run: 2 wells)"
+
+
 def test_two_tabs_give_one_turn_the_same_identity(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

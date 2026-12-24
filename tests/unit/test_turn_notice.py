@@ -7,6 +7,8 @@ keep: claim before it plays, and nothing left listening when the component goes.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from smc.ui.turn import TurnNotice
@@ -45,7 +47,13 @@ def test_the_browser_side_claims_before_it_plays_and_removes_its_listener() -> N
     assert esm.index('model.on("remove"') < esm.rindex(
         'document.removeEventListener("click", onFirstClick, true)'
     )
-    # The two notes, the one tag that makes a later notification take the place of the last.
+    # The two notes, the one tag that makes a later notification take the place of the last,
+    # which alerts again only when it is told to.
     assert "[660, 880]" in esm
-    assert 'tag: "smc-turn"' in esm
+    assert 'tag: "smc-turn", renotify: true' in esm
     assert "document.title = model.page_title" in esm
+    # What the server writes is listened to, or nothing is heard and the title stays.
+    assert 'model.on("turn", onTurn)' in esm
+    assert 'model.on("page_title", setTitle)' in esm
+    # A claim already made is refused: the second tab says no.
+    assert re.search(r"getItem\(key\) === identity\) \{\s*return false;", esm)

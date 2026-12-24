@@ -107,7 +107,9 @@ export function render({ model, el }) {
           return;
         }
         try {
-          new Notification(heading, { body: body, tag: "smc-turn" });
+          // One tag, so that a later one takes the place of the last; renotify, so that it
+          // alerts again while the last is still there (the Notifications spec's default is not).
+          new Notification(heading, { body: body, tag: "smc-turn", renotify: true });
         } catch (error) {
           // a browser that only notifies from a service worker: the title and the sound stay
         }

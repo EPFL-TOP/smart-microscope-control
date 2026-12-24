@@ -96,6 +96,27 @@ def test_a_file_that_cannot_be_read_is_refused_with_its_reason(tmp_path: Path) -
         read(tmp_path)
 
 
+def test_a_file_held_for_a_moment_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A scanner or a sync client holds the file for a moment (Windows, FM-24): it is read again,
+    # never said to be unusable.
+    path = keep_times(times(), root=tmp_path)
+    real = Path.read_bytes
+    refused: list[Path] = []
+
+    def held(self: Path) -> bytes:
+        if self == path and not refused:
+            refused.append(self)
+            raise PermissionError(13, "held by a scanner")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", held)
+
+    assert read(tmp_path) == times()
+    assert refused == [path]
+
+
 def test_a_file_of_another_stand_is_refused(tmp_path: Path) -> None:
     other = keep_times(times(profile="zeiss-observer"), root=tmp_path)
     mine = kept_path(tmp_path, "recipe-times", "nikon-ti2e", "plate-to-nis")

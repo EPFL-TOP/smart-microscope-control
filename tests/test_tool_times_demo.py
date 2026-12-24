@@ -256,6 +256,24 @@ def test_a_run_with_a_dry_runs_record_keeps_no_time(
     assert not _store("demo").exists()
 
 
+def test_a_run_whose_document_cannot_be_read_keeps_no_time(
+    closed_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The session answers an unreadable document with an empty one, which holds no dry run's
+    # record: nothing says the run was a stand's, so no time is kept (FM-24).
+    page = closed_page()
+    _finished(page)
+    monkeypatch.setattr(
+        page.session,
+        "document",
+        lambda: (RunDocument.new(), "held by a sync client"),
+    )
+
+    _done(page)
+
+    assert not _store("demo").exists()
+
+
 def test_a_store_that_cannot_be_written_leaves_the_recipe_done(
     closed_page: Callable[..., PlatePage],
     tmp_path: Path,
