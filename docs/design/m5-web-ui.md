@@ -52,7 +52,8 @@
   first keys) fixed by #1074's plan (§36, 2026-12-18); the shift's two frames overlaid before the list is saved (a
   second view of the choice screen's right half, a colour picture in the image view, the measure's own rendering) fixed by
   #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22);
-  the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24).
+  the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24);
+  the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -17315,3 +17316,257 @@ class TurnNotice(pn.custom.JSComponent):
 **Not verified (for the owner, at the rehearsal of #1071)**: whether the chime is heard from the bench and is not a nuisance at the
 short steps between two questions; a real notification in the stand's browser on Windows; and the first real time left, which needs
 one finished run on that stand.
+
+## 41. The cell model's classes on the editor's 40x frame, corrected by the user (#1075)
+
+Fixed by #1075's plan (design session, 2026-12-24). The owner, 2026-12-16: "with also the model that says the type of cells, so
+that the user can correct the labels". It fills §36 D16 and amends §36 D9 (two keys). **Merging this section decides it.** Read
+first what a click does and when (D4), what is written, the frame's own pixels included (D6), and that no class changes the list
+(D8). It changes no recipe, no step, no question and no selector.
+
+### 41.1 What was measured (2026-12-24, planning #1075)
+
+On `main` `9e383ac6`, on an Apple laptop, with throwaway scripts and one throwaway prototype of the page, reverted.
+
+- **The model on real 40x frames of the Ti2-E's camera** (40 frames drawn at random from the 1544 of the C4 dataset of
+  2026-11-24, 1412 x 1412 `uint16`, torch 2.13 on the CPU): resolving the model 4.2 s the first time in a process and 0.27 s
+  again; a frame 0.46 s for the first, then 0.33 s at the median and 0.34 s at most. 211 detections after the suppression inside a
+  frame: 124 `single`, 48 `debris`, 39 `doublet`; 0 to 18 a frame, 4 frames with none. A box's side is 99 px (27 um) at the
+  median, 39 to 234. Whether the classes are right was not looked at (#342). **On the stand's PC a frame took 0.84 s**
+  (session 7, #686), so the classes come after the image there, and a user at one field a second goes faster than the model.
+- **A model that is not there** is refused by `resolve_model` with a sentence that says what to do: no weights, no torch. With
+  `SMC_MODEL_SERVER` set and nobody listening it does **not** refuse: the check says so and each call raises `ServedError`.
+- **Keeping a frame**: its TIFF is 3 987 744 bytes, encoded and written to the laptop's disk in 1.1 ms; its digest 1.2 ms. A
+  share was not measured.
+- **The room.** One row under the 40x frame (two buttons of 86 px and a line of text) stands at y 734 to 765 of 800 and 554 to 585
+  of 620, with the frame's box as high as today (650 and 470 px): the lines that take that place on the choice screen are empty
+  in the editor. The left column has no room at 620 px (§39: its last row ends at 615).
+- **The colours of `CLASS_COLOURS` do not read here**: gold on the light grey of a bright-field frame is hardly legible, and its red
+  is near the overlap's.
+- **On `demo-sample`** with the dark cells of `/ui-check`, the blob detector finds nothing on a 40x frame, and one or two boxes, on
+  the cells, when it is given the frame inverted (20 frames; 5 ms each).
+
+### 41.2 Decisions
+
+- **D1. The model runs beside the editor, on the latest frame only.** `FrameProposer` (new, `smc.plugins.cells.propose`) has one
+  daemon thread and holds one frame: a newer one takes the place of the one waiting, and an answer for a frame that is no longer
+  the latest is dropped. The session gives it each frame a visit, an edit or *Take again* took, after the visit is kept; never a
+  Live frame. `put` takes a lock for an assignment and returns, so the image, the keys and the moves wait for nothing. The thread
+  touches no device. A field passed before its classes came has none; `P` or `T` asks again.
+- **D2. Which model.** The one `cells` runs with its own defaults: `resolve_model(CellsParams(), ...)`, so `cell-classes-v2`, here
+  or on the model server (`inference.md` §5, §8), and `suppress_in_frame` after it. It is resolved on the thread at the first
+  frame, and again only when a frame has another shape or pixel size. No choice of a model on the page (#600).
+- **D3. A model that does not answer is one line.** A model that cannot be resolved ends the proposer; a call that fails is said for
+  that frame and the next frame is tried, until `LIVE_MAX_FAILED_IN_ROW` failures in a row end it. The line under the frame then
+  reads `No classes: {reason}`, on one line of at most `CELLS_REASON_CHARS = 200` characters, and the editor works as in §36.
+  *Look at the fields at the 40x* starts it again. It also ends, and lets go of the model, at Disconnect, on a new plate and when the
+  page closes; none of the three waits for a call in flight. Leaving the editor does not end it: another tab may be in it.
+- **D4. The clicks: a mode, `Cells`.** A click in the 40x frame moves the stage (§36 D8), so a click that misses a cell by a few
+  pixels must not. `C` (or *Cells (C)*) turns the mode on and off, per view (FM-151); it is off when the editor opens and stays on
+  from field to field. In the mode:
+  - a click on a cell gives it the **next class**, in the model's order, then *not a cell*, then the first again; where boxes lie
+    over each other, the smallest one under the click;
+  - a click off every cell **adds one**, of the first class. The same clicks change it, and past the last class it is taken away;
+  - `N`, `P`, `T`, `L`, `V` and `Escape` do what they do; **`D`, `A`, the arrows, `Z` and `Y` are refused** with `CELLS_MODE_ON`: they
+    edit the field, and here they would be read as the cell's.
+
+  A cell's own undo is the click that goes round. Clicks are refused, in words, while a field's activity goes (`BUSY`), under Live, on
+  Live's last frame, on a point that is not a field, and before the classes of the frame are there.
+- **D5. `V`: all right.** *All right (V)*, in the mode or not, says that every class of this frame **as shown** is right, a frame with
+  no cell included. A later change of that frame takes it back (the rule of `OutputChecked`, `analysis.md` §2.11), and the line
+  says `not checked`. It does not go to the next field.
+- **D6. What is written: `RunDocument.cells_checks`**, one `CellsCheck` a frame, at the first change or `V` and at each one after.
+  **A proposal that nobody touched is not written**: it is no judgement. A check holds where the frame was taken (field, well, stage
+  position, channel, time), which model proposed (name, identity, place, threshold, overlap, seconds, classes), what it proposed,
+  **every change in the order made**, and when `V` was pressed. A cell is an index, the proposed ones first, then the added ones,
+  never given twice; an added cell is a **point**, not a box: the user gave no box.
+  - **The frame's pixels are kept with the first change**, as `cells/checked/<token>.tif` in the run folder, with their digest. The
+    editor's frames are not kept otherwise, the stage will not take the same one again, and a label without its pixels trains
+    nothing. One file of about 4 MB a frame judged.
+  - A field visited again has a new frame, a new proposal and a check of its own. The older one stays, and the line says
+    `checked before on another frame`. *Choose again* (§36 D14) removes no check.
+  - The list's proposal is named by its `(plugin, attempt)`, as `FieldEdits` does. No person is named.
+
+  Where the labels go from there, their format for training and their export are #1076's, after its ADR.
+- **D7. One writer.** A change is written under the session's `_lock`, refused while any activity but Live goes, with the document read
+  fresh, as the marks are (`_write_marks`); the frame's file is written before, outside the lock, and removed when the document
+  cannot be written. A change that was not written is not shown.
+- **D8. The classes change nothing else.** Not the list, not the cells each field holds, not the density and not Save.
+- **D9. What is drawn.** Each cell is a box over the frame with its class and score (`single 0.93`), `single (you)` once the user gave
+  the class, `not a cell` in `NOT_A_CELL_COLOUR`. An added cell is drawn and clicked as a square with the median side of the
+  frame's proposed boxes, `ADDED_CELL_UM = 25` without any (100 px when the pixel size is unknown). The colours are
+  `CELL_COLOURS`, by the class's place in the model's order, chosen for a light frame and apart from the editor's red and orange. When
+  the classes come or change, only the boxes are sent to the browser, never the picture again (`ImageView.set_boxes`).
+- **D10. The row under the frame**: *Cells (C)* (pressed in the mode), *All right (V)*, and one line:
+  - `Looking for the cells`, then `No classes: ...` or `7 cells: 5 single, 1 doublet, 1 debris (the model's, 0.84 s after the image)`;
+    `2 changed by you`; `checked` or `not checked`;
+  - in the mode it ends with `A click on a cell changes its class; off every cell it adds one`.
+
+  *After the image* is from the frame taken to the answer, both on the server. It is hidden outside the editor.
+- **D11. `/ui-check`.** The server of the dark cells serves a fake model server too: `FakeModelServer` with a detector that gives
+  the inverted frame to the blob detector and labels what it finds, so that the real client, thread and page are walked with no
+  torch. A state `tool-edit-cells` follows `tool-edit`: the classes drawn, `C`, a click on a cell, a click off it, `V`. It says the line,
+  the time from the image to the boxes in the browser, and that the frame's title did not change (no move).
+
+### 41.3 Interface
+
+```python
+# smc/run/document.py (additive); all frozen, extra="forbid", allow_inf_nan=False
+class CheckedCell(BaseModel):
+    box_px: tuple[float, float, float, float]  # row0, col0, row1, col1, as Cell.box_px
+    label: str
+    score: float
+
+
+class CellChange(BaseModel):
+    cell: int  # 0.. the proposed cells, then the added ones in the order added
+    to: str | None  # a class; None: not a cell, or an added cell taken away
+    at_px: tuple[float, float] | None = None  # row, col: the change that adds a cell
+    utc: AwareDatetime
+
+
+class CellLabel(BaseModel):
+    cell: int
+    label: str | None  # as shown now; None: not a cell
+    by_user: bool
+    box_px: tuple[float, float, float, float] | None  # None: an added cell
+    at_px: tuple[float, float]  # the box's middle, or the point
+
+
+class CellsCheck(BaseModel):
+    field: str
+    well: str
+    proposal: ReadRecord
+    taken_utc: AwareDatetime
+    stage_um: tuple[float, float]
+    pixel_size_um: float  # 0: unknown
+    image_shape_px: tuple[int, int]
+    channel: str | None
+    frame: str  # relative to the run folder; the check's key
+    frame_sha256: str  # store.frame_digest
+    model: str
+    identity: str
+    runs_on: str
+    device: str
+    score_threshold: float
+    max_overlap: float
+    seconds: float
+    classes: tuple[str, ...]
+    proposed: tuple[CheckedCell, ...]
+    changes: tuple[CellChange, ...] = ()
+    accepted_utc: AwareDatetime | None = None
+
+    def labels(
+        self,
+    ) -> tuple[CellLabel, ...]: ...  # an added cell taken away is left out
+
+
+# RunDocument.cells_checks: tuple[CellsCheck, ...] = (), omitted from the file when empty
+def write_cells_check(path: Path, check: CellsCheck) -> RunDocument: ...
+```
+
+```python
+# smc/plugins/cells/propose.py (new)
+CHECKED_FOLDER: Final = "cells/checked"
+
+
+@dataclass(frozen=True, slots=True)
+class FrameProposal:
+    number: int  # the frame's
+    state: Literal["looking", "done", "failed"]
+    problem: str = ""
+    model: str = ""
+    identity: str = ""
+    runs_on: str = ""
+    device: str = ""
+    classes: tuple[str, ...] = ()
+    cells: tuple[Detection, ...] = ()  # after suppress_in_frame
+    seconds: float = 0.0  # the call
+    after_s: float = 0.0  # from put to the answer
+
+
+class FrameProposer:
+    def __init__(self, params: CellsParams) -> None: ...
+    def start(self) -> FrameProposer: ...  # the thread "smc-field-cells"
+    def put(
+        self, number: int, image: npt.NDArray[Any], *, pixel_size_um: float
+    ) -> None: ...
+    def proposal(self) -> FrameProposal | None: ...  # the latest frame's
+    @property
+    def ended(self) -> bool: ...  # D3: it takes no frame any more
+    def close(self) -> None: ...  # never waits
+    def wait_ended(self, timeout_s: float) -> bool: ...  # a test's check (FM-44)
+```
+
+```python
+# smc/ui/field_cells.py (new; pure, no Panel)
+@dataclass(frozen=True, slots=True)
+class FieldCells:
+    proposal: FrameProposal
+    check: CellsCheck | None  # None: nothing judged on this frame
+    before: bool  # another frame of this field was judged
+
+
+@dataclass(frozen=True, slots=True)
+class ShownCell:
+    cell: int
+    label: str | None
+    score: float | None
+    by_user: bool
+    box_px: tuple[float, float, float, float]
+
+
+def shown_cells(
+    cells: FieldCells, *, pixel_size_um: float
+) -> tuple[ShownCell, ...]: ...
+def cell_at(shown: Sequence[ShownCell], row: float, col: float) -> int | None: ...
+def next_label(
+    label: str | None, classes: Sequence[str], *, added: bool
+) -> str | None: ...
+def cell_boxes(
+    shown: Sequence[ShownCell], classes: Sequence[str]
+) -> tuple[Box, ...]: ...
+def cells_line(cells: FieldCells | None, *, mode: bool) -> str: ...
+
+
+# smc/ui/field_editor.py: EDIT_KEYS gains "c": "cells" and "v": "accept"; CELLS_LABEL, ACCEPT_LABEL, CELLS_MODE_ON
+
+
+# smc/ui/image_view.py: the boxes alone, at the scale of the last show
+def set_boxes(self, boxes: Sequence[Box]) -> None: ...
+
+
+# smc/ui/session.py: StandSession, forwarded by PlatePage; a str is the refusal in words, "" when it was written
+def start_cells(self) -> None: ...
+def field_cells(self) -> FieldCells | None: ...
+def click_cell(self, row: float, col: float, *, frame_number: int) -> str: ...
+def accept_cells(self, *, frame_number: int) -> str: ...
+```
+
+`frame_number` is the frame the view shows: a click or a `V` for a frame that is no longer the visit's is refused
+(`FRAME_CHANGED`), so a tab never labels the frame another tab moved to.
+
+### 41.4 Tests
+
+- **The document**: a file with no check is byte for byte as before; each shape refused (a class the model has not, an index out of
+  turn, a point on a change that adds nothing); `labels()` after a round of changes, an added cell taken away and its index not
+  given again; `write_cells_check` replaces the check of its frame and keeps everything else.
+- **The proposer**: `put` returns while the detector is held; the frame waiting is replaced; a late answer is dropped; each failure of
+  D3, the count reset by a success; `close` with a call in flight. Threads meet on events (FM-44).
+- **The pure part**: the round of classes for a proposed and an added cell, the smallest box under a click, every line of D10.
+- **The session**: the frame's file and its digest, one file a frame; each refusal of D4 and D7 writes nothing and moves nothing; a
+  document that cannot be written leaves no file; *Choose again* keeps the checks; a Live frame is never put.
+- **The tool page**: the mode per view; a click in the mode never reaches `recentre_field`, and out of it always does; the refused keys;
+  the picture's source untouched when the classes come.
+- **On the demo stand**, with the fake model server: the walk to a corrected and an accepted field, the document read back, a server
+  that is absent, and the next field reached while the model is held.
+
+### 41.5 What this does not do
+
+- No label for training, no export, no list of what was labelled (#1076), no journal (#1077), no review of a finished run (#725).
+- No box drawn or corrected by hand, no class that the model does not have, and no name typed.
+- No classes on a Live frame, on the well's picture or on the choice screen, and no detection of the fields ahead of the user.
+- No model better than the one there is: its classes on these frames are unmeasured (#342), which is why they are a proposal.
+
+**Not verified (for the owner, at the Ti2-E, Refs #198, #342)**: whether the classes are worth correcting; their time on the stand's PC,
+and whether a local model slows the page while it runs; whether the class names read over a real frame at 620 px.
