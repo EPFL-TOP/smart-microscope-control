@@ -79,6 +79,7 @@ from smc.data.draw import UNPLACED_GREY, canvas_of, outline_of
 from smc.plugins.fields_edit.algorithm import FieldProblem, field_problems
 from smc.plugins.fields_edit.plugin import FieldsEditPlugin, proposal_bounds
 from smc.plugins.geometry import Matrix2
+from smc.plugins.kept_times import RecipeTimes
 from smc.plugins.nis_export.plugin import offset_for
 from smc.plugins.slots import (
     NisExportResult,
@@ -95,6 +96,7 @@ from smc.recipes.plate_to_timelapse import (
     timelapse_companion,
     timelapse_notes,
 )
+from smc.recipes.times import smc_seconds, wells_answered
 from smc.run import Mark, RunDocument, StageRecord, StageStatus, ordered_marks
 from smc.run.document import AskText, RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
@@ -157,6 +159,7 @@ from smc.ui.guide import (
     CondenserFollow,
     condenser_outcome,
     files_html,
+    pace_left_s,
     run_file_line,
     well_label,
     well_under,
@@ -233,6 +236,7 @@ from smc.ui.tool import (
     MODE_WORDS,
     OPEN_THE_BENCH,
     RECIPE_LABEL,
+    TAB_TITLES,
     RailPart,
     RequestCard,
     ToolMode,
@@ -241,14 +245,18 @@ from smc.ui.tool import (
     lacks_card,
     progress_words,
     rail_parts,
+    rail_time,
     rail_words,
     request_card,
     short_folder,
     still_line,
+    time_left,
     tool_mode,
     tool_state,
+    turn_id,
     xy_arrows,
 )
+from smc.ui.turn import TurnNotice
 from smc.ui.well_choice import (
     BAND_COLOUR,
     BAND_STEP_UM,
@@ -736,6 +744,14 @@ STATE_PANEL_NAME = "smc-tool-state-panel"
 #: which ``/ui-check`` reads as ``rail:`` (a host's own text is empty: the words are in its shadow root).
 RAIL_NAME = "smc-tool-rail"
 RAIL_WORDS_NAME = "smc-tool-rail-words"
+#: The class of the time on the rail's bar line (m5 §40 D4), which ``/ui-check`` reads as
+#: ``rail time:``; the done screen draws none.
+RAIL_TIME_NAME = "smc-tool-rail-time"
+#: What the element's ``title`` says of the time: what was timed, when, and what is not in it.
+RAIL_TIME_TITLE = (
+    "smc's own work, as timed in the run of {date} on this stand. "
+    "The time you take is not in it."
+)
 #: The margin of each line of the card and of the working panel, ``(vertical, horizontal)`` px.
 CARD_LINE_MARGIN = (2, 10)
 
@@ -745,13 +761,20 @@ def _rail_styles() -> dict[str, str]:
     return {"overflow": "hidden", "color": NEUTRAL}
 
 
-def _rail_html(words: str, parts: Sequence[RailPart], current: str) -> str:
-    """The rail's markup: its words on one line, whole in the element's ``title`` where the ellipsis cuts them, and under them one segment for each step (m5 §38 D2).
+def _rail_html(
+    words: str,
+    parts: Sequence[RailPart],
+    current: str,
+    time_words: str = "",
+    time_title: str = "",
+) -> str:
+    """The rail's markup: its words on one line, whole in the element's ``title`` where the ellipsis cuts them, and under them one segment for each step (m5 §38 D2), with the time left to the right of the bar (m5 §40 D4).
 
     A done step is drawn in the done colour, the current one in ``current`` (the chip's colour),
     and a step not reached in ``RAIL_LEFT``. The words are escaped, never markup (FM-139): a
     recipe's step title is a recipe author's text. Every style is written out at every draw, so
     that a segment that goes from ``now`` to ``done`` changes its colour with ``TRANSITION``.
+    No ``time_words`` (the done screen) draws no element for them, and the bar has the line.
     """
     colours = {"done": MODE_LOOK["done"][0], "now": current, "left": RAIL_LEFT}
     segments = "".join(
@@ -759,11 +782,22 @@ def _rail_html(words: str, parts: Sequence[RailPart], current: str) -> str:
         f'background-color: {colours[part]}; transition: {TRANSITION};"></span>'
         for part in parts
     )
+    titled = f' title="{html.escape(time_title)}"' if time_title else ""
+    left = (
+        f'<span class="{RAIL_TIME_NAME}"{titled} style="font-size: {SMALL_EM}; '
+        f'color: {QUIET}; white-space: nowrap;">{html.escape(time_words)}</span>'
+        if time_words
+        else ""
+    )
     return (
         f'<div class="{RAIL_WORDS_NAME}" title="{html.escape(words)}" '
         f'style="font-size: {LEAD_EM}; white-space: nowrap; overflow: hidden; '
         f'text-overflow: ellipsis;">{html.escape(words)}</div>'
-        f'<div style="display: flex; gap: 2px; margin-top: 3px;">{segments}</div>'
+        # 1 px, not 3: the time's text is taller than the bar, and at 3 px the rail pushed the
+        # header row from 41.1 to 42.1 px, so every screen moved down (m5 §40.1).
+        '<div style="display: flex; gap: 8px; align-items: center; margin-top: 1px;">'
+        f'<div style="display: flex; gap: 2px; flex: 1 1 0; min-width: 0;">{segments}'
+        f"</div>{left}</div>"
     )
 
 
@@ -1189,6 +1223,15 @@ class ToolView:
         self.state: ToolState | None = None
         self._status: PageStatus | None = None
         self._timeline: RecipeTimeline | None = None
+        #: The last finished run's times of the recipe this view follows, read at the last
+        #: refresh, never at a tick (m5 §40 D3, FM-145); ``None`` when none can be used.
+        self._kept: RecipeTimes | None = None
+        #: What this view drew last as ``tool_mode`` without the halt, and the identity of the
+        #: last mode that was not ``working``: the two facts a turn is told from (m5 §40 D6).
+        self._last_mode: ToolMode | None = None
+        self._rested: str | None = None
+        #: The browser's half of *your turn*: the tab's title, the sound and the notification.
+        self.turn_notice = TurnNotice()
         self._view: PlateView | None = None
         self._seen: tuple[Any, ...] | None = None
         self._seen_frame: int | None = None
@@ -1996,6 +2039,8 @@ class ToolView:
             self.message,
             # Hidden: the keys' listener on the page's document (m5 §36.2 D9).
             self.keys,
+            # Hidden: the tab's title, the sound and the notification (m5 §40 D7).
+            self.turn_notice,
             # ``min_width=0``: Panel sums the children's fixed widths into a row's minimum, the
             # two hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, and
             # that 1360 px made every screen wider than the stand's 1280 px window (#1072, F1,
@@ -4470,6 +4515,8 @@ class ToolView:
             page.preset,
             # A new stamp of the timeline moves the recipe's line with it.
             status.recipe,
+            # Any tab's choice of recipe: the times kept are of one recipe (m5 §40 D3).
+            page.recipe_for(None),
             status.connected,
             # Any tab's new plate (#858): every tab draws the new document and forgets the last.
             page.run_doc,
@@ -4493,6 +4540,10 @@ class ToolView:
         self._run_doc = self.page.run_doc
         self._press = None
         self._lock_press = None
+        # A turn is one run's: the next document's first screen is no turn of the last one's.
+        self._kept = None
+        self._last_mode = None
+        self._rested = None
         # The last plate's notes are not the next one's, even if its document cannot be read.
         self._done_notes = ()
         self._companion = None
@@ -4592,6 +4643,9 @@ class ToolView:
             self._unreadable = ""
             section = self.page.session.profile.recipe
             recipe = self.page.recipe_for(doc.recipe)
+            self._kept = (
+                None if recipe is None else self.page.session.recipe_times(recipe)
+            )
             if recipe is not None and recipe.name == PLATE_TO_TIMELAPSE.name:
                 # The time-lapse writes no list: its end says where it is and what it assumed.
                 self._done_notes = timelapse_notes(doc)
@@ -4952,7 +5006,7 @@ class ToolView:
         mode = tool_mode(state, halted=status.halted)
         self.mode_chip.object = MODE_WORDS[mode]
         self.mode_chip.styles = _chip_styles(mode)
-        self._draw_rail(status, state, mode)
+        self._draw_turn(state, mode, self._draw_rail(status, state, mode))
         screen = state.screen
         asked, text = self._asked()
         if self._lacks:
@@ -4980,17 +5034,49 @@ class ToolView:
                 if progress is None or not progress.total
                 else round(100 * progress.done / progress.total)
             )
+            # A step that does not move the stand has a pace of its own, and a scan inside a
+            # well says nothing of the travel between two (m5 §40 D5, §17.10.3).
+            left_s = (
+                pace_left_s(progress.done, progress.total, status.clock)
+                if progress is not None
+                and progress.total
+                and status.running in self._offline
+                else None
+            )
             left.show_work(
                 _without_the_step_count(status.recipe)
                 if status.recipe is not None
                 else "Going on\N{HORIZONTAL ELLIPSIS}",
                 still_line(status.running, self._offline),
                 percent,
-                progress_words(progress, self._elapsed_s()),
+                progress_words(progress, self._elapsed_s(), left_s),
             )
         else:
             left.hide()
         other.hide()
+
+    def _draw_turn(self, state: ToolState, mode: ToolMode, words: str) -> None:
+        """The tab's title, and a turn when this tab saw smc stop working (m5 §40 D6, D7).
+
+        A turn is told from the mode without the halt, so that a STOP is a turn once the step
+        has ended, not at the press and again at the end. ``turn`` is written at a turn only,
+        and the same identity in every tab (the browser hears each once, D7). Every mode that
+        is not ``working`` is remembered, so that a press refused with nothing stamped, or Live
+        started and ended at a question, is no turn. A document that cannot be read tells none:
+        the state drawn from the last good one may be older than the status it is judged with
+        (FM-24).
+        """
+        self.turn_notice.page_title = TAB_TITLES[mode]
+        if self._unreadable:
+            return
+        now_mode = tool_mode(state, halted=False)
+        previous, self._last_mode = self._last_mode, now_mode
+        if now_mode == "working":
+            return
+        identity = turn_id(now_mode, self._timeline)
+        if previous == "working" and identity is not None and identity != self._rested:
+            self.turn_notice.turn = [identity, TAB_TITLES[mode], words]
+        self._rested = identity
 
     def _recipe_to_choose_instead(self) -> str | None:
         """The title of the first other recipe this stand can run, ``None`` when there is none (m5 §38 D3.5, F5).
@@ -5006,8 +5092,8 @@ class ToolView:
                 return recipe.title
         return None
 
-    def _draw_rail(self, status: PageStatus, state: ToolState, mode: ToolMode) -> None:
-        """The rail: where the recipe is, from the same status as the chip, drawn per tab (m5 §38 D2, FM-151).
+    def _draw_rail(self, status: PageStatus, state: ToolState, mode: ToolMode) -> str:
+        """The rail: where the recipe is and how long is left of it, from the same status as the chip, drawn per tab (m5 §38 D2, §40 D4, FM-151).
 
         Before the run document's first stamp the words name the recipe the page follows (the
         select shows it) and its step count, and nothing says it has begun; after it, the step
@@ -5015,13 +5101,14 @@ class ToolView:
         it) has no line: the step is then read from where the document stands. The whole
         ``styles`` dict is written at every draw (FM-161). A line out of range, or a recipe
         this smc does not know, draws no rail: the words would be a guess, and the rail is not
-        worth a tick that fails.
+        worth a tick that fails. The words drawn are returned, ``""`` for no rail: the
+        notification of a turn says them.
         """
         timeline = self._timeline
         recipe = self.page.recipe_for(timeline)
         if recipe is None:
             self.rail.visible = False
-            return
+            return ""
         stamped = timeline is not None and bool(timeline.events)
         line = status.recipe
         done = state.screen == "done"
@@ -5037,10 +5124,47 @@ class ToolView:
             parts = rail_parts(steps, step, done=done)
         except ValueError:
             self.rail.visible = False
-            return
+            return ""
+        time_words, time_title = self._time_left(recipe, state, step, done=done)
         self.rail.styles = _rail_styles()
-        self.rail.object = _rail_html(words, parts, MODE_LOOK[mode][0])
+        self.rail.object = _rail_html(
+            words, parts, MODE_LOOK[mode][0], time_words, time_title
+        )
         self.rail.visible = True
+        return words
+
+    def _time_left(
+        self, recipe: Recipe, state: ToolState, step: int | None, *, done: bool
+    ) -> tuple[str, str]:
+        """The time on the rail's bar line and the element's title, from the kept run (m5 §40 D4).
+
+        What the current step has taken so far is read from the timeline's stamps, to the
+        view's clock while the recipe goes: the clock of a wait is the operator's and is not
+        counted. Kept times of another recipe or version, or a step out of the recipe's, are
+        not used: ``time left not known yet``, with no title.
+        """
+        if done:
+            return "", ""
+        kept = self._kept
+        keys = [s.key for s in recipe.steps]
+        if (
+            kept is None
+            or (kept.recipe, kept.recipe_version) != (recipe.name, recipe.version)
+            or (step is not None and not 1 <= step <= len(keys))
+        ):
+            return rail_time(None, done=False, wells=0, kept_wells=0), ""
+        spent_s = 0.0
+        if step is not None and self._timeline is not None:
+            now = self._now() if state.screen == "going" else None
+            spent_s = smc_seconds(self._timeline, now=now).get(keys[step - 1], 0.0)
+        words = rail_time(
+            time_left(keys, kept.seconds, step, spent_s),
+            done=False,
+            wells=wells_answered(self._timeline),
+            kept_wells=kept.wells,
+        )
+        date = kept.ended_utc.astimezone().date().isoformat()
+        return words, RAIL_TIME_TITLE.format(date=date)
 
     @staticmethod
     def _rail_step(

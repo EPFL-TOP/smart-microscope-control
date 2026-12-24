@@ -18,7 +18,9 @@ this file so that the glass is the same in both, and in the calibrations the rec
 ``serve`` is ``python -m smc.cli <arguments>`` over that glass. ``seed`` keeps a camera
 calibration at the map objective and at the scan objective of the profile (the stand keeps them in
 ``SMC_STAND_DATA``), as ``/ui-check``'s other servers' seed does for the 10x alone: version 7 of the
-recipe checks the scan objective's kept calibration before it measures the plate's shift.
+recipe checks the scan objective's kept calibration before it measures the plate's shift. It also
+keeps times of a finished run of the recipe **made up for the picture** (60 s a step, two wells: no
+run took them), so that the rail of ``tool-going-scan`` draws a time (m5 §40.4).
 
 Nothing here moves anything but the simulator: the profile is the repository's ``demo-sample``
 (or ``demo-sample-rough``, the same over a ``FakeCore`` that misbehaves, #1066) with a copy of its
@@ -91,8 +93,27 @@ def serve(arguments: list[str]) -> int:
     return 0
 
 
+def made_up_times(profile: str) -> None:
+    """Keep, in the stand's store, times of a finished run of ``plate-to-nis`` that no run took: 60 s a step and two wells, for the picture of the rail (m5 §40.4)."""
+    from datetime import datetime, timezone
+
+    from smc.plugins.kept_times import RecipeTimes, keep_times
+    from smc.recipes.plate_to_nis import PLATE_TO_NIS
+
+    keep_times(
+        RecipeTimes(
+            profile=profile,
+            recipe=PLATE_TO_NIS.name,
+            recipe_version=PLATE_TO_NIS.version,
+            ended_utc=datetime.now(timezone.utc),
+            wells=2,
+            seconds={step.key: 60.0 for step in PLATE_TO_NIS.steps},
+        )
+    )
+
+
 def seed(profile: Path, scratch: Path) -> int:
-    """Keep a camera calibration at the profile's map objective and at its scan objective; ``0`` when both were kept, ``1`` with the reason on stderr when one was not."""
+    """Keep a camera calibration at the profile's map objective and at its scan objective, and then the times made up for the picture; ``0`` when all were kept, ``1`` with the reason on stderr when a calibration was not."""
     smooth_glass()
     from smc.hardware import Microscope
     from smc.hardware.capabilities import ObjectiveTurret
@@ -132,6 +153,7 @@ def seed(profile: Path, scratch: Path) -> int:
                 return 1
     finally:
         stand.close()
+    made_up_times(loaded.microscope.name)
     return 0
 
 

@@ -1157,6 +1157,7 @@ def test_nothing_else_in_the_page_writes_confirm_turns() -> None:
         "shift_overlay.py": 0,
         "tool.py": 0,
         "tool_page.py": 0,
+        "turn.py": 0,
         "well_choice.py": 0,
         "well_mosaic.py": 0,
     }

@@ -244,6 +244,7 @@ from smc.ui.guide import (
     orientation_label,
     orientation_note,
     orientation_order,
+    pace_left_s,
     page_words,
     plain_default,
     plan_calibration_frame,
@@ -3536,6 +3537,33 @@ def test_scan_progress_lines_leave_the_time_unknown_with_one_report_or_a_clock_t
     # Two reports of one field (a retry) have no pace either.
     same_field = RunClock(5.0, (4.65, 3), (5.0, 3))
     assert scan_progress_lines(3, 72, same_field, running=True)[-1] == unknown
+
+
+def test_pace_is_unknown_while_two_reports_carry_one_tick() -> None:
+    # FM-197: Windows below Python 3.13 ticks every 15.625 ms, so two reports can carry one
+    # stamp. A rate from them would divide by zero, or say a time left of 0 for any field count.
+    assert pace_left_s(2, 72, RunClock(5.0, (4.65625, 1), (4.65625, 2))) is None
+    # A tick apart the pace is read: 70 fields at one field a tick.
+    assert pace_left_s(2, 72, RunClock(5.0, (4.65625, 1), (4.671875, 2))) == (
+        pytest.approx(70 * 0.015625)
+    )
+
+
+def test_pace_is_unknown_with_one_report() -> None:
+    assert pace_left_s(1, 72, RunClock(5.0, (4.65, 1), (4.65, 1))) is None
+    assert pace_left_s(0, 72, RunClock(1.0, None, None)) is None
+    assert pace_left_s(1, 72, None) is None
+    # The same count twice (a retry) has no pace.
+    assert pace_left_s(3, 72, RunClock(5.0, (4.65, 3), (5.0, 3))) is None
+    # Nothing is left once the last is done: no number to say, and never a negative one.
+    assert pace_left_s(72, 72, RunClock(30.0, (4.65, 1), (17.99, 72))) is None
+    assert pace_left_s(73, 72, RunClock(30.0, (4.65, 1), (17.99, 73))) is None
+
+
+def test_pace_is_the_rate_between_the_first_report_and_the_latest() -> None:
+    clock = RunClock(12.0, (4.0, 1), (10.0, 4))
+
+    assert pace_left_s(4, 10, clock) == pytest.approx(6 * 6.0 / 3)
 
 
 def test_scan_progress_lines_draw_no_left_once_the_last_field_is_done_or_the_run_ended() -> (

@@ -111,6 +111,7 @@ from smc.plugins.fields_edit.plugin import (
     wells_geometry,
 )
 from smc.plugins.kept import KeptError, read_kept, stand_data_root
+from smc.plugins.kept_times import RecipeTimes, keep_times, read_times
 from smc.plugins.nis_export.plugin import offset_for
 from smc.plugins.objectives import turn_ceiling
 from smc.plugins.presets import (
@@ -177,6 +178,7 @@ from smc.recipes.plate_to_timelapse import (
 )
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.recipes.shape import CHOICE_ASK
+from smc.recipes.times import smc_seconds, wells_answered
 from smc.run import (
     AskText,
     FieldEdit,
@@ -2277,6 +2279,9 @@ class StandSession:
         # Whether the recipe's read of the autofocus's lock has logged the failure of its
         # streak (m5 §28.8.3).
         self._lock_read_failure_logged = False
+        # What ``recipe_times()`` has logged of a kept file it cannot use, one line per text:
+        # the tool reads the store at each refresh (m5 §40 D3).
+        self._times_problems: set[str] = set()
         # The page of the activity that goes (m5 §29.2 D3): set with the activity, under
         # ``_lock``, and given back to ``NO_PAGE`` when it ends, so that the session never keeps
         # a page after the activity it was lent to. Read by the worker, which alone runs it.
@@ -8309,14 +8314,83 @@ class StandSession:
         summary = None if timeline is None else timeline_summary(timeline)
         minutes = 0.0 if summary is None else (summary.total_minutes or 0.0)
         actions = 0 if summary is None else summary.operator_actions
-        doc = self.document()[0]
+        doc, unreadable = self.document()
         file = self._recipe_file(recipe, doc)
+        if unreadable is None:
+            # A document that cannot be read says nothing of a dry run's records: no time is
+            # kept rather than one that may be a dry run's (m5 §40 D2). Before the line is
+            # published, which makes each tab read the store again.
+            self._keep_recipe_times(recipe, timeline, doc)
         return self._recipe_end(
             recipe,
             at,
             f"done in {minutes:.1f} min, {actions} operator actions: {file}"
             f"{self._left_out(recipe, doc)}",
         )
+
+    def _keep_recipe_times(
+        self, recipe: Recipe, timeline: RecipeTimeline | None, doc: RunDocument
+    ) -> None:
+        """Keep smc's seconds per step of this finished run for the next one's *time left* (m5 §40 D2).
+
+        Never on a dry run, nor for a document that holds a dry run's record: a dry run takes
+        no frame, and its times would tell the next run it is nearly done. What it raises is
+        one log line and nothing else: the time left is a comfort, not a result, so it never
+        changes how the recipe ended (FM-98).
+        """
+        if self._dry_run or timeline is None or not timeline.events:
+            return
+        if any(record.dry_run for record in doc.stages.values()):
+            return
+        try:
+            seconds = smc_seconds(timeline)
+            keep_times(
+                RecipeTimes(
+                    profile=self._profile.microscope.name,
+                    recipe=recipe.name,
+                    recipe_version=recipe.version,
+                    ended_utc=timeline.events[-1].utc,
+                    wells=wells_answered(timeline),
+                    seconds={
+                        step.key: seconds.get(step.key, 0.0) for step in recipe.steps
+                    },
+                )
+            )
+        except Exception as exc:
+            log.warning(
+                "%s: the time each step took was not kept: %s: %s",
+                RUN_THE_RECIPE,
+                type(exc).__name__,
+                _one_line(exc),
+            )
+
+    def recipe_times(self, recipe: Recipe) -> RecipeTimes | None:
+        """The times of the last finished run of ``recipe`` on this stand, or ``None`` (m5 §40 D3).
+
+        ``None`` in a dry run (its scans take no frame and it ends at the map), when nothing is
+        kept, for another version of the recipe, for steps that are not the recipe's, and for a
+        file that cannot be read or validated, logged once per text. A kept time is used or it
+        is not there: the tool says the time is not known rather than a number that is not
+        measured. Reads one file: the tool calls it when it reads the document, never at a
+        tick (FM-145).
+        """
+        if self._dry_run:
+            return None
+        try:
+            times = read_times(
+                profile=self._profile.microscope.name,
+                recipe=recipe.name,
+                recipe_version=recipe.version,
+            )
+        except (KeptError, RuntimeError, OSError) as exc:
+            problem = _one_line(exc)
+            if problem not in self._times_problems:
+                self._times_problems.add(problem)
+                log.warning("the kept times are not used: %s", problem)
+            return None
+        if times is None or set(times.seconds) != {step.key for step in recipe.steps}:
+            return None
+        return times
 
     def _left_out(self, recipe: Recipe, doc: RunDocument) -> str:
         """What the recipe's last line adds for the wells left out of the list, or ``""``; the time-lapse recipe writes no list, so nothing is left out of one.

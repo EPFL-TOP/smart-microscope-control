@@ -61,8 +61,8 @@ of words and a bar of one segment for each step of the recipe: before the first 
 plate to the NIS list: 17 steps` with every segment grey, then `Step 9 of 17: The focus map at
 Nikon 10X S Fluor` with the steps done filled, the one going in the chip's colour and the rest
 grey, at the end `Done: 17 of 17 steps`, and after a dry run `Ended after step 9 of 17`. It is
-read from the same status as the chip, so a second tab and a restart say the same. It names no
-time left (the time left is #1143's).
+read from the same status as the chip, so a second tab and a restart say the same. To the right
+of the bar it says **how long is left** (*The time left, and your turn heard*, below).
 
 **The strip**, right of the rail, says the stand's state in the page's own small grey
 sans-serif: the objective, the autofocus, `DRY RUN`, `HALTED` and the STOP note. It does not say
@@ -97,6 +97,44 @@ while a scan runs, the time alone (`0:20 so far`) when the step reports no count
 the stage and the zoom, the usual signs of work, do not change then and a still screen looks
 like a hang. The **Ended** and **Done** columns are tinted in the chip's red and green, so that
 the state reads before a word does.
+
+A step that never drives the stand also says its **own pace** once it has reported twice:
+`32 of 109: B3 B3_0037 (1:41 so far, about 4:03 left at this pace)`, from the rate between the
+first report and the latest, as the bench's Scan screen does. A scan says none: the rate inside a
+well says nothing of the travel between two.
+
+### The time left, and your turn heard
+
+**The time on the rail** (m5 §40). At the right of the bar: `about 4 min left`,
+`less than 1 min left`, `about 1 h 05 min left`. It is **smc's own work only**, timed in the last
+run of this recipe that **finished on this stand**; the time you take at a question is not in it,
+and the element's tooltip says the date of that run. It is what the current step took then, less
+what it has taken now, plus all the later steps. When the step has already taken longer it says
+`more than` (and `longer than the last run` below a minute): it never counts down to a zero that
+does not come. While you have not chosen as many wells as the last run had, or none yet, it says
+so, `(last run: 2 wells)`, because a scan's time goes with the wells and smc does not scale it.
+`time left not known yet` means no finished run of this recipe is kept here: the first run at a
+stand, a new version of the recipe, or a dry run (its scans take no frame). The done screen says
+no time.
+
+The times are kept in the stand's store, `recipe-times@<recipe>.json` beside the camera
+calibrations (`$SMC_STAND_DATA`, else `~/.smc/stand-data`, one folder per stand), written when a
+run finishes and replaced by the next one; a run stopped or a dry run does not replace it. A file
+that cannot be read is logged once and the time is not known. Delete it to start again.
+
+**Your turn is heard.** When smc stops working (a question, a STOP once the step has ended, or
+the end of the recipe), the browser:
+
+- names the tab: `smc: waiting for you`, `smc: stopped`, `smc: done` (`smc: working` while it
+  works), so that a tab you are not looking at says in the tab strip whose turn it is;
+- plays two short notes;
+- shows a notification, with the tab's title and the line of the rail.
+
+The sound and the notification need you to have **clicked once on the page** (a browser holds the
+audio back until then), and at that first click it asks whether it may notify you: allow it for the
+notification, or not, and the title and the sound stay. Two tabs of the page give one sound and one
+notification. A page opened on a question is not a turn, and neither is *Choose again* (the question
+waits while the choice is made). There is no setting for the sound.
 
 A recipe that asks for **marks** (the time-lapse's, #861) has one screen more, **Marks**: the
 mosaic of a well on the right, with the objects smc found circled on it and shown as cards under
@@ -851,7 +889,16 @@ and another it cannot is the operator's to choose in the *Recipe* select.
 - `smc.ui.tool` also holds the words of the state (m5 §30.15, #1042): `tool_mode(state, halted=)`
   is the chip's one word, `request_card(asked, text, state, connected=)` the card's four parts as
   words (`RequestCard`), `still_line(running, offline)` the claim of a step that moves nothing and
-  `progress_words(progress, elapsed_s)` the working panel's line. The question's parts are
+  `progress_words(progress, elapsed_s, left_s)` the working panel's line (`left_s` from
+  `smc.ui.guide.pace_left_s`, for an offline step only). The time left and the turn are there
+  too: `time_left(steps, kept, step, spent_s)`, `rail_time(...)`, `TAB_TITLES` and
+  `turn_id(mode, timeline)` (m5 §40); what smc spent on each step is `smc.recipes.times`
+  (`smc_seconds`, `wells_answered`), the kept run `smc.plugins.kept_times` (`RecipeTimes`,
+  `keep_times`, `read_times`), written by `StandSession` at the end of a run and read by
+  `StandSession.recipe_times` at the view's refresh, never at a tick. The browser's half is
+  `smc.ui.turn.TurnNotice`, a hidden component of each view; the view writes its `turn` only when
+  the tab drew `working` and then another mode, and the browser claims the sound and the
+  notification in `localStorage` so that two tabs give one. The question's parts are
   `AskText` on the `asked` event (`smc.run`; the sentence is derived from them), written once by
   each recipe as an `AskTemplate` (`smc.recipes.shape`: `parts_ask`, `parts_ask_for`) and stamped
   by `StandSession` beside the sentence. `ToolView` draws the chip (`MODE_CHIP_NAME`) and one

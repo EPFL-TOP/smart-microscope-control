@@ -105,9 +105,12 @@ press cold, the median of five more warm); ``tool-edit-moved`` presses ``N``, cl
 right of the frame's centre, ``D``, ``A``, walks back to the well's first field, then picks the
 step ``50 um`` by its button, presses ``ArrowRight`` and puts the field and the step back
 (``arrow after the step:``); ``tool-edit-620`` reads the editor at 1280 x 620. Each reads the
-frame's title, the editor's card and the lines under the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>`` and
-``rail: <words>`` (m5 §38, #1072): a page wider than its window is a finding of the summary, and
-the rail's words say where the recipe is. ``tool-folder-refused`` presses the suggestion button
+frame's title, the editor's card and the lines under the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>``,
+``rail: <words>``, ``rail time: <words>`` and ``tab title: <title>`` (m5 §38, #1072; §40, #1143):
+a page wider than its window is a finding of the summary, the rail's words say where the recipe
+is, its time says how long is left (from times made up for the picture: ``ui_snap_dark.py seed``
+keeps them on the simulated stand, so a dry run's states read ``time left not known yet``), and
+the tab's title says whose turn it is. ``tool-folder-refused`` presses the suggestion button
 the refusal draws (``suggestion button:``, ``suggestion pressed:``), and ``tool-lacks`` reads the
 closing step of the card that names the recipe to choose instead.
 
@@ -740,6 +743,10 @@ TOOL_STATE_PANEL_CLASS = "smc-tool-state-panel"
 #: state, so that a screen that does not say where the recipe is shows in ``summary.txt``.
 TOOL_RAIL_CLASS = "smc-tool-rail"
 TOOL_RAIL_WORDS_CLASS = "smc-tool-rail-words"
+#: The class of the time on the rail's bar line (``smc.ui.tool_page.RAIL_TIME_NAME``, m5 §40 D4,
+#: pinned): ``rail time:`` of every tool state, beside the tab's title (``tab title:``), which
+#: says whose turn it is where the tab is not looked at (D7).
+TOOL_RAIL_TIME_CLASS = "smc-tool-rail-time"
 #: The four words of the chip (``smc.ui.tool.MODE_WORDS``, pinned): the chip is a ``pre`` before
 #: the strip, which ``_panes`` leaves out so that the strip stays the first pane.
 TOOL_CHIP_WORDS = frozenset(
@@ -3364,10 +3371,35 @@ def _rail_words(page: Any) -> str:
     return " ".join(words.first.inner_text().split())
 
 
+def _rail_time(page: Any) -> str:
+    """What the rail says of the time left, ``none`` where it says nothing (the done screen), or ``not on the page`` without a rail (m5 §40 D4).
+
+    Read as ``_rail_words`` reads the words, through the pane's shadow root.
+    """
+    rail = page.locator(f".{TOOL_RAIL_CLASS}")
+    if rail.count() == 0:
+        return "not on the page"
+    words = rail.first.locator(f".{TOOL_RAIL_TIME_CLASS}")
+    if words.count() == 0:
+        return "none"
+    return " ".join(words.first.inner_text().split())
+
+
+def _tab_title(page: Any) -> str:
+    """The browser tab's title, or ``?`` where the page gives none (m5 §40 D7)."""
+    title = page.title()
+    return title if isinstance(title, str) else "?"
+
+
 def _look_readings(page: Any) -> list[tuple[str, str]]:
-    """The two facts of every tool state (m5 §38.4): ``page width`` and ``rail``, each ``?`` when its reading fails."""
+    """The facts of every tool state (m5 §38.4, §40.4): ``page width``, ``rail``, ``rail time`` and ``tab title``, each ``?`` when its reading fails."""
     readings: list[tuple[str, str]] = []
-    for label, read in (("page width", _page_width), ("rail", _rail_words)):
+    for label, read in (
+        ("page width", _page_width),
+        ("rail", _rail_words),
+        ("rail time", _rail_time),
+        ("tab title", _tab_title),
+    ):
         try:
             readings.append((label, read(page)))
         except Exception as exc:
