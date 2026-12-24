@@ -239,6 +239,7 @@ from smc.ui.session import (
     ChainEnd,
     ChainStatus,
     CheckItem,
+    EngageAnswer,
     LiveCount,
     LoadedPreset,
     PlanCalibration,
@@ -2997,6 +2998,11 @@ class PlatePage:
         self.refs = (*kept, ref)
         self._drop_goto_answer()
         return ref
+
+    @property
+    def engage_answer(self) -> EngageAnswer | None:
+        """How the latest autofocus engage ended (``StandSession.engage_answer``, #1134)."""
+        return self._session.engage_answer
 
     @property
     def goto_answer(self) -> GotoAnswer | None:

@@ -296,6 +296,7 @@ __all__ = [
     "ChainEnd",
     "ChainStatus",
     "CheckItem",
+    "EngageAnswer",
     "LiveCount",
     "LoadedPreset",
     "PageHooks",
@@ -444,6 +445,10 @@ LIVE_FINISH_TIMEOUT_S = 120.0
 #: as "stopped" (FM-117).
 _STOP_ACCEPTED = f"stopped: {STAND_HALTED}"
 
+#: The name of the drive action that switches the autofocus on: an activity of its own, or
+#: handed to the live worker, which drops it when live ends first (m5 §6.3).
+ENGAGE_ACTIVITY: Final = "autofocus engage"
+
 #: How long STOP waits, after it has sent its stops, for the closes of the shutters a snap
 #: may open, in seconds (m4 §14.3 D6, #1013). **Chosen**: the Colibri switches its LEDs off
 #: one by one at about 0.2 s each and the TL shutter takes 0.15 s, so 3 s holds every close
@@ -549,6 +554,23 @@ class _Suggestion:
 
     pairs: tuple[tuple[str, str], ...]
     why: str
+
+
+class EngageAnswer(NamedTuple):
+    """How the latest autofocus engage asked of the page ended (#1134).
+
+    The strip says it as words only, and the operator's tool draws no strip outcome on the
+    focus screen, so a lock that did not come would be shown nowhere (FM-311). ``number``
+    rises by one for each engage, so that a view tells the answer to its own press from an
+    older one. ``reached`` is the layer's ``DriveResult.reached``: ``False`` for a lock that
+    did not come, and also for one refused before it started, raising or dropped, since none
+    of those locked. A decision reads it, never ``text`` (FM-155). ``text`` is the words for
+    the operator, kept as text only (FM-98).
+    """
+
+    number: int
+    reached: bool
+    text: str
 
 
 class _Handed(NamedTuple):
@@ -2200,6 +2222,10 @@ class StandSession:
         self._goto = ""
         self._goto_answer: GotoAnswer | None = None
         self._last_ended: _Ended | None = None
+        # How the latest autofocus engage ended, under ``_lock`` (#1134), replaced whole, and
+        # how many were asked: more asked than answered means one has not ended yet.
+        self._engage_answer: EngageAnswer | None = None
+        self._engages_asked = 0
         self._frame: Frame | None = None
         # The last series number a live frame carried, under ``_lock`` (m5 §24.4): a
         # view averages only the frames of one series, and a series begins with each
@@ -2450,6 +2476,43 @@ class StandSession:
         """
         with self._lock:
             self._goto_answer = None
+
+    @property
+    def engage_answer(self) -> EngageAnswer | None:
+        """How the latest autofocus engage ended (#1134); no device is read.
+
+        ``None`` before any, and while one that was asked has not ended. Live's worker keeps a
+        second engage waiting while it runs the first, so the first's end is not what the stand
+        comes to: a view that said it would leave ``did not lock`` over a locked autofocus.
+        """
+        with self._lock:
+            answer = self._engage_answer
+            answered = 0 if answer is None else answer.number
+            return answer if self._engages_asked <= answered else None
+
+    def _keep_engage(self, reached: bool, text: str) -> None:
+        """Replace the engage's answer by the next one; never called with ``_lock`` held."""
+        with self._lock:
+            number = (
+                1 if self._engage_answer is None else self._engage_answer.number + 1
+            )
+            self._engage_answer = EngageAnswer(number, reached, text)
+
+    def _engage_and_keep(self) -> DriveResult:
+        """``drive.engage_autofocus``, and how it ended kept for the view that asked (#1134).
+
+        A raise is kept as the line the strip says of it, as text (FM-98), and raised again for
+        ``_drive_outcome`` to say.
+        """
+        try:
+            result = drive.engage_autofocus(self._stand())
+        except Exception as exc:
+            self._keep_engage(
+                False, f"{ENGAGE_ACTIVITY}: {type(exc).__name__}: {_one_line(exc)}"
+            )
+            raise
+        self._keep_engage(result.reached, result.text)
+        return result
 
     def _registered_for(self, page: PageHooks, doc: RunDocument) -> PlateResult | None:
         """The registered plate a turn is capped by: ``page``'s, or for ``NO_PAGE`` the usable ``plate`` slot, whatever plate it names (m5 §29.3)."""
@@ -4145,6 +4208,10 @@ class StandSession:
                     self._drive_running = waiting.name
             if waiting is not None and waiting.switch_off:
                 ran = self._run_handed(waiting)
+            elif waiting is not None and waiting.name == ENGAGE_ACTIVITY:
+                # The press ends with the autofocus not locked: kept like any other end
+                # (#1134), here so that no way out of live leaves it unanswered.
+                self._keep_engage(False, f"{waiting.name} was not run")
         if waiting is None:
             return outcome
         if ran is not None:
@@ -4537,12 +4604,17 @@ class StandSession:
             RuntimeError: As ``jog_xy``.
         """
         if on:
-            self._drive(
-                "autofocus engage",
+            refused = self._drive(
+                ENGAGE_ACTIVITY,
                 Autofocus,
-                lambda: drive.engage_autofocus(self._stand()),
+                self._engage_and_keep,
                 lacks=self.autofocus_engage_lacks,
             )
+            # After the call, so that one refused with a raise is not waited for.
+            with self._lock:
+                self._engages_asked += 1
+            if refused is not None:
+                self._keep_engage(False, refused)
         else:
             self._drive(
                 "autofocus disengage",
@@ -4776,7 +4848,7 @@ class StandSession:
         *,
         lacks: Callable[[], str | None] | None = None,
         switch_off: bool = False,
-    ) -> None:
+    ) -> str | None:
         """What every drive action does, in m5 §6.3's order.
 
         The page is closed; another activity than this page's live goes; the stand
@@ -4786,6 +4858,10 @@ class StandSession:
         ``True`` for ``light off`` and ``autofocus disengage`` only: handed to the
         live worker, such an action is still run when live ends (#295), where any
         other is dropped.
+
+        Returns:
+            The line it said for a stand that lacks what the action needs, so that
+            the caller can keep it; ``None`` when the action started or was handed.
 
         Raises:
             RuntimeError: ``the page is closed``, ``<name> is running``, ``live is
@@ -4801,8 +4877,9 @@ class StandSession:
         if reason is None and lacks is not None:
             reason = lacks()
         if reason is not None:
-            self.say(f"{name}: {reason}")
-            return
+            said = f"{name}: {reason}"
+            self.say(said)
+            return said
 
         def outcome() -> str:
             return self._drive_outcome(name, action)
@@ -4817,8 +4894,9 @@ class StandSession:
                     # operator stopped clicking.
                     raise RuntimeError(f"{self._drive_waiting.name} is waiting")
                 self._drive_waiting = _Handed(name, outcome, switch_off)
-            return
+            return None
         self._start_activity(name, lambda event: outcome())
+        return None
 
     @staticmethod
     def _drive_outcome(name: str, action: Callable[[], DriveResult]) -> str:
