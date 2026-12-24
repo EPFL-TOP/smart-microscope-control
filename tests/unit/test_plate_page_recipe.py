@@ -2271,6 +2271,33 @@ def test_the_recipe_engage_at_the_floor_on_a_ti2e_stand_leaves_z_where_it_is(
     assert "enableContinuousFocus(True)" not in core.log
 
 
+def test_the_recipe_engage_in_a_dry_run_says_what_a_real_run_needs(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # #1132: a dry run makes no lock by hand, so the layer does not refuse the offset (m2
+    # §12.15 D35) and the step ends done; its text says what the stand will need (m5 §28.13
+    # D87). The offset at its floor, which a real run refuses.
+    core = FakeCore.demo_like()
+    core.setPosition("Z", EYE_Z_UM)
+    core.autofocus_target_um = lambda: (
+        FLOOR_PLANE_UM + 0.1575 * (core.getAutoFocusOffset())
+    )
+    page = make_page(profile=_ti2e_keys(), core=core, dry_run=True)
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    core.log.clear()
+
+    assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
+
+    assert _engage_end(run_doc) == (
+        "done",
+        "autofocus engage: [dry-run] would engage the autofocus; autofocus off; "
+        "a real run goes on only from a lock made by hand in B2",
+    )
+    assert core.getPosition("Z") == EYE_Z_UM
+    assert "enableContinuousFocus(True)" not in core.log
+
+
 # --- a Run that ends waiting for the operator in one well (m5 §28.9, #804) -----------------
 
 #: The well the stub scan waits for when its record is failed: what the Run's question reads.

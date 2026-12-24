@@ -694,9 +694,8 @@ def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop
     # `tool-going-scan`'s STOP comes and there is no Resume for `tool-well-mosaic` to press: its
     # first run timed out ten seconds on the button and left the three after it `needs ...`.
     # The six (the shift view's two came with #1056) are named with that reason, never dropped,
-    # and every other state of the page and of the tool is as on `demo-sample`, but `tool-dry-end`,
-    # which #1070's walk found a dry run that stops at the map's engage (#1132): named with its own
-    # reason.
+    # and every other state of the page and of the tool is as on `demo-sample`, `tool-dry-end`
+    # included since #1132.
     stop_states = (
         "tool-well-mosaic",
         "tool-going-offline",
@@ -715,8 +714,6 @@ def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop
     assert [(p.name, p.reachable, p.reason) for p in rough] == [
         (p.name, False, snap.SCAN_ENDS_BEFORE_STOP)
         if p.name in stop_states
-        else (p.name, False, snap.DRY_RUN_STOPS_AT_THE_MAP)
-        if p.name == "tool-dry-end"
         else (p.name, p.reachable, p.reason)
         for p in sample
     ]
@@ -726,35 +723,15 @@ def test_the_rough_stand_names_the_six_states_that_go_on_from_the_map_scans_stop
     assert next(p for p in sample if p.name == "tool-dry-end").reachable
 
 
-def test_the_rough_stand_names_the_dry_end_state_it_no_longer_reaches_with_its_issue(
+def test_the_rough_stands_dry_run_passes_the_maps_engage_so_tool_dry_end_is_reached(
     snap,
 ) -> None:
-    # #1070's walk of the tool on `demo-sample-rough`: the dry run stopped at the map's engage,
-    # a stand that declares `engage_drives_z_to_offset` (the Ti2-E's key) refusing a lock that
-    # only repeats a lock, at the offset's floor, with nothing to lock by hand in a dry run. The
-    # state is named with the issue that follows it, never dropped, and only on that stand.
-    assert snap.STAND_CANNOT["demo-sample-rough"] == {
-        "tool-dry-end": snap.DRY_RUN_STOPS_AT_THE_MAP
-    }
-    assert "#1132" in snap.DRY_RUN_STOPS_AT_THE_MAP
-    assert "engage_drives_z_to_offset" in snap.DRY_RUN_STOPS_AT_THE_MAP
-    assert snap.DRY_RUN_STOPS_AT_THE_MAP.isascii()
-    for other in ("demo-sample", "demo-zeiss"):
-        again = snap.plan_states(other, results=True)
-        assert snap.DRY_RUN_STOPS_AT_THE_MAP not in [p.reason for p in again]
-
-
-def test_the_rough_stands_dry_run_refuses_the_maps_engage_which_is_why_tool_dry_end_is_named(
-    snap,
-) -> None:
-    # The fact behind `DRY_RUN_STOPS_AT_THE_MAP` (#1132), measured on the rough profile and a copy
-    # of it: the refusal is the declaration's, not a misbehaviour of the catalogue's (every entry
-    # off refuses too). `demo-sample`, which declares none, engages (its state is reached: the
-    # demo adapters are not loaded here). A stand that fixes it turns this red, and the state is
-    # then reached by the walk again.
+    # #1132, m2 §12.15 D35: the rough stand declares `engage_drives_z_to_offset`, as the Ti2-E
+    # does, and a dry run locks nothing by hand, so the map's engage, which only repeats a lock,
+    # is the commanded outcome there, with every misbehaviour on and with every entry off. The
+    # walk reaches `tool-dry-end` again, so the stand names no state for it.
     from smc.hardware import Microscope
     from smc.hardware.capabilities import Autofocus
-    from smc.hardware.errors import SafetyRefusedError
     from smc.hardware.profile import Profile
     from smc.testing.rough_stand import NIKON_TI2
 
@@ -771,10 +748,14 @@ def test_the_rough_stands_dry_run_refuses_the_maps_engage_which_is_why_tool_dry_
     for profile in (rough, every_entry_off):
         stand = Microscope.open(profile, dry_run=True)
         try:
-            with pytest.raises(SafetyRefusedError, match="only repeats a lock"):
-                stand.require(Autofocus).engage(first_lock=False)
+            autofocus = stand.require(Autofocus)
+            assert autofocus.engage(first_lock=False) is True
+            assert autofocus.is_engaged() is False
         finally:
             stand.close()
+    assert "demo-sample-rough" not in snap.STAND_CANNOT
+    rough_states = snap.plan_states("demo-sample-rough", results=True)
+    assert next(p for p in rough_states if p.name == "tool-dry-end").reachable
 
 
 def test_the_rough_stands_xy_moves_at_once_which_is_why_a_stop_cannot_catch_its_scan(
@@ -1336,7 +1317,6 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
     ]
     assert snap.STAND_CANNOT == {
         "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE},
-        "demo-sample-rough": {"tool-dry-end": snap.DRY_RUN_STOPS_AT_THE_MAP},
     }
     # Without the chain, and after a chain that failed, the rest is as on `demo-sample`.
     for results, failure in ((False, None), (True, "cells exited 1: no detector")):

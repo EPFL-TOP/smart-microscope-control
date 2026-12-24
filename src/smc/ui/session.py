@@ -6699,6 +6699,12 @@ class StandSession:
         own objective check refuses (the adversarial review of #814, measured on
         ``demo-sample``; FM-12, FM-118). Never at the registration objective either: the
         operator never locked there. Refused, nothing moved.
+
+        In a dry run no lock is made by hand, so the layer lets this engage through while
+        the autofocus reads off (m2 §12.15 D35, #1132) and the step ends ``done``: its
+        text then says what the stand will need (m5 §28.13 D87), on every stand, so that
+        a rehearsal does not read as a lock that a real run would take for granted
+        (FM-155).
         """
         name = "autofocus engage"
         if self._microscope is None:
@@ -6730,7 +6736,10 @@ class StandSession:
             return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
         if not done.reached:
             return "failed", f"{name}: {by_hand}; the stand said: {done.text}"
-        return "done", f"{name}: {done.text}"
+        text = done.text
+        if facts.dry_run:
+            text += f"; a real run goes on only from a lock made by hand in {well}"
+        return "done", f"{name}: {text}"
 
     def _recipe_connect(
         self, event: threading.Event, *, named: bool = True

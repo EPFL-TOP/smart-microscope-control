@@ -427,7 +427,9 @@ class Autofocus(Protocol):
         declared stand, no seed is written, an offset not seen locked is
         refused as a relock's is, and an offset at or below the floor is
         refused whether or not it was seen; nothing else changes. The default
-        is the engage every other caller has always had.
+        is the engage every other caller has always had. In a dry run with the
+        autofocus off, ``first_lock=False`` is not refused for its offset and
+        returns ``True`` (m2 §12.15 D35): no dry run makes a lock to repeat.
         """
         ...
 

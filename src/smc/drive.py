@@ -812,7 +812,8 @@ def engage_autofocus(
             (0, 600] s, above ``settle_s``); nothing was sent.
         SafetyRefusedError: The stand engages only at an offset seen locked with
             this objective, and none was; or, with ``first_lock=False``, the
-            offset is at its floor.
+            offset is at its floor. Neither in a dry run with ``first_lock=False``
+            and the autofocus off (m2 §12.15 D35).
         MicroscopeHaltedError: The stand is halted.
     """
     autofocus = microscope.require(Autofocus)
