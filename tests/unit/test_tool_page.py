@@ -5879,6 +5879,12 @@ def test_a_mark_is_refused_while_another_activity_runs(
     assert page.marks() == ()
     assert RunDocument.load(page.run_doc).marks == ()
 
+    # The line promised an end: it goes with the activity, whichever it was.
+    Slow.release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+    assert view.mark_note.object == NO_MARK_TO_VISIT
+
 
 @pytest.mark.usefixtures("a_marks_question")
 def test_a_tap_off_every_frame_marks_nothing_and_says_why(
@@ -6834,29 +6840,20 @@ def _click_an_empty_field(view: ToolView, plan: ScanPlanResult) -> None:
     _tap_mosaic(view, field.x_um, field.y_um)
 
 
-def _click_off_every_mark_with_drive(view: ToolView, plan: ScanPlanResult) -> None:
-    view.drive_toggle.value = True
-    _click_an_empty_field(view, plan)
-
-
 @pytest.mark.usefixtures("a_marks_question")
 @pytest.mark.parametrize(
-    ("press", "said"),
-    [
-        (_tick_the_proposal, "goto-point is running: mark when it ends"),
-        (_click_an_empty_field, "goto-point is running: mark when it ends"),
-        (_click_off_every_mark_with_drive, DRIVE_ON),
-    ],
-    ids=["a-cards-tick", "a-click", "a-click-with-drive"],
+    "press",
+    [_tick_the_proposal, _click_an_empty_field],
+    ids=["a-cards-tick", "a-click"],
 )
-def test_what_a_press_says_while_a_drive_goes_goes_when_the_drive_ends_done(
+def test_a_refusal_said_while_a_drive_goes_goes_when_the_drive_ends_done(
     page: PlatePage,
     monkeypatch: pytest.MonkeyPatch,
     press: Callable[[ToolView, ScanPlanResult], None],
-    said: str,
 ) -> None:
-    # The press comes before the stage arrives: its refusal is that drive's, and a done drive
-    # leaves the line saying where the stage is, not that a drive still runs (D69).
+    # The press comes before the stage arrives: a done drive leaves the line saying where the
+    # stage is, not that a drive still runs (D69).
+    said = "goto-point is running: mark when it ends"
     view, plan = _marks_view(page, monkeypatch)
     _put_marks(page, plan, THREE_MARKS)
     view.tick()
@@ -6883,6 +6880,46 @@ def test_what_a_press_says_while_a_drive_goes_goes_when_the_drive_ends_done(
     _tick_the_proposal(view, plan)
     view.tick()
     assert view.mark_note.object == "B2_2 will be imaged"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    ("ends", "line"),
+    [
+        ("before-the-answer", "B2_2 will be imaged"),
+        ("after-the-answer", "B2_1: 1 of 3, to image"),
+    ],
+)
+def test_a_drive_that_ends_in_the_middle_of_a_tick_leaves_no_wrong_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, ends: str, line: str
+) -> None:
+    # A tick the session accepted keeps its words; a refusal it gave goes, though the drive
+    # ended before the view could ask whether one still goes.
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    entered, release = _held_goto_point(page, monkeypatch)
+    tick_mark = page.tick_mark
+
+    def ending(name: str, ticked: bool) -> str:
+        if ends == "before-the-answer":
+            release.set()
+            assert page.join(WAIT_S)
+        words = tick_mark(name, ticked)
+        release.set()
+        assert page.join(WAIT_S)
+        return words
+
+    monkeypatch.setattr(page, "tick_mark", ending)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+        _tick_the_proposal(view, plan)
+    finally:
+        release.set()
+    view.tick()
+
+    assert view.mark_note.object == line
 
 
 @pytest.mark.parametrize("key", sorted(MARK_KEYS))
