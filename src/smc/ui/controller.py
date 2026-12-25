@@ -273,6 +273,7 @@ if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
     from smc.hardware.profile import HolderSection
     from smc.run import FieldEdits
+    from smc.ui.field_cells import FieldCells
     from smc.ui.field_editor import FieldVisit
 
 __all__ = [
@@ -2117,6 +2118,24 @@ class PlatePage:
     def retake_field(self) -> None:
         """``StandSession.retake_field``: the frame taken again where the stage is."""
         self._session.retake_field(page=self._hooks)
+
+    # The classes of the cells on the editor's frame (m5 §41): none of them moves anything.
+
+    def start_cells(self) -> None:
+        """``StandSession.start_cells``: the model beside the editor, started again if it ended."""
+        self._session.start_cells()
+
+    def field_cells(self) -> FieldCells | None:
+        """``StandSession.field_cells``: the classes of the visit's frame, from memory."""
+        return self._session.field_cells()
+
+    def click_cell(self, row: float, col: float, *, frame_number: int) -> str:
+        """``StandSession.click_cell``: a click on the frame in the cells mode; ``""`` or why not."""
+        return self._session.click_cell(row, col, frame_number=frame_number)
+
+    def accept_cells(self, *, frame_number: int) -> str:
+        """``StandSession.accept_cells``: every class of the frame is right; ``""`` or why not."""
+        return self._session.accept_cells(frame_number=frame_number)
 
     def focus_first_again(self) -> None:
         """*Focus {first} again* at another well's plane question: the recipe from the question, its questions started again (``StandSession.focus_first_again``, m5 §30.13.8 D90).

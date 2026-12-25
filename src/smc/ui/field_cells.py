@@ -18,9 +18,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from smc.run import CellChange
 from smc.ui.frames import Box
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from smc.plugins.cells.propose import FrameProposal
     from smc.run import CellsCheck
 
@@ -45,6 +48,7 @@ __all__ = [
     "cell_at",
     "cell_boxes",
     "cells_line",
+    "click_change",
     "next_label",
     "shown_cells",
 ]
@@ -58,7 +62,7 @@ ADDED_CELL_PX: Final = 100.0
 
 #: The colour of a class, by its place in the model's order: chosen to read on the light grey of
 #: a bright-field frame, as outline and as 11 px text, and apart from the editor's red, orange
-#: and green (D9). ``smc.data.draw``'s are for a mosaic on black and do not.
+#: and lime (D9). ``smc.data.draw``'s are for a mosaic on black and do not.
 CELL_COLOURS: Final = (
     "#0057b8",
     "#8e24aa",
@@ -131,6 +135,11 @@ def shown_cells(cells: FieldCells, *, pixel_size_um: float) -> tuple[ShownCell, 
             )
             for index, found in enumerate(cells.proposal.cells)
         )
+    return _judged(check, pixel_size_um)
+
+
+def _judged(check: CellsCheck, pixel_size_um: float) -> tuple[ShownCell, ...]:
+    """The cells of a check as they read now, an added one as its square."""
     side = _added_side([c.box_px for c in check.proposed], pixel_size_um)
     shown: list[ShownCell] = []
     for label in check.labels():
@@ -206,6 +215,31 @@ def next_label(label: str | None, classes: Sequence[str], *, added: bool) -> str
         return classes[0] if classes else None
     place = classes.index(label) + 1
     return classes[place] if place < len(classes) else None
+
+
+def click_change(
+    check: CellsCheck, row: float, col: float, *, utc: datetime
+) -> CellChange | None:
+    """What a click at the frame's pixel ``(row, col)`` changes (D4); ``None`` when the model names no class.
+
+    The cell there takes its next class; off every cell one is added, of the first class,
+    with the next index after the proposed cells and the added ones, never given again.
+    """
+    shown = _judged(check, check.pixel_size_um)
+    index = cell_at(shown, row, col)
+    if index is None:
+        if not check.classes:
+            return None
+        added = sum(change.at_px is not None for change in check.changes)
+        return CellChange(
+            cell=len(check.proposed) + added,
+            to=check.classes[0],
+            at_px=(row, col),
+            utc=utc,
+        )
+    label = next(cell.label for cell in shown if cell.cell == index)
+    to = next_label(label, check.classes, added=index >= len(check.proposed))
+    return CellChange(cell=index, to=to, utc=utc)
 
 
 def cell_boxes(shown: Sequence[ShownCell], classes: Sequence[str]) -> tuple[Box, ...]:
