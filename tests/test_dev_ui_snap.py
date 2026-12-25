@@ -7145,7 +7145,7 @@ def test_the_drive_names_are_the_pages_own(snap) -> None:
 COUNTS_800 = "At 800 um: 15 fields holding 15 objects in 2 wells"
 COUNTS_1500 = "At 1500 um: 14 fields holding 14 objects in 2 wells"
 BAND_LINE_800 = "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
-SHIFT_LINE = "Drawn on the Nikon 10X S Fluor frames; the list adds the shift measured"
+SHIFT_LINE = "The fields are chosen on the Nikon 10X S Fluor frames; the list adds the shift measured"
 #: What ``_TOOL_IMAGE_JS`` answers for a picture that fills its frame's height: 100 units
 #: drawn over 612 px, in a frame 780 px wide that shows 127.45 units across.
 FILLS_HEIGHT = {

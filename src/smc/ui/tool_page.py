@@ -648,15 +648,16 @@ LAYERS_LEGEND = (
     "orange: the band left out; cyan: the objects found; green: the {scan} fields; "
     "yellow: the route and its order"
 )
-#: Which shift the list adds (D8), from ``nis_export``'s own rule: everything on the screen is
-#: drawn in the map objective's frame.
+#: Which shift the list adds (D8), from ``nis_export``'s own rule: the fields are chosen in the
+#: map objective's frame. The left column is the same in both views of the choice (m5 §37 D1), so
+#: neither line names what only one of them draws: the shift view draws no cell and no field.
 SHIFT_ADDED = (
-    "Drawn on the {map} frames, over the cells each field holds; the list adds the shift "
-    "measured on this plate, ({dx:+.1f}, {dy:+.1f}) um, so that {scan} images them there."
+    "The fields are chosen on the {map} frames; the list adds the shift measured on this plate, "
+    "({dx:+.1f}, {dy:+.1f}) um, so that {scan} images the same places."
 )
 SHIFT_NOT_ADDED = (
-    "Drawn on the {map} frames; the list adds no shift: {line}. In NIS-Elements the cells "
-    "may lie off the centre of their fields."
+    "The fields are chosen on the {map} frames; the list adds no shift: {line}. In "
+    "NIS-Elements the cells may lie off the centre of their fields."
 )
 ZOOM_HINT = "Wheel: zoom in to the mosaic's own pixels ({um:.1f} um each); Enlarge: the whole window"
 #: The done screen's line (D10): the band the list was saved with, and when it is not the stand's.

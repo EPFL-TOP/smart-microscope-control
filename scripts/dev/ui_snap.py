@@ -551,15 +551,15 @@ TOOL_WELL_VIEW = "Well"
 #: ``smc.ui.tool_page``'s ``BAND_INPUT_NAME``, ``CHOICE_WELL_NAME``, ``CHOOSE_AGAIN_LABEL`` and
 #: its three lines: *Save* is the screen's own button, the band's number is typed into an input
 #: found by its class, the lines are found by what each begins with (``TOOL_COUNTS_LINE``: ``At
-#: 800 um: 14 fields ...``, ``TOOL_BAND_LINE``: ``In use: ...``, ``TOOL_SHIFT_LINE``: ``Drawn on
-#: ...``).
+#: 800 um: 14 fields ...``, ``TOOL_BAND_LINE``: ``In use: ...``, ``TOOL_SHIFT_LINE``: ``The fields
+#: are chosen on ...``).
 TOOL_SAVE_LIST = "Save the list for NIS-Elements"
 TOOL_CHOOSE_AGAIN = "Choose again"
 TOOL_BAND_CLASS = "smc-tool-band"
 TOOL_CHOICE_WELL_CLASS = "smc-tool-choice-well"
 TOOL_COUNTS_LINE = re.compile(r"^At (\d+(?:\.\d+)?) um: ")
 TOOL_BAND_LINE = re.compile(r"^In use: ")
-TOOL_SHIFT_LINE = re.compile(r"^Drawn on the ")
+TOOL_SHIFT_LINE = re.compile(r"^The fields are chosen on the ")
 #: The choice screen's second view (m5 §37, #1056), by what a test pins to ``smc.ui.shift_overlay``'s
 #: ``SHIFT_SWITCH_NAME``, ``SHIFT_EDGE_NAME``, ``SHIFT_APPLIED_NAME``, ``SHIFT_SWITCH`` and
 #: ``SHIFT_APPLIED``, and its lines to what each begins with (the legend ``SHIFT_LEGEND``, the edge's

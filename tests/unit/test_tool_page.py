@@ -8129,6 +8129,9 @@ def test_the_shift_line_says_the_lists_own_rule(
     assert view.shift_line.object.endswith(
         "In NIS-Elements the cells may lie off the centre of their fields."
     )
+    # The left column is the same in both views of the choice (m5 §37 D1), so its line names no
+    # drawing of one of them: the shift view draws no cell and no field.
+    assert view.shift_line.object.startswith("The fields are chosen on the ")
 
     well = ShiftWell(
         well="A1",
@@ -8166,6 +8169,8 @@ def test_the_shift_line_says_the_lists_own_rule(
         map=TEN, scan=FORTY, dx=12.5, dy=-3.0
     )
     assert "(+12.5, -3.0) um" in view.shift_line.object
+    assert view.shift_line.object.startswith("The fields are chosen on the ")
+    assert view.shift_line.object.endswith(f"so that {FORTY} images the same places.")
 
     # The same record as the code of before #1043 wrote it, no `measured_from`: the shift
     # is the walls' fit, and the line says that it is not added (m3 §34.8 D17).
