@@ -698,8 +698,21 @@ def test_a_store_that_fails_while_writing_misses_that_frame_and_the_later_ones(
 def test_a_frame_past_the_backlog_bound_is_missed_full_without_waiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = _plan(fields_per_well=3)
+    """A slow model makes ``full`` the branch most of a long scan's ``put`` calls take (FM-318).
+
+    The real model is 0.5 to 0.8 s a frame against a frame every 30 ms, so the backlog
+    is at its bound for most of a long scan, and no other test of the thread of a step
+    gets there. The puts past the bound run on a thread of their own with a deadline, not
+    a measured duration (FM-44): 21 of them at 0.5 s each are 10 s, so a sleep in the
+    branch is still running at the deadline; a step of the worker's moved into it runs on
+    that thread, which the spies name. The spies are read before ``finish()``, which
+    encodes the lines on its caller's thread.
+    """
+    plan = _plan(fields_per_well=12)
     gate = _Gate()
+    ran_on: dict[str, list[str]] = {}
+    for step in ("frame_digest", "encode_record"):
+        _spy(monkeypatch, step, ran_on)
     _install(monkeypatch, StubDetector(SCRIPT, on_frame=gate))
     one_frame = int(np.zeros(SHAPE, dtype=np.uint16).nbytes)
     monkeypatch.setattr(live_mod, "LIVE_MAX_BACKLOG_BYTES", 2 * one_frame)
@@ -707,21 +720,32 @@ def test_a_frame_past_the_backlog_bound_is_missed_full_without_waiting(
     live.put(_shown(plan, 0))
     assert gate.entered.wait(5.0)  # frame 0 is in flight, the backlog is empty
 
-    for position in range(1, 5):
-        live.put(_shown(plan, position))
+    def put_the_other_frames() -> None:
+        for position in range(1, len(plan.fields)):
+            live.put(_shown(plan, position))
+
+    scan = threading.Thread(target=put_the_other_frames, name="the-scan", daemon=True)
+    scan.start()
+    scan.join(5.0)
+    if scan.is_alive():
+        gate.release.set()
+        scan.join(5.0)
+        live.finish(timeout_s=0.0)
+        pytest.fail("a put past the backlog's bound waited")
     snapshot = live.snapshot()
 
-    # Frames 1 and 2 fit in the bound; the third and the fourth after them do not.
-    assert _names(snapshot, "full") == ["A2_0000", "A2_0001"]
-    assert (snapshot.handed, snapshot.waiting) == (5, 3)
+    # Frames 1 and 2 fit in the bound; every one after them is past it.
+    past = [field.name for field in plan.fields[3:]]
+    assert _names(snapshot, "full") == past
+    assert (snapshot.handed, snapshot.waiting) == (24, 3)
     assert snapshot.missed[0].message.startswith("the backlog held 2 frames (")
     assert snapshot.missed[0].message.endswith(" MiB) waiting for the detector")
+    # The worker's digest of the frame in flight and nothing else: no hash and no
+    # encoding on the scan's thread.
+    assert ran_on == {"frame_digest": ["smc-live-cells"]}
     live.finish(timeout_s=0.0)
     # The worker never got to the lines of the frames `put` missed: `finish` wrote them.
-    assert [r.frame for r in _records(tmp_path) if r.missed == "full"] == [
-        "A2_0000",
-        "A2_0001",
-    ]
+    assert [r.frame for r in _records(tmp_path) if r.missed == "full"] == past
     _end(live, gate.release)
 
 
