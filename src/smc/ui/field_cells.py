@@ -136,14 +136,31 @@ def shown_cells(cells: FieldCells, *, pixel_size_um: float) -> tuple[ShownCell, 
     for label in check.labels():
         box = label.box_px
         if box is None:
-            row, col = label.at_px
-            half = side / 2.0
-            box = (row - half, col - half, row + half, col + half)
+            box = _square(label.at_px, side, check.image_shape_px)
             score = None
         else:
             score = check.proposed[label.cell].score
         shown.append(ShownCell(label.cell, label.label, score, label.by_user, box))
     return tuple(shown)
+
+
+def _square(
+    at_px: tuple[float, float], side: float, shape_px: tuple[int, int]
+) -> tuple[float, float, float, float]:
+    """An added cell's box: ``side`` around its point, cut at the frame's edges.
+
+    A box past the edge would widen the picture's range in the browser, and the frame would
+    shrink when the cell is added.
+    """
+    row, col = at_px
+    height, width = shape_px
+    half = side / 2.0
+    return (
+        max(row - half, 0.0),
+        max(col - half, 0.0),
+        min(row + half, float(height)),
+        min(col + half, float(width)),
+    )
 
 
 def _added_side(

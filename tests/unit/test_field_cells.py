@@ -165,6 +165,17 @@ def test_an_added_cell_is_drawn_at_the_median_side() -> None:
     )
 
 
+def test_an_added_cell_at_the_edge_is_cut_to_the_frame() -> None:
+    # A box past the frame's edge would widen the picture's range in the browser.
+    check = _check(
+        _change(2, "single", (5.0, 508.0)),
+    )
+
+    box = shown_cells(_found(check), pixel_size_um=0.25)[-1].box_px
+
+    assert box == (0.0, 495.5, 17.5, 512.0)
+
+
 def test_an_added_cell_taken_away_is_not_shown() -> None:
     check = _check(_change(2, "single", (200.0, 300.0)), _change(2, None))
 
