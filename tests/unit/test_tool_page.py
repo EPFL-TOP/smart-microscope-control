@@ -10474,6 +10474,144 @@ def test_a_key_or_a_click_in_the_editor_reads_no_stand_before_it_asks(
         assert calls[0][0] == asked, calls
 
 
+def test_a_click_on_the_wells_picture_visits_the_field_or_the_point(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import field_at
+
+    view, calls = _editing(page, monkeypatch)
+    monkeypatch.setattr(
+        page, "visit_point", lambda *args: calls.append(("visit_point", *args))
+    )
+    route = view._edit_route()
+    assert route is not None
+    assert view._edit_map_of is not None
+    well = view._edit_map_of[2]
+    stop = next(p for p in route.positions if p.well == well)
+    calls.clear()
+
+    view.on_map_tap(*_picture_click(view, stop.x_um, stop.y_um))
+    assert calls == [("visit_field", stop.name)]
+
+    # A point of the well that no field's footprint holds: the stage goes there.
+    off = (stop.x_um, stop.y_um + 2000.0)
+    assert field_at(route, well, *off) is None
+    calls.clear()
+    view.on_map_tap(*_picture_click(view, *off))
+
+    assert [c[:2] for c in calls] == [("visit_point", well)]
+    assert calls[0][2:] == pytest.approx(off)
+
+
+def test_a_click_on_a_frame_of_another_shape_is_refused_with_both_sizes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One matrix for the editor's geometry, the proposal's: on a frame of another shape the click
+    # would land elsewhere than where it was made, so it moves nothing and says both sizes.
+    from smc.ui.field_editor import SHAPE_DIFFERS
+
+    view, calls = _editing(page, monkeypatch)
+    height, width = SEED_SHAPE
+    wide = Frame(
+        number=1,
+        image=np.zeros((height, width + 8), dtype=np.uint16),
+        bit_depth=12,
+        exposure_ms=None,
+        pixel_size_um=0.25,
+        xy_um=None,
+        taken_utc=datetime.now(timezone.utc),
+        summary="",
+    )
+    monkeypatch.setattr(page, "frame", lambda: wide)
+    view.frame_tick()
+    calls.clear()
+
+    view.on_frame_tap(10.0, 10.0)
+
+    assert calls == []
+    assert view.message.object == SHAPE_DIFFERS.format(
+        h=height, w=width + 8, H=height, W=width
+    )
+
+
+def test_a_click_while_a_field_goes_is_dropped_and_said_busy(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import BUSY, FIELD_ACTIVITY
+
+    view, calls = _editing(page, monkeypatch)
+    _the_frame(page, monkeypatch, 1)
+    view.frame_tick()
+    stop = view._edit_route().positions[1]  # type: ignore[union-attr]
+    at = _picture_click(view, stop.x_um, stop.y_um)
+    monkeypatch.setattr(type(page), "running", property(lambda self: FIELD_ACTIVITY))
+
+    for press in (
+        lambda: view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25),
+        lambda: view.on_map_tap(*at),
+    ):
+        calls.clear()
+        view.message.object = ""
+        press()
+        assert calls == []
+        assert view.message.object == BUSY.format(name="A1_r000")
+
+
+def test_the_editor_draws_its_pictures_again_only_when_they_changed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145: the frame callback runs ten times a second and the tick once a second; a picture
+    # rebuilt at each is a page that cannot keep up with the stage.
+    view, _calls_made = _editing(page, monkeypatch)
+    _the_frame(page, monkeypatch, 1)
+    drawn: list[str] = []
+    for name, pane in (("map", view.edit_map), ("frame", view.image_view)):
+        real = pane.show
+
+        def show(
+            *args: Any, _name: str = name, _real: Any = real, **kwargs: Any
+        ) -> Any:
+            drawn.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(pane, "show", show)
+    view.frame_tick()
+    update(view)
+    assert "frame" in drawn
+    drawn.clear()
+
+    for _ in range(3):
+        view.frame_tick()
+        view.tick()
+    update(view)
+    assert drawn == []
+
+    # A list that changed is drawn again, both pictures, once.
+    _field_edits(page, _delete("A1_r001"))
+    update(view)
+    view.frame_tick()
+    view.tick()
+    assert sorted(drawn) == ["frame", "map"]
+
+
+def test_save_is_refused_when_another_tab_swapped_the_last_edit(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made = _editing(page, monkeypatch)
+    ran: list[Any] = []
+    monkeypatch.setattr(page, "run_recipe", lambda *a, **k: ran.append(a))
+    _field_edits(page, _delete("A1_r001"))
+    update(view)
+    # Another tab undid that edit and made another: as many edits as this tab drew, not the same.
+    other = _delete("A1_r000").model_copy(update={"utc": STARTED + timedelta(hours=2)})
+    _field_edits(page, other)
+
+    view.edit_save_button.clicks += 1
+
+    assert ran == []
+    assert view.message.object == tool_page.CHOICE_CHANGED
+
+
 def test_the_first_fields_time_starts_at_the_press_of_the_walk_button(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
