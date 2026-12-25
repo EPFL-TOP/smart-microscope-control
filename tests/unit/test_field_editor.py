@@ -16,6 +16,10 @@ from smc.plugins.slots import RoutePosition, RouteResult, WellGeometry
 from smc.ui.field_editor import (
     CURRENT_COLOUR,
     EDIT_KEYS,
+    LIGHT_LEFT,
+    LIGHT_LINE,
+    LIGHT_LIVE,
+    LIGHT_UNKNOWN,
     NO_PROBLEM,
     OVERLAP_COLOUR,
     TIME_TARGET,
@@ -241,9 +245,7 @@ def test_the_lines_say_the_problems_the_light_and_the_time() -> None:
     assert problems_line(()) == NO_PROBLEM
     many = tuple(FieldProblem(f"B2_r{k:03d}", "outside", None) for k in range(8))
     line = problems_line((FieldProblem("B2_a001", "overlap", "B2_r000"), *many))
-    assert line.startswith(
-        "1 overlaps and 8 fields outside the allowed area are left: "
-    )
+    assert line.startswith("1 overlap and 8 fields outside the allowed area are left: ")
     assert "B2_a001 and B2_r000" in line
     assert line.endswith("and 3 more")
     assert "channel DAPI" in light_line("DAPI", True)
@@ -255,6 +257,42 @@ def test_the_lines_say_the_problems_the_light_and_the_time() -> None:
     )
     assert "Key to image: 0.60 s (move 0.10 s, frame 0.20 s)" in said
     assert "4 fields: the first 0.90 s, then a median of 0.60 s" in said
+
+
+@pytest.mark.parametrize(
+    ("overlaps", "outside", "words"),
+    [
+        (1, 0, "1 overlap and 0 fields outside"),
+        (2, 1, "2 overlaps and 1 field outside"),
+        (0, 1, "0 overlaps and 1 field outside"),
+    ],
+)
+def test_the_problems_line_says_one_overlap_and_one_field_in_the_singular(
+    overlaps: int, outside: int, words: str
+) -> None:
+    problems = (
+        *(FieldProblem(f"B2_a{k}", "overlap", "B2_r000") for k in range(overlaps)),
+        *(FieldProblem(f"B2_r{k:03d}", "outside", None) for k in range(outside)),
+    )
+
+    assert problems_line(problems).startswith(f"{words} the allowed area are left: ")
+
+
+def test_the_light_line_tells_on_off_unknown_and_live_apart() -> None:
+    on = light_line("BF", True)
+    off = light_line("BF", False)
+    unknown = light_line("BF", None)
+    live = light_line("BF", True, live=True)
+
+    assert on == LIGHT_LINE.format(channel="BF")
+    assert off == LIGHT_LEFT.format(channel="BF")
+    # An auto shutter that could not be read is not "on": smc says it cannot tell.
+    assert unknown == LIGHT_UNKNOWN.format(channel="BF")
+    assert live == LIGHT_LIVE.format(channel="BF")
+    assert len({on, off, unknown, live}) == 4
+    # Live changes nothing of what an off or an unread auto shutter says.
+    assert light_line("BF", False, live=True) == off
+    assert light_line("BF", None, live=True) == unknown
 
 
 def test_the_keys_are_the_tables_and_neither_space_nor_enter() -> None:

@@ -13,7 +13,8 @@ needs and none should write twice:
 * **a path that cannot leave the folder** (``relative_to_run``,
   ``resolve_in_run``): a document written on Windows must be refused on macOS
   and the reverse, and a document copied from elsewhere must not make a stage
-  read or write outside its folder (FM-24).
+  read or write outside its folder, or open a device instead of a file
+  (``RESERVED_NAMES``, FM-24).
 
 Nothing here imports ``smc.plugins`` or ``smc.hardware``: the run document and
 the plugins depend on this module, not the reverse.
@@ -31,6 +32,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, TypeVar
 
 __all__ = [
+    "RESERVED_NAMES",
     "AtomicWriteError",
     "new_token",
     "relative_to_run",
@@ -48,6 +50,30 @@ T = TypeVar("T")
 #: ``_mm_child._write``.
 _LOCK_TRIES = 5
 _LOCK_WAIT_S = 0.05
+
+#: The names Windows keeps for devices, in upper case: a file named ``NUL.tif``
+#: is the null device there, and opening ``COM3.tif`` waits on a serial port, so
+#: no part of a path that smc opens may be one, on any OS (FM-24). The list is
+#: smc's own: ``PurePath.is_reserved`` is deprecated in Python 3.13.
+RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{n}" for n in range(10)}
+    | {f"LPT{n}" for n in range(10)}
+)
+#: Windows takes these for devices too: the console's two streams and the ports numbered in
+#: superscript. No name that smc writes can hold them, so only the reader of a path asks.
+_DEVICE_SPELLINGS = RESERVED_NAMES | frozenset(
+    {"CONIN$", "CONOUT$"}
+    | {
+        f"{port}{digit}"
+        for port in ("COM", "LPT")
+        for digit in (
+            "\N{SUPERSCRIPT ONE}",
+            "\N{SUPERSCRIPT TWO}",
+            "\N{SUPERSCRIPT THREE}",
+        )
+    }
+)
 
 
 class AtomicWriteError(OSError):
@@ -208,16 +234,19 @@ def resolve_in_run(run_dir: Path, relative: str) -> Path:
 
     A run document may have been copied from elsewhere or written on another
     OS, and its paths are text: an absolute one, a drive, a ``..`` or a
-    symlink must not make a stage read or write outside its folder. Both path
+    symlink must not make a stage read or write outside its folder, and a
+    device's name must not make it wait on a port that is not a file. Both path
     flavours are consulted whatever the OS, so a Windows drive is refused on
     macOS too, and a ``..`` written with backslashes on Linux.
 
     Raises:
         ValueError: The text is empty, blank or holds a NUL; is absolute or
-            has a drive in either flavour; has a ``..`` part; cannot be
-            resolved (the OS refused); is ``run_dir`` itself once resolved; or
-            leads outside it through a symlink. Every message starts with the
-            text, quoted.
+            has a drive in either flavour; has a ``..`` part or one that
+            Windows takes for a device (``RESERVED_NAMES`` and the console's and
+            superscript ports' names, whatever follows a ``.`` or a ``:``);
+            cannot be resolved (the OS refused); is ``run_dir``
+            itself once resolved; or leads outside it through a symlink. Every
+            message starts with the text, quoted.
     """
     if not relative.strip() or "\x00" in relative:
         raise ValueError(
@@ -234,6 +263,14 @@ def resolve_in_run(run_dir: Path, relative: str) -> Path:
     if ".." in posix.parts or ".." in windows.parts:
         raise ValueError(
             f"{relative!r} has a '..' part; run-folder paths stay inside the run folder"
+        )
+    if any(
+        part.split(".", 1)[0].split(":", 1)[0].rstrip().upper() in _DEVICE_SPELLINGS
+        for part in (*posix.parts, *windows.parts)
+    ):
+        raise ValueError(
+            f"{relative!r} names a Windows device (CON, NUL, COM1 and the like); "
+            f"run-folder paths name files"
         )
     try:
         root = run_dir.resolve()

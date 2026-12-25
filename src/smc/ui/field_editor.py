@@ -66,6 +66,8 @@ __all__ = [
     "FRAME_CHANGED",
     "LIGHT_LEFT",
     "LIGHT_LINE",
+    "LIGHT_LIVE",
+    "LIGHT_UNKNOWN",
     "LIVE_ENDED_TITLE",
     "LIVE_FRAME_CLICK",
     "LIVE_LABEL",
@@ -78,6 +80,7 @@ __all__ = [
     "NOT_IN_THE_WELL",
     "NOT_REACHED",
     "NOT_THERE",
+    "NO_FIELDS_EDIT",
     "NO_FIELD_LEFT",
     "NO_PROBLEM",
     "NO_SHIFT_LINE",
@@ -199,6 +202,13 @@ NOT_AT_THE_FIELDS: Final = (
     "The fields are looked at only at the recipe's question of the fields"
 )
 DRY_RUN_NO_WALK: Final = "The fields are not looked at in a dry run: nothing moves"
+#: Said when the walk is pressed, not at *Save*: an operator who edits for an hour and learns
+#: there that the list cannot be written has lost the hour (FM-112).
+NO_FIELDS_EDIT: Final = (
+    "The fields cannot be saved: the plugin fields-edit is not loaded (smc run --list "
+    "says why). If smc was updated without reinstalling, run pip install -e . in the "
+    "smc folder, then start the tool again"
+)
 NOTHING_TO_UNDO: Final = "No edit of the fields to undo"
 NOTHING_TO_REDO: Final = "No edit of the fields to redo"
 #: A name the list no longer holds (another tab deleted it, an undo removed it).
@@ -214,7 +224,10 @@ NOT_REACHED: Final = (
     "the stage stopped {miss:.1f} um from the field: no edit was written"
 )
 BUSY: Final = "Still going to {name}"
-PROBLEMS_LEFT: Final = "{overlaps} overlaps and {outside} fields outside the allowed area are left: {names}"
+#: ``{overlaps}`` and ``{outside}`` come with their word, in the number's form.
+PROBLEMS_LEFT: Final = (
+    "{overlaps} and {outside} outside the allowed area are left: {names}"
+)
 NO_PROBLEM: Final = "No overlap; every field inside the allowed area"
 FIELD_TITLE: Final = "{name}, field {k} of {n} in {well}: {state}"
 STATE_PROPOSED: Final = "as proposed"
@@ -234,6 +247,17 @@ LIGHT_LINE: Final = "Light: the shutter opens for each frame only; channel {chan
 LIGHT_LEFT: Final = (
     "Light: the auto shutter is off, so the light stays as the stand has it; channel "
     "{channel}"
+)
+#: Live is a loop of snaps: with the auto shutter on, the shutter opens and closes around each
+#: exposure, one after another until Live ends. Nothing holds it open.
+LIGHT_LIVE: Final = (
+    "Light: Live takes one frame after another until L ends it, the shutter opening for each; "
+    "channel {channel}, as set at the stand"
+)
+#: No shutter role, or its auto shutter could not be read: neither of the two lines above.
+LIGHT_UNKNOWN: Final = (
+    "Light: smc cannot tell whether the shutter opens for each frame only; channel "
+    "{channel}, as set at the stand"
 )
 CHANNEL_UNNAMED: Final = "(not named by the stand)"
 NO_SHIFT_LINE: Final = (
@@ -264,7 +288,9 @@ class FieldVisit:
     the stage's target (the stop plus the shift), ``reached_um`` the move's readback, ``None``
     when it did not return one. ``asked_s`` is ``time.monotonic()`` when the key or the click
     was received, so that the view takes key to image from the visit's own stamps (FM-326).
-    ``problem`` is what went wrong, in words; ``""`` for nothing.
+    ``problem`` is what went wrong, in words; ``""`` for nothing. ``auto_shutter`` is whether
+    the core opens the shutter around each exposure, read beside the frame whatever the lamp
+    reads; ``None`` when there is no shutter or the read raised (D12).
     """
 
     name: str | None
@@ -277,6 +303,7 @@ class FieldVisit:
     frame_s: float
     channel: str | None
     problem: str = ""
+    auto_shutter: bool | None = None
 
 
 def nudge_delta(side: Side, step_um: float, *, matrix: Matrix2) -> tuple[float, float]:
@@ -484,16 +511,32 @@ def problems_line(problems: Sequence[FieldProblem]) -> str:
     if len(named) > _NAMES_SHOWN:
         shown += f" and {len(named) - _NAMES_SHOWN} more"
     return PROBLEMS_LEFT.format(
-        overlaps=len(overlaps), outside=len(outside), names=shown
+        overlaps=_counted(len(overlaps), "overlap"),
+        outside=_counted(len(outside), "field"),
+        names=shown,
     )
 
 
-def light_line(channel: str | None, auto_shutter: bool | None) -> str:
-    """D12's line: the shutter opens for each frame only, or the light stays as the stand has it, and the channel the frames are taken in."""
+def _counted(n: int, word: str) -> str:
+    """``1 overlap``, ``0 overlaps``: the word follows the count."""
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def light_line(
+    channel: str | None, auto_shutter: bool | None, *, live: bool = False
+) -> str:
+    """D12's line: what the light does, and the channel the frames are taken in.
+
+    Read while focusing, so it says what the sample is lit by: under Live, one exposure after
+    another; with the auto shutter off, as the stand has it; an auto shutter nobody could read
+    is said as such.
+    """
     named = channel if channel else CHANNEL_UNNAMED
     if auto_shutter is False:
         return LIGHT_LEFT.format(channel=named)
-    return LIGHT_LINE.format(channel=named)
+    if auto_shutter is None:
+        return LIGHT_UNKNOWN.format(channel=named)
+    return (LIGHT_LIVE if live else LIGHT_LINE).format(channel=named)
 
 
 def time_line(times: Sequence[tuple[float, float, float]]) -> str:

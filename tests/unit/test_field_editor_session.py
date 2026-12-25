@@ -8,6 +8,7 @@ light.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Any, cast
 import pytest
 
 from smc.hardware import Microscope
-from smc.hardware.capabilities import XY, XYStage
+from smc.hardware.capabilities import XY, Shutter, XYStage
 from smc.hardware.errors import MotionStoppedError
 from smc.hardware.profile import Profile, RecipeSection
 from smc.plugins.geometry import footprint
@@ -370,6 +371,45 @@ def test_a_visit_moves_to_the_stop_plus_the_shift_and_takes_one_frame(
     assert frame.xy_um == visit.reached_um
     # A visit writes nothing.
     assert _edits(session) is None
+
+
+def test_a_visit_keeps_the_stamp_the_view_gave_it(session: StandSession) -> None:
+    session.visit_field("B2_r000", asked_s=12.5)
+    _done(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert visit.asked_s == 12.5
+
+    before = time.monotonic()
+    session.visit_field("B2_r001")
+    _done(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert visit.asked_s >= before  # without one, stamped when it is asked
+
+
+def test_a_visit_keeps_the_auto_shutter_it_took_its_frame_under(
+    session: StandSession,
+    stand: Microscope,
+    core: FakeCore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def read(name: str) -> bool | None:
+        _visit(session, name)
+        visit = session.field_visit()
+        assert visit is not None
+        return visit.auto_shutter
+
+    assert read("B2_r000") is True
+    core.setAutoShutter(False)
+    assert read("B2_r001") is False
+
+    def raising() -> bool:
+        raise RuntimeError("Core: the shutter does not answer")
+
+    # A read that raises is "unknown", never "on" (the editor's light line).
+    monkeypatch.setattr(stand.get(Shutter), "auto_shutter", raising)
+    assert read("B2_r000") is None
 
 
 def test_a_visit_is_refused_while_an_activity_runs_under_live_off_the_choice_and_in_a_dry_run(

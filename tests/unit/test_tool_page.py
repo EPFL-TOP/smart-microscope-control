@@ -110,6 +110,7 @@ from smc.recipes.shape import CHOICE_ASK, MARKS_ASK, action_name
 from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
 from smc.run.document import (
     AskText,
+    ReadRecord,
     RecipeEvent,
     RunDocument,
     RunDocumentError,
@@ -337,9 +338,13 @@ def _recipe_profile() -> Profile:
 
 
 def _closed_page(
-    tmp_path: Path, profile: Profile, *, dry_run: bool = False
+    tmp_path: Path,
+    profile: Profile,
+    *,
+    dry_run: bool = False,
+    fields_edit: bool = True,
 ) -> Iterator[PlatePage]:
-    """A closed page over a fake stand of ``profile``, with the two test plugins; the fixtures' body."""
+    """A closed page over a fake stand of ``profile``, with the two test plugins and, unless ``fields_edit`` is off, ``fields-edit`` (the walk to the fields checks that it is registered); the fixtures' body."""
     opened: list[Microscope] = []
 
     def opener() -> Microscope:
@@ -357,6 +362,17 @@ def _closed_page(
         entry_points=[
             EntryPoint(name="slow", value=f"{__name__}:Slow", group=GROUP),
             EntryPoint(name="still", value=f"{__name__}:Still", group=GROUP),
+            *(
+                [
+                    EntryPoint(
+                        name="fields-edit",
+                        value="smc.plugins.fields_edit.plugin:FieldsEditPlugin",
+                        group=GROUP,
+                    )
+                ]
+                if fields_edit
+                else []
+            ),
         ],
     )
     try:
@@ -372,6 +388,12 @@ def _closed_page(
 def page(tmp_path: Path) -> Iterator[PlatePage]:
     """A closed page over a fake stand whose profile names what both recipes need of it: the tool has its button (m5 §35)."""
     yield from _closed_page(tmp_path, _recipe_profile())
+
+
+@pytest.fixture
+def unreinstalled_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """``page`` of an smc pulled without a reinstall: ``fields-edit`` is not registered."""
+    yield from _closed_page(tmp_path, _recipe_profile(), fields_edit=False)
 
 
 @pytest.fixture
@@ -7240,6 +7262,7 @@ def _write_route(
     band_um: float = WALL_MARGIN_UM,
     started: datetime = STARTED,
     took_s: float = TOOK_S,
+    params: dict[str, Any] | None = None,
 ) -> None:
     """The ``route`` record of a choice: ``done`` with its result, or ``stopped``, ``failed`` or ``running`` with none."""
     write_stage(
@@ -7256,7 +7279,9 @@ def _write_route(
             profile=Profile.demo().microscope.name,
             dry_run=False,
             smc_version="0",
-            params={"wall_margin_um": band_um, "selector": "low-mag-survey"},
+            params={"wall_margin_um": band_um, "selector": "low-mag-survey"}
+            if params is None
+            else params,
             result=result.model_dump(mode="json")
             if result is not None and status is StageStatus.done
             else None,
@@ -8069,8 +8094,9 @@ def _write_shift(
     measured: ObjectiveShiftResult,
     *,
     started: datetime = STARTED - timedelta(hours=1),
+    reads: dict[str, ReadRecord | None] | None = None,
 ) -> None:
-    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice (``started`` another time: another measure)."""
+    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice (``started`` another time: another measure; ``reads``: the attempts it read)."""
     write_stage(
         page.run_doc,
         StageRecord(
@@ -8084,7 +8110,28 @@ def _write_shift(
             dry_run=False,
             smc_version="0",
             params={},
+            reads={} if reads is None else reads,
             result=measured.model_dump(mode="json"),
+        ),
+    )
+
+
+def _write_walls(page: PlatePage, attempt: str) -> None:
+    """A record of a stage whose slot another stage read: a new ``attempt`` of it leaves that other stage stale."""
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="walls-stub",
+            provides="walls-stub",
+            attempt=attempt,
+            status=StageStatus.done,
+            started_utc=STARTED - timedelta(hours=2),
+            finished_utc=STARTED - timedelta(hours=2),
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={},
         ),
     )
 
@@ -8105,6 +8152,9 @@ def test_the_shift_line_says_the_lists_own_rule(
     assert view.shift_line.object.endswith(
         "In NIS-Elements the cells may lie off the centre of their fields."
     )
+    # The left column is the same in both views of the choice (m5 §37 D1), so its line names no
+    # drawing of one of them: the shift view draws no cell and no field.
+    assert view.shift_line.object.startswith("The fields are chosen on the ")
 
     well = ShiftWell(
         well="A1",
@@ -8142,6 +8192,8 @@ def test_the_shift_line_says_the_lists_own_rule(
         map=TEN, scan=FORTY, dx=12.5, dy=-3.0
     )
     assert "(+12.5, -3.0) um" in view.shift_line.object
+    assert view.shift_line.object.startswith("The fields are chosen on the ")
+    assert view.shift_line.object.endswith(f"so that {FORTY} images the same places.")
 
     # The same record as the code of before #1043 wrote it, no `measured_from`: the shift
     # is the walls' fit, and the line says that it is not added (m3 §34.8 D17).
@@ -8763,6 +8815,50 @@ def test_a_new_document_forgets_the_shift_view_with_the_rest(
     for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
         assert not widget.visible
     assert view.shift_words.object == ""
+
+
+def test_a_new_document_forgets_the_shift_record_of_the_last(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, fixed_day: date
+) -> None:
+    # The view parses a record again only when its stamps change (D6), so a new plate whose
+    # record has the stamps of the last one's would show the last plate's shift.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    assert view._shift_result is not None
+
+    page.new_plate()
+    page.run_doc.write_text("{not json", encoding="utf-8")
+    view.refresh()
+    assert view._shift_result is None
+
+    page.run_doc.unlink()
+    other = record.model_copy(update={"shift_xy_um": (99.0, -99.0)})
+    _write_shift(page, other)
+    view.refresh()
+
+    assert view._shift_result is not None
+    assert view._shift_result.shift_xy_um == (99.0, -99.0)
+
+
+def test_a_shift_record_gone_stale_with_the_same_stamps_hides_the_second_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a record says of itself is its status and its two times; whether this stand can still
+    # use it is not in them: a stage it read from that has run again leaves them as they were.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    _write_walls(page, "w1")
+    _write_shift(
+        page,
+        record,
+        reads={"walls-stub": ReadRecord(plugin="walls-stub", attempt="w1")},
+    )
+    update(view)
+    assert view.shift_switch.visible
+
+    _write_walls(page, "w2")
+    update(view)
+
+    assert view._shift_result is None
+    assert not view.shift_switch.visible
 
 
 def test_a_press_from_a_tab_whose_screen_is_not_the_choice_sets_nothing(
@@ -9527,7 +9623,7 @@ def test_the_working_panel_says_the_stand_does_not_move_of_an_offline_activity_o
 ) -> None:
     # D103, D104: the claim is made from the plugin's own ``offline`` attribute, and of no
     # other activity: a scan drives the stand, and a tool smc does not know may.
-    assert page.session.offline_tools() == frozenset({"still"})
+    assert page.session.offline_tools() == frozenset({"still", "fields-edit"})
     say = _scan_status(page, monkeypatch)
     view = shown(page)
 
@@ -9744,6 +9840,37 @@ def test_walk_shows_the_editor_columns_and_back_the_band(
     assert not view.edit_column.visible
     assert view.choice_column.visible
     assert calls == [("visit_field", "A1_r000")]
+
+
+def test_the_editors_light_line_is_the_visits_and_says_live_while_live_goes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import (
+        LIGHT_LEFT,
+        LIGHT_LINE,
+        LIGHT_LIVE,
+        LIGHT_UNKNOWN,
+    )
+
+    live = {"on": False}
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: live["on"]))
+    held = {"visit": dataclasses.replace(_visit_of("A1_r000"), auto_shutter=False)}
+    view, _calls_made = _editing(page, monkeypatch, held["visit"])
+    monkeypatch.setattr(page, "field_visit", lambda: held["visit"])
+    assert view.light_line.object == LIGHT_LEFT.format(channel="DAPI")
+
+    held["visit"] = dataclasses.replace(held["visit"], auto_shutter=True)
+    update(view)
+    assert view.light_line.object == LIGHT_LINE.format(channel="DAPI")
+
+    live["on"] = True
+    update(view)
+    assert view.light_line.object == LIGHT_LIVE.format(channel="DAPI")
+
+    live["on"] = False
+    held["visit"] = dataclasses.replace(held["visit"], auto_shutter=None)
+    update(view)
+    assert view.light_line.object == LIGHT_UNKNOWN.format(channel="DAPI")
 
 
 def test_the_editor_column_asks_first_then_save_and_the_way_back_then_the_picture(
@@ -10289,14 +10416,230 @@ def test_a_key_while_a_field_goes_is_dropped_and_said_busy(
 
     view, calls = _editing(page, monkeypatch)
     calls.clear()
-    going = dataclasses.replace(page.status(), running=FIELD_ACTIVITY)
-    monkeypatch.setattr(page, "status", lambda: going)
+    monkeypatch.setattr(type(page), "running", property(lambda self: FIELD_ACTIVITY))
 
     view.keys._handle_msg({"key": "n", "shift": False})
     view.edit_buttons["delete"].clicks += 1
 
     assert calls == []
     assert view.message.object == BUSY.format(name="A1_r000")
+
+
+def _picture_click(view: ToolView, x_um: float, y_um: float) -> tuple[float, float]:
+    """Where a click on the editor's picture of the well lands on the stage point ``(x_um, y_um)``, in the figure's units."""
+    from smc.ui.well_mosaic import drawn_point
+
+    assert view._edit_map_of is not None, "the well's picture was not drawn"
+    canvas, flips, _well = view._edit_map_of
+    row, col = drawn_point(canvas, flips, x_um, y_um)
+    return col * canvas.um_per_px, row * canvas.um_per_px
+
+
+def test_without_fields_edit_the_editor_does_not_open_and_nothing_moves(
+    unreinstalled_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import NO_FIELDS_EDIT
+
+    view, _seed = _the_choice(unreinstalled_page, monkeypatch)
+    calls = _calls(unreinstalled_page, monkeypatch)
+
+    view.walk_button.clicks += 1
+
+    assert view.message.object == NO_FIELDS_EDIT
+    assert calls == []
+    assert not view.edit_column.visible
+    assert view.choice_column.visible
+
+
+def test_a_key_or_a_click_in_the_editor_reads_no_stand_before_it_asks(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A status reads the stand (133 to 464 ms at the Ti2-E): read before the ask, it would
+    # be left out of the key-to-image time the visit is stamped for (D13).
+    view, calls = _editing(page, monkeypatch)
+    _the_frame(page, monkeypatch, 1)
+    view.frame_tick()
+    stop = view._edit_route().positions[1]  # type: ignore[union-attr]
+    at = _picture_click(view, stop.x_um, stop.y_um)
+    real, real_session = page.status, page.session.status
+    monkeypatch.setattr(page, "status", lambda: calls.append(("status",)) or real())
+    monkeypatch.setattr(
+        page.session,
+        "status",
+        lambda: calls.append(("status",)) or real_session(),
+    )
+
+    for asked, press in (
+        ("visit_field", lambda: view.on_action("next", shift=False)),
+        ("recentre_field", lambda: view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)),
+        ("visit_field", lambda: view.on_map_tap(*at)),
+    ):
+        calls.clear()
+        press()
+        assert calls[0][0] == asked, calls
+
+
+def test_a_click_on_the_wells_picture_visits_the_field_or_the_point(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import field_at
+
+    view, calls = _editing(page, monkeypatch)
+    monkeypatch.setattr(
+        page, "visit_point", lambda *args: calls.append(("visit_point", *args))
+    )
+    route = view._edit_route()
+    assert route is not None
+    assert view._edit_map_of is not None
+    well = view._edit_map_of[2]
+    stop = next(p for p in route.positions if p.well == well)
+    calls.clear()
+
+    view.on_map_tap(*_picture_click(view, stop.x_um, stop.y_um))
+    assert calls == [("visit_field", stop.name)]
+
+    # A point of the well that no field's footprint holds: the stage goes there.
+    off = (stop.x_um, stop.y_um + 2000.0)
+    assert field_at(route, well, *off) is None
+    calls.clear()
+    view.on_map_tap(*_picture_click(view, *off))
+
+    assert [c[:2] for c in calls] == [("visit_point", well)]
+    assert calls[0][2:] == pytest.approx(off)
+
+
+def test_a_click_on_a_frame_of_another_shape_is_refused_with_both_sizes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One matrix for the editor's geometry, the proposal's: on a frame of another shape the click
+    # would land elsewhere than where it was made, so it moves nothing and says both sizes.
+    from smc.ui.field_editor import SHAPE_DIFFERS
+
+    view, calls = _editing(page, monkeypatch)
+    height, width = SEED_SHAPE
+    wide = Frame(
+        number=1,
+        image=np.zeros((height, width + 8), dtype=np.uint16),
+        bit_depth=12,
+        exposure_ms=None,
+        pixel_size_um=0.25,
+        xy_um=None,
+        taken_utc=datetime.now(timezone.utc),
+        summary="",
+    )
+    monkeypatch.setattr(page, "frame", lambda: wide)
+    view.frame_tick()
+    calls.clear()
+
+    view.on_frame_tap(10.0, 10.0)
+
+    assert calls == []
+    assert view.message.object == SHAPE_DIFFERS.format(
+        h=height, w=width + 8, H=height, W=width
+    )
+
+
+def test_a_click_while_a_field_goes_is_dropped_and_said_busy(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import BUSY, FIELD_ACTIVITY
+
+    view, calls = _editing(page, monkeypatch)
+    _the_frame(page, monkeypatch, 1)
+    view.frame_tick()
+    stop = view._edit_route().positions[1]  # type: ignore[union-attr]
+    at = _picture_click(view, stop.x_um, stop.y_um)
+    monkeypatch.setattr(type(page), "running", property(lambda self: FIELD_ACTIVITY))
+
+    for press in (
+        lambda: view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25),
+        lambda: view.on_map_tap(*at),
+    ):
+        calls.clear()
+        view.message.object = ""
+        press()
+        assert calls == []
+        assert view.message.object == BUSY.format(name="A1_r000")
+
+
+def test_the_editor_draws_its_pictures_again_only_when_they_changed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145: the frame callback runs ten times a second and the tick once a second; a picture
+    # rebuilt at each is a page that cannot keep up with the stage.
+    view, _calls_made = _editing(page, monkeypatch)
+    _the_frame(page, monkeypatch, 1)
+    drawn: list[str] = []
+    for name, pane in (("map", view.edit_map), ("frame", view.image_view)):
+        real = pane.show
+
+        def show(
+            *args: Any, _name: str = name, _real: Any = real, **kwargs: Any
+        ) -> Any:
+            drawn.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(pane, "show", show)
+    view.frame_tick()
+    update(view)
+    assert "frame" in drawn
+    drawn.clear()
+
+    for _ in range(3):
+        view.frame_tick()
+        view.tick()
+    update(view)
+    assert drawn == []
+
+    # A list that changed is drawn again, both pictures, once.
+    _field_edits(page, _delete("A1_r001"))
+    update(view)
+    view.frame_tick()
+    view.tick()
+    assert sorted(drawn) == ["frame", "map"]
+
+
+def test_save_is_refused_when_another_tab_swapped_the_last_edit(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made = _editing(page, monkeypatch)
+    ran: list[Any] = []
+    monkeypatch.setattr(page, "run_recipe", lambda *a, **k: ran.append(a))
+    _field_edits(page, _delete("A1_r001"))
+    update(view)
+    # Another tab undid that edit and made another: as many edits as this tab drew, not the same.
+    other = _delete("A1_r000").model_copy(update={"utc": STARTED + timedelta(hours=2)})
+    _field_edits(page, other)
+
+    view.edit_save_button.clicks += 1
+
+    assert ran == []
+    assert view.message.object == tool_page.CHOICE_CHANGED
+
+
+def test_the_first_fields_time_starts_at_the_press_of_the_walk_button(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    clock = {"now": 100.0}
+    view._monotonic = lambda: clock["now"]
+    real_refresh = view.refresh
+
+    def refresh() -> None:
+        clock["now"] = 105.0  # what the walk reads before it asks takes time
+        real_refresh()
+
+    monkeypatch.setattr(view, "refresh", refresh)
+    asked: list[float | None] = []
+    monkeypatch.setattr(
+        page.session,
+        "visit_field",
+        lambda name, *, page, asked_s=None: asked.append(asked_s),
+    )
+
+    view.walk_button.clicks += 1
+
+    assert asked == [100.0]
 
 
 def test_the_problems_line_counts_and_names_and_does_not_block_save(
@@ -10325,6 +10668,81 @@ def test_the_problems_line_counts_and_names_and_does_not_block_save(
     assert line.startswith("3 overlaps and 0 fields outside"), line
     assert "A1_r000 and A1_a001" in line
     assert not view.edit_save_button.disabled
+
+
+def _editing_with_params(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]
+) -> ToolView:
+    """The editor opened on a choice whose ``route`` record holds ``params``."""
+    view, seed = _the_choice(page, monkeypatch)
+    _write_route(page, _route_of(seed, CHOICE_STOPS), params=params)
+    update(view)
+    _calls(page, monkeypatch)
+    monkeypatch.setattr(page, "field_visit", lambda: _visit_of("A1_r000"))
+    view.walk_button.clicks += 1
+    return view
+
+
+def test_the_editor_judges_the_band_the_proposal_was_made_with(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.run import FieldEdit
+
+    bands: dict[str, float] = {}
+    real_map, real_outline = tool_page.map_layers, tool_page.outline_of
+
+    def map_layers(*args: Any, band_um: float, **kwargs: Any) -> Any:
+        bands["map"] = band_um
+        return real_map(*args, band_um=band_um, **kwargs)
+
+    def outline_of(geometry: Any, *, margin_um: float) -> Any:
+        bands["allowed"] = margin_um
+        return real_outline(geometry, margin_um=margin_um)
+
+    monkeypatch.setattr(tool_page, "map_layers", map_layers)
+    monkeypatch.setattr(tool_page, "outline_of", outline_of)
+    # A record that names no band: route's own default, 0, which fields-edit judges with.
+    # The choice screen's ``band_of`` reads the stand's 800 um of the same record.
+    view = _editing_with_params(page, monkeypatch, {"selector": "low-mag-survey"})
+    geometry = view._choice_scan_of().geometry["A1"]  # type: ignore[union-attr]
+    near_the_wall = (
+        geometry.center_um[0] + geometry.size_um[0] / 2.0 - 400.0,
+        geometry.center_um[1],
+    )
+    _field_edits(
+        page,
+        FieldEdit(
+            kind="add",
+            name="A1_a001",
+            well="A1",
+            utc=STARTED + timedelta(hours=1),
+            to_um=near_the_wall,
+            after="A1_r000",
+        ),
+    )
+    update(view)
+    _the_frame(page, monkeypatch, 1)
+    view.frame_tick()
+
+    assert "A1_a001" not in view.edit_problems_line.object
+    assert bands == {"map": 0.0, "allowed": 0.0}
+
+
+def test_the_excluded_centre_of_the_proposal_reaches_the_problems_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _editing_with_params(
+        page,
+        monkeypatch,
+        {
+            "wall_margin_um": 0.0,
+            "exclude_centre_um": 3000.0,
+            "selector": "low-mag-survey",
+        },
+    )
+
+    # A2's one field overlaps nothing: it is named only for lying in the excluded centre.
+    assert "A2_r002" in view.edit_problems_line.object
 
 
 def test_save_is_refused_when_the_edits_changed_since_the_tab_drew(

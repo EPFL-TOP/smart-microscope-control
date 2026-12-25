@@ -7145,7 +7145,7 @@ def test_the_drive_names_are_the_pages_own(snap) -> None:
 COUNTS_800 = "At 800 um: 15 fields holding 15 objects in 2 wells"
 COUNTS_1500 = "At 1500 um: 14 fields holding 14 objects in 2 wells"
 BAND_LINE_800 = "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
-SHIFT_LINE = "Drawn on the Nikon 10X S Fluor frames; the list adds the shift measured"
+SHIFT_LINE = "The fields are chosen on the Nikon 10X S Fluor frames; the list adds the shift measured"
 #: What ``_TOOL_IMAGE_JS`` answers for a picture that fills its frame's height: 100 units
 #: drawn over 612 px, in a frame 780 px wide that shows 127.45 units across.
 FILLS_HEIGHT = {
@@ -7320,6 +7320,7 @@ def test_the_shift_states_say_the_names_and_the_lines_the_page_does(snap) -> Non
 def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
     # The script imports nothing of smc at import: its copies of the editor's labels, class names
     # and lines are pinned here (m5 §36 D1, D9, D10, D15, #1074).
+    from smc.plugins.fields_edit.algorithm import FieldProblem
     from smc.ui import field_editor, tool, tool_page
 
     assert snap.TOOL_WALK == field_editor.WALK_LABEL
@@ -7378,14 +7379,27 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     assert snap.TOOL_EDIT_ADDED in added
     assert snap.TOOL_EDIT_ADDED not in proposed
     # The choice's own picture and an empty frame are not a field's frame.
+    # Live's two titles and its light line, which the walk waits on (m5 §36 D11, D12).
+    assert snap.TOOL_EDIT_LIVE in field_editor.LIVE_TITLE
+    assert snap.TOOL_EDIT_LIVE not in field_editor.LIVE_ENDED_TITLE
+    assert snap.TOOL_EDIT_LIVE_ENDED in field_editor.LIVE_ENDED_TITLE
+    assert field_editor.LIGHT_LIVE.startswith(snap.TOOL_EDIT_LIGHT_LIVE)
+    assert not field_editor.LIGHT_LINE.startswith(snap.TOOL_EDIT_LIGHT_LIVE)
     assert snap.TOOL_EDIT_TITLE.search(field_editor.TIME_TARGET) is None
     assert snap.TOOL_EDIT_TITLE.search(f"B2: {field_editor.STATE_NOT_A_FIELD}") is None
     # The lines under the buttons, each by what it begins with, and none taken for another.
     lines = {
         "field": field_editor.FIELD_LINE.format(name="B2_r003", k=4, n=14, well="B2"),
         "problems": field_editor.NO_PROBLEM,
-        "problems left": field_editor.PROBLEMS_LEFT.format(
-            overlaps=1, outside=0, names="B2_r004 and B2_a001"
+        # One overlap (the singular) and two (the plural) are both the problems' line.
+        "problems left": field_editor.problems_line(
+            (FieldProblem("B2_r004", "overlap", "B2_a001"),)
+        ),
+        "problems left, plural": field_editor.problems_line(
+            (
+                FieldProblem("B2_r004", "overlap", "B2_a001"),
+                FieldProblem("B2_r005", "overlap", "B2_a001"),
+            )
         ),
         "time": field_editor.TIME_TARGET,
         "light": field_editor.LIGHT_LINE.format(channel="BF"),
@@ -7395,6 +7409,7 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
         "field": snap.TOOL_EDIT_FIELD_LINE,
         "problems": snap.TOOL_EDIT_PROBLEMS,
         "problems left": snap.TOOL_EDIT_PROBLEMS,
+        "problems left, plural": snap.TOOL_EDIT_PROBLEMS,
         "time": snap.TOOL_EDIT_TIME,
         "light": snap.TOOL_EDIT_LIGHT,
         "focus": snap.TOOL_EDIT_FOCUS,
@@ -7472,7 +7487,10 @@ class _EditorPage:
     another button (the step's) shows the field it showed.
     ``lag`` is how many rests a key's frame takes to reach the title (a browser's is never at
     once), ``extent`` the frame's ``(dw, dh, sent_width)`` as BokehJS reads them, and
-    ``arrow_um`` how far ``ArrowRight`` moves (a step the page did not take moves less).
+    ``arrow_um`` how far ``ArrowRight`` moves (a step the page did not take moves less). ``l``
+    starts Live and ends it, ``t`` takes the field's frame again, and the light line under the
+    buttons follows; ``map_um`` is the well picture's x range, which the wheel narrows and widens.
+    ``light`` is the line the page draws under Live, ``zooms`` whether its wheel zooms at all.
     """
 
     def __init__(
@@ -7482,28 +7500,51 @@ class _EditorPage:
         lag: int = 0,
         extent: tuple[float, float, float] = (512.0, 512.0, 512.0),
         arrow_um: float = 50.0,
+        light: str = "Light: Live takes one frame after another until L ends it; channel BF",
+        zooms: bool = True,
     ) -> None:
         self.k = 0
         self.n = n
         self.lag = lag
         self.extent = extent
         self.arrow_um = arrow_um
+        self.light = light
+        self.zooms = zooms
+        self.live = ""
+        self.map_um = 1000.0
         self.state = "as proposed"
         self.order: list[str] = []
+        #: Where the mouse went, the corner the page is read from among them.
+        self.moves: list[tuple[float, float]] = []
         self.rests = 0
         self.due: tuple[int, Any] | None = None
         self.viewport_size = {"width": 1280, "height": 800}
         self.keyboard = SimpleNamespace(press=self._press)
         self.mouse = SimpleNamespace(
-            move=lambda x, y: None,
+            move=lambda x, y: self.moves.append((x, y)),
             click=lambda x, y: self._tap(x, y),
+            wheel=self._wheel,
         )
+
+    def _wheel(self, dx: float, dy: float) -> None:
+        self.order.append(f"wheel:{dy:g}")
+        if self.zooms:  # Bokeh's wheel zoom, measured: the range times 1 +- |dy| / 600
+            self.map_um *= 1.0 + dy / 600.0
+
+    def wait_for_function(self, script: str, *, arg: list[Any]) -> None:
+        _name, width, wider = arg
+        if not (self.map_um > width if wider else self.map_um < width):
+            raise TimeoutError(f"the x range stayed at {self.map_um:g} um")
 
     def _title(self) -> str:
         if self.k == 0:
             return "B2: 14 fields"
         name = "B2_a001" if self.state == "added" else f"B2_r{self.k - 1:03d}"
-        return f"{name}, field {self.k} of {self.n} in B2: {self.state}"
+        live = {
+            "on": "; Live: L ends it, then T takes the field's frame",
+            "ended": "; Live ended: T takes the field's frame",
+        }.get(self.live, "")
+        return f"{name}, field {self.k} of {self.n} in B2: {self.state}{live}"
 
     def _press(self, key: str) -> None:
         self.order.append(f"key:{key}")
@@ -7513,6 +7554,10 @@ class _EditorPage:
             self._apply(key)
 
     def _apply(self, key: str) -> None:
+        if key == "l":
+            self.live = "ended" if self.live == "on" else "on"
+            return
+        self.live = ""
         self.state = "as proposed"
         if key == "n":
             self.k += 1
@@ -7544,13 +7589,17 @@ class _EditorPage:
 
     def locator(self, selector: str) -> MagicMock:
         found = MagicMock()
-        found.all_inner_texts.return_value = ["B2_r000: field 1 of 14, B2"]
+        light = self.light if self.live == "on" else "Light: as before"
+        found.all_inner_texts.return_value = ["B2_r000: field 1 of 14, B2", light]
         group = MagicMock()
         group.count.return_value = 0
         found.get_by_role.return_value = group
         return found
 
     def evaluate(self, script: str, arg: list[Any]) -> Any:
+        # ``_EDIT_MAP_JS``: the well picture's centre and its x range's width.
+        if arg == ["smc-tool-edit-map"]:
+            return [200.0, 300.0, self.map_um]
         # ``_IMAGE_POINT_JS`` takes the figure's name and a point in its units.
         if len(arg) == 3:
             self.order.append(f"point:{arg[1]:g},{arg[2]:g}")
@@ -7569,13 +7618,21 @@ class _EditorPage:
         self.order.append(f"viewport:{size['width']}x{size['height']}")
 
 
+@pytest.mark.parametrize("lag", [0, 3])
 def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_warm(
-    snap,
+    snap, lag: int
 ) -> None:
-    page = _EditorPage(n=4)
+    # With a lag, as in a browser, a title is drawn some rests after its press: each step of
+    # the walk waits for what the page draws, or it reads the screen of the step before.
+    page = _EditorPage(n=4, lag=lag)
+    whole = page.map_um
     readings = dict(snap._act_tool_edit(page, _fake_stand()))
+    # The wheel is notched back to where it was: the states after this one photograph the well.
+    assert page.map_um == pytest.approx(whole, rel=0.02)
     # One press of the walk's button, then six keys that each change the field: N up to the
-    # list's last field, P from there (a press at the last field would show nothing new).
+    # list's last field, P from there (a press at the last field would show nothing new). Then
+    # Live on, off and the field's frame taken again, and a wheel notch on the well's picture
+    # and back, before the mouse rests by the corner.
     assert page.order == [
         f"click:{snap.TOOL_WALK}",
         "key:n",
@@ -7584,13 +7641,48 @@ def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_w
         "key:p",
         "key:n",
         "key:p",
+        "key:l",
+        "key:l",
+        "key:t",
+        f"wheel:{snap.TOOL_MAP_WHEEL_DELTA:g}",
+        f"wheel:{-snap.TOOL_MAP_WHEEL_DELTA:g}",
     ]
+    # The wheel is turned over the well's picture, then the mouse rests by the corner.
+    assert page.moves[0] == (200.0, 300.0)
+    assert page.moves[-1] != (200.0, 300.0)
     assert readings["first field"].startswith(
         "B2_r000, field 1 of 4 in B2: as proposed"
     )
     assert readings["key to image in the browser"].startswith("first ")
     assert "over 5 (warm)" in readings["key to image in the browser"]
     assert readings["field line"] == "B2_r000: field 1 of 14, B2"
+    assert snap.TOOL_EDIT_LIVE in readings["L: Live"]
+    assert readings["light line under Live"].startswith(snap.TOOL_EDIT_LIGHT_LIVE)
+    assert snap.TOOL_EDIT_LIVE_ENDED in readings["L: Live ended"]
+    assert "; Live" not in readings["T: the field's frame"]
+    assert readings["wheel over the well's picture, x range"] == (
+        "1000 um, then 900 um in, 990 um out"
+    )
+
+
+def test_a_light_line_that_does_not_say_live_fails_the_edit_state(snap) -> None:
+    # The page that keeps saying the shutter opens for each frame only while Live goes is what
+    # item 2 of #1154 is about: the walk fails on it, not photographs it.
+    page = _EditorPage(n=4, light="Light: the shutter opens for each frame only")
+    page.k = 1
+    clock = iter(range(0, 10**6, 5))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(snap.time, "monotonic", lambda: float(next(clock)))
+        with pytest.raises(snap.ChainFailedError, match="one frame after another"):
+            snap._live_and_back(page)
+
+
+def test_a_well_picture_whose_wheel_does_not_zoom_fails_the_edit_state(snap) -> None:
+    page = _EditorPage(zooms=False)
+
+    with pytest.raises(TimeoutError):
+        snap._wheel_the_well_picture(page)
 
 
 def test_the_edit_state_presses_the_fields_first_when_the_shift_view_is_up(
@@ -8042,6 +8134,109 @@ def test_the_shift_view_is_read_for_its_switch_select_toggle_title_lines_and_pic
     assert dict(snap._shift_readings(page))["legend"] == "none"
 
 
+class _EdgeSelect:
+    """The shift view's edge select: ``options`` as the page labels them, ``shown`` the one picked, and every pick."""
+
+    def __init__(self, options: list[str], shown: str) -> None:
+        self.options = options
+        self.shown = shown
+        self.picked: list[str] = []
+        self.first = self
+
+    def evaluate(self, script: str) -> str:
+        return self.shown
+
+    def locator(self, selector: str) -> Any:
+        return SimpleNamespace(all_inner_texts=lambda: list(self.options))
+
+    def select_option(self, *, label: str) -> None:
+        self.shown = label
+        self.picked.append(label)
+
+
+def _edge_page(select: _EdgeSelect) -> Any:
+    return SimpleNamespace(
+        locator=lambda selector: select, wait_for_timeout=lambda milliseconds: None
+    )
+
+
+def test_another_edge_is_picked_read_and_left_for_the_first(snap, monkeypatch) -> None:
+    from smc.ui import shift_overlay
+
+    def option(side: str, where: str, what: str) -> str:
+        return shift_overlay.SHIFT_EDGE_OPTION.format(
+            well="B2", side=side, where=where, what=what
+        )
+
+    top = option("+Y", "top", "+16.4, -40.0 um")
+    none = option("-X", "left", shift_overlay.SHIFT_EDGE_NO_SHIFT)
+    bottom = option("-Y", "bottom", "+16.2, -40.1 um")
+    select = _EdgeSelect([top, none, bottom], top)
+    waited: list[str] = []
+    monkeypatch.setattr(
+        snap,
+        "_wait_for_the_shift_picture",
+        lambda page, *, applied, edge="": waited.append(edge),
+    )
+    monkeypatch.setattr(
+        snap, "_tool_image", lambda page: {"title": f"B2, {select.shown[3:5]} wall: x"}
+    )
+    monkeypatch.setattr(snap, "_panes", lambda page: ["40x sees this edge (x) um"])
+
+    readings = dict(snap._pick_another_edge(_edge_page(select)))
+
+    # The edge with no shift is not picked: its picture is never "applied".
+    assert select.picked == [bottom, top]
+    assert waited == ["B2, -Y wall:", "B2, +Y wall:"]
+    # What the walk waits for is how the page's own title begins: a reworded title fails here
+    # and not at the next /ui-check.
+    title = shift_overlay.SHIFT_TITLE.format(
+        well="B2", side="-Y", origin="10x", target="40x", state="x"
+    )
+    assert title.startswith(waited[0])
+    assert readings["another edge"] == bottom
+    assert readings["its title"] == "B2, -Y wall: x"
+    assert readings["its words"] == "40x sees this edge (x) um"
+
+
+def test_a_select_with_no_other_edge_with_a_shift_fails_the_shift_state(
+    snap, monkeypatch
+) -> None:
+    from smc.ui import shift_overlay
+
+    only = shift_overlay.SHIFT_EDGE_OPTION.format(
+        well="B2", side="+Y", where="top", what="+16.4, -40.0 um"
+    )
+    select = _EdgeSelect([only], only)
+
+    with pytest.raises(snap.ChainFailedError, match="no other edge"):
+        snap._pick_another_edge(_edge_page(select))
+    assert select.picked == []
+
+
+def test_the_wait_for_the_shift_picture_takes_no_picture_of_the_edge_picked_before(
+    snap, monkeypatch
+) -> None:
+    titles = iter(
+        [
+            "B2, +Y wall: 10x (magenta) and 40x (green), shift (+1.0, +2.0) um applied",
+            "B2, -Y wall: 10x (magenta) and 40x (green), shift (+1.0, +2.0) um applied",
+        ]
+    )
+    seen: list[str] = []
+
+    def image(page: Any) -> dict[str, Any]:
+        seen.append(next(titles))
+        return {"title": seen[-1]}
+
+    monkeypatch.setattr(snap, "_tool_image", image)
+    page = _ToolPage()
+
+    snap._wait_for_the_shift_picture(page, applied=True, edge="B2, -Y wall:")
+
+    assert len(seen) == 2
+
+
 def test_the_shift_states_go_through_their_presses_in_order_and_the_short_one_puts_the_viewport_back(
     snap, monkeypatch
 ) -> None:
@@ -8063,13 +8258,23 @@ def test_the_shift_states_go_through_their_presses_in_order_and_the_short_one_pu
     monkeypatch.setattr(
         snap,
         "_wait_for_the_shift_picture",
-        lambda page, *, applied: order.append(f"wait applied={applied}"),
+        lambda page, *, applied, edge="": order.append(f"wait applied={applied}"),
     )
     monkeypatch.setattr(snap, "_shift_readings", lambda page: [("title", "t")])
+
+    def another(page: Any) -> list[tuple[str, str]]:
+        order.append("another edge")
+        return [("another edge", "B2 -Y")]
+
+    monkeypatch.setattr(snap, "_pick_another_edge", another)
     page = _ToolPage()
 
-    assert snap._act_tool_shift(page, stand) == [("title", "t")]
-    assert order == ["press", "wait applied=True"]
+    assert snap._act_tool_shift(page, stand) == [
+        ("title", "t"),
+        ("another edge", "B2 -Y"),
+    ]
+    # The other edge is read, and left for the first, before the view's own readings.
+    assert order == ["press", "wait applied=True", "another edge"]
 
     # At the stand's height the page is shrunk before the toggle is pressed, so that the view is
     # laid out short and never resized under the photograph; the after-action puts it back.

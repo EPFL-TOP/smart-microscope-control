@@ -132,6 +132,7 @@ from smc.ui.field_editor import (
     LIVE_FRAME_CLICK,
     LIVE_LABEL,
     LIVE_TITLE,
+    NO_FIELDS_EDIT,
     NOT_AT_THE_FIELDS,
     NUDGE_STEPS_UM,
     OFF_FIELD,
@@ -647,15 +648,16 @@ LAYERS_LEGEND = (
     "orange: the band left out; cyan: the objects found; green: the {scan} fields; "
     "yellow: the route and its order"
 )
-#: Which shift the list adds (D8), from ``nis_export``'s own rule: everything on the screen is
-#: drawn in the map objective's frame.
+#: Which shift the list adds (D8), from ``nis_export``'s own rule: the fields are chosen in the
+#: map objective's frame. The left column is the same in both views of the choice (m5 §37 D1), so
+#: neither line names what only one of them draws: the shift view draws no cell and no field.
 SHIFT_ADDED = (
-    "Drawn on the {map} frames, over the cells each field holds; the list adds the shift "
-    "measured on this plate, ({dx:+.1f}, {dy:+.1f}) um, so that {scan} images them there."
+    "The fields are chosen on the {map} frames; the list adds the shift measured on this plate, "
+    "({dx:+.1f}, {dy:+.1f}) um, so that {scan} images the same places."
 )
 SHIFT_NOT_ADDED = (
-    "Drawn on the {map} frames; the list adds no shift: {line}. In NIS-Elements the cells "
-    "may lie off the centre of their fields."
+    "The fields are chosen on the {map} frames; the list adds no shift: {line}. In "
+    "NIS-Elements the cells may lie off the centre of their fields."
 )
 ZOOM_HINT = "Wheel: zoom in to the mosaic's own pixels ({um:.1f} um each); Enlarge: the whole window"
 #: The done screen's line (D10): the band the list was saved with, and when it is not the stand's.
@@ -3453,12 +3455,18 @@ class ToolView:
 
         Read again on the server (FM-169): off the question, or with no usable list, nothing
         opens. The session refuses the rest (a dry run, Live, an activity) in its words.
+        The visit is stamped here, before the reads below, so that the first field's time
+        is the time from the press (D13).
         """
+        asked_s = self._monotonic()
         _status, _timeline, state = self._read()
         self.refresh()
         route = self._edit_route()
         if state.screen != "choice" or route is None or not route.positions:
             self._warn(NOT_AT_THE_FIELDS)
+            return
+        if FIELDS_EDIT not in self.page.session.registry().plugins:
+            self._warn(NO_FIELDS_EDIT)
             return
         well = self._choice_well
         first = next((p for p in route.positions if p.well == well), route.positions[0])
@@ -3473,7 +3481,7 @@ class ToolView:
         self.image_view.clear(TIME_TARGET)
         # Before the first visit, so that its frame goes to the model (m5 §41 D1, D3).
         self.page.start_cells()
-        self._ask(lambda: self.page.visit_field(first.name))
+        self._ask(lambda: self.page.visit_field(first.name, asked_s=asked_s))
         self.tick()
 
     def on_back(self) -> None:
@@ -3612,8 +3620,9 @@ class ToolView:
             self._set_cells_mode(not self._cells_mode)
             self._draw_cells()
             return
-        status = self.page.status()
-        if status.running == FIELD_ACTIVITY:
+        # ``running`` and not ``status()``: a status reads the stand (133 to 464 ms at the
+        # Ti2-E), which would come before the stamp of the visit this key asks for (D13).
+        if self.page.running == FIELD_ACTIVITY:
             visit = self.page.field_visit()
             going = (visit.name if visit is not None else None) or "the field"
             self._warn(BUSY.format(name=going))
@@ -3681,7 +3690,7 @@ class ToolView:
         visit = self.page.field_visit()
         if route is None or frame is None or visit is None:
             return
-        if self.page.status().running == FIELD_ACTIVITY:
+        if self.page.running == FIELD_ACTIVITY:
             self._warn(BUSY.format(name=visit.name or "the field"))
             return
         # A Live frame is drawn in the editor (D11) but an edit is made on the visit's frame
@@ -3741,7 +3750,7 @@ class ToolView:
         route = self._edit_route()
         if not self._editing or drawn is None or route is None:
             return
-        if self.page.status().running == FIELD_ACTIVITY:
+        if self.page.running == FIELD_ACTIVITY:
             visit = self.page.field_visit()
             self._warn(BUSY.format(name=(visit.name if visit else None) or "the field"))
             return
@@ -3881,7 +3890,7 @@ class ToolView:
         geometry = None if scan is None else scan.geometry.get(visit.well)
         good = self._route_good
         edge = (
-            outline_of(geometry, margin_um=good.band_um)
+            outline_of(geometry, margin_um=self._edit_bounds[0])
             if geometry is not None and good is not None
             else []
         )
@@ -3954,7 +3963,9 @@ class ToolView:
         problems = field_problems(
             route,
             {w: g for w, g in scan.geometry.items()},
-            band_um=good.band_um if good is not None else 0.0,
+            # The band and the excluded centre fields-edit judges with at Save (D7): the
+            # choice screen's own ``band_of`` reads 800 um of a record that names none.
+            band_um=self._edit_bounds[0],
             exclude_centre_um=self._edit_bounds[1],
         )
         _say(self.edit_problems_line, problems_line(problems))
@@ -3975,9 +3986,10 @@ class ToolView:
                 + (f"; {visit.problem}" if visit.problem else ""),
             )
         if visit is not None:
+            # From the visit and the page's memory, not a stand read: this runs at each tick.
             _say(
                 self.light_line,
-                light_line(visit.channel, self.page.session.status().auto_shutter),
+                light_line(visit.channel, visit.auto_shutter, live=self.page.is_live),
             )
         if not self._edit_times:
             _say(self.time_line, TIME_TARGET)
@@ -4045,7 +4057,7 @@ class ToolView:
             route,
             problems,
             well=well,
-            band_um=good.band_um,
+            band_um=self._edit_bounds[0],
             current=None if visit is None else visit.name,
             stage_um=stage,
         )

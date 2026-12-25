@@ -313,10 +313,10 @@ for an earlier one (another tab chose again meanwhile) is refused and the screen
 **Save the list for NIS-Elements** answers the question: the recipe writes the list from the
 choice on the screen. The line under the band says what the list adds to the fields' positions:
 the shift measured on this plate between the two objectives (`({dx}, {dy}) um`), or that none
-was measured and the cells may lie off the centre of their fields in NIS-Elements. The screen
-is drawn in the map objective's frame, over the cells each field holds. Only the band changes
-here: the detector, the selector and its parameters are the recipe's, as before. A dry run takes
-no frame and never reaches this screen.
+was measured and the cells may lie off the centre of their fields in NIS-Elements. The fields are
+chosen on the map objective's frames, and the left column says so in both views of the screen.
+Only the band changes here: the detector, the selector and its parameters are the recipe's, as
+before. A dry run takes no frame and never reaches this screen.
 
 ### Looking at the fields at the 40x
 
@@ -325,7 +325,9 @@ to the first field of the well the select names, at the stop plus the shift the 
 its 40x frame is drawn large on the right. The left column asks as every other screen asks: a
 **card** (`Look at each field at the 40x`, the keys as two steps, and the closing step `Press
 "Save the list for NIS-Elements"`), then *Save the list for NIS-Elements* in the blue and *Back
-to the band*, so that both are in the stand's 620 px window. Under them the well's picture with
+to the band*, so that both are in the stand's 620 px window. The editor opens only when smc has its `fields-edit` plugin, which
+writes the edited list: after an update that was not reinstalled, the button says so (`pip install
+-e .` in the smc folder, then start the tool again) and nothing moves. Under them the well's picture with
 every field (the one visited in white, a field that overlaps another in red, one that reaches
 into the band in the band's colour) and where the stage is, with no Bokeh toolbar (the wheel
 still zooms) and no scale bar. The picture is as high as the window leaves, from 150 to 340 px,
@@ -354,7 +356,9 @@ A click in the 40x frame makes that point the field's centre; a click on the wel
 visits the field clicked, or takes the stage to a point off every field, where **A** adds one.
 A key or a click while the stage still goes to a field is dropped and the time line says so: a
 held arrow never piles up moves. The editor moves no Z, selects no channel and switches no light:
-the frame is the stand's own snap, and the light line says which channel the stand is set to.
+the frame is the stand's own snap, and the light line says which channel the stand is set to and
+what the sample is lit by: for each frame only (the auto shutter), one frame after another under
+Live, or as the stand has it (the auto shutter off), or that smc cannot tell.
 Every relative move keeps the jog limit; an edit is written only when the stage reached its
 target, so a STOP or a refused move leaves the list as it was.
 
