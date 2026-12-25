@@ -344,6 +344,8 @@ buttons in two rows of four, the problems' line, and the step the arrows move by
 | `Z`, `Y` | *Undo (Z)*, *Redo (Y)* | undo or redo the last edit |
 | `T` | *Take again (T)* | take the frame again, after focusing with the stand's knob |
 | `L` | *Live (L)* | Live on or off: the newest frame is drawn, with the fields' layers and `Live` in its title, while you turn the focus knob |
+| `C` | *Cells (C)* | the cells mode on or off: a click on the 40x frame changes a cell's class instead of moving the field (*The cells on the 40x frame*) |
+| `V` | *All right (V)* | the classes on this frame are right as they stand |
 | `Escape` | *Back to the band* | back to the choice screen, nothing lost |
 
 Under Live nothing moves and nothing is edited: end it with **L**, then **T** takes the field's
@@ -362,6 +364,32 @@ page opened again shows the edited list, and *Save* writes it (`fields-edit`, th
 never block it. *Choose again* with edits asks first: a second press within 10 s throws them
 away. The time line says how long a field took from the key to its image on the server, the
 first (cold) and the median of the others (warm); the target is 2 s a field.
+
+### The cells on the 40x frame
+
+Each field's frame also goes to the cell model (m5 §41, the same model and settings as the
+`cells` stage: [models and the server](../plugins/cells.md#running-the-model-on-a-server)). The image,
+the keys and the moves never wait for it. When the answer comes, the cells are drawn over the frame
+as boxes with their class and score (`single 0.93`), in a colour of their own for each class, and
+the line under the frame says `7 cells: 5 single, 1 doublet, 1 debris (the model's, 0.84 s after
+the image); not checked`. The line says `Looking for the cells` while it waits, and
+`No classes: ...` with the reason when there is no model (no server, no weights, no torch): the
+editor works all the same. The classes are a **proposal you correct**, and they change nothing
+else: not the list, not the density, not *Save*.
+
+In the cells mode (**C**, the button stays pressed) a click on a cell gives it the next class in the
+model's order, then *not a cell*, then the first again; a click off every cell adds one, of the first
+class, which the same clicks change and take away past the last class. A box's cell is the smallest
+one under the click. A changed or added box reads `(you)`. **V** accepts the frame as it stands
+(a later change takes the acceptance back). While the mode is on, `D`, `A`, the arrows, `Z` and `Y`
+are refused with a line, and no click moves the field; Live is not judged (the newest frame is not
+the one the model saw).
+
+What you say is kept in the run document (`cells_checks`: the model, its identity, the proposal and
+every change with its time) and the frame's pixels in `cells/checked/<token>.tif` beside it, written
+at the first change or `V`; a proposal nobody touched is not written. A field taken again starts with
+no judgement of its own, and the line says `checked before on another frame`; *Choose again* keeps
+every check.
 
 ### Looking at the shift between the objectives
 
@@ -940,7 +968,7 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   class attribute `offline = True`, which `StandSession.offline_tools()` reads. Tested without a
   browser in `tests/unit/test_tool_mode.py` and `tests/unit/test_tool_page.py` (the last section),
   and walked on the demo stand in `tests/test_tool_demo.py`.
-- `/ui-check` photographs twenty-five states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
+- `/ui-check` photographs thirty-one states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
   (B3's plane question as a request card at 1280 x 620, before it is answered), `tool-going-scan`,
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
   well on the right half, a click on a field, *Back to the well*), `tool-going-offline` (the going
@@ -948,15 +976,17 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   on by itself to the question of the fields: the counts, the band in use, the layers, the picture's
   drawn size against its frame's inner height, the shift's line) and `tool-choice-band` (1500 um
   typed with no Enter and *Choose again* pressed with the mouse, as a hand does), then the
-  shift's two views and the field editor's three: `tool-edit` (*Look at the fields at the 40x*,
+  shift's two views and the field editor's four: `tool-edit` (*Look at the fields at the 40x*,
   the first field's frame, and the key to image in the browser, `N` timed once cold and five times
-  warm), `tool-edit-moved` (`N`, a click 60 camera pixels right of the frame's centre, `D`, `A`,
+  warm), `tool-edit-cells` (the classes of a frame that has cells, `C`, a click on a box, a click off
+  every box, `V`, and the field not moved), `tool-edit-moved` (`N`, a click 60 camera pixels right of the frame's centre, `D`, `A`,
   back to the first field) and `tool-edit-620` (the editor at 1280 x 620), on a server of the
   demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13, §36 D15). That server serves
   `scripts/dev/ui_snap_dark.py`, which gives the demo's cells the dark look the survey reads
   (`[sample] cell_intensity = -2500` and `cell_radius_um = 6` in a copy of the profile, over a
   smoother glass for the 10x's frames, and the demo's own for the 40x's, #1025) and keeps a camera
-  calibration at both objectives. On a server in dry run,
+  calibration at both objectives. It also serves a fake model server, so that the editor's cells are
+  walked with no torch (m5 §41 D11). On a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-recipe` (the closed plate screen with the
   time-lapse recipe chosen in the select, timelapse D36), `tool-lacks` (the card of a stand whose
   recipe is refused, with no button: on the plain demo the page as it opens, on `demo-zeiss`
