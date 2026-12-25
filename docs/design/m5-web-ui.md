@@ -15557,10 +15557,12 @@ with throwaway scripts outside the repository.
 - **D8. The frame drawn in, said.** Everything is drawn in the 10x scan's stage frame, at the stops' positions: a
   field covers, on the picture, the cells the 40x will image once the list's shift is added. One line says which
   shift the list adds, from `offset_for(route, scan, shift)` (the list's own rule, so the screen and the list cannot
-  disagree): `SHIFT_ADDED` (`Drawn on the {map} frames, over the cells each field holds; the list adds the shift
-  measured on this plate, ({dx:+.1f}, {dy:+.1f}) um, so that {scan} images them there.`) or `SHIFT_NOT_ADDED`
-  (`Drawn on the {map} frames; the list adds no shift: {line}. In NIS-Elements the cells may lie off the centre of
-  their fields.`).
+  disagree): `SHIFT_ADDED` (`The fields are chosen on the {map} frames; the list adds the shift measured on this
+  plate, ({dx:+.1f}, {dy:+.1f}) um, so that {scan} images the same places.`) or `SHIFT_NOT_ADDED` (`The fields are
+  chosen on the {map} frames; the list adds no shift: {line}. In NIS-Elements the cells may lie off the centre of
+  their fields.`). *Amended by #1154: the left column is the same in both views of the choice (§37 D1), so neither
+  line names what only the fields view draws (they said `Drawn on the {map} frames, over the cells each field
+  holds`).*
 - **D9. The sizes.** On `choice` the body is a narrow left column and a wide right one: the left is a column of its
   own (`choice_column`, `width=CHOICE_LEFT_PX = 360`), shown in place of the screens' left column, so that the right
   takes the rest (920 px at 1280), by the visibility switch §30.8.1 measured, never a width changed on a live
@@ -16196,6 +16198,9 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   `(Run("fields-edit"), Run("nis-export"))`, so `nis-export` reads the edited list as the latest provider of `route`
   and is not changed; the recipe's `version` is the live version plus one (§28.12 D36). A later run of `route`
   (*Choose again*) is the latest provider again, and the `fields-edit` record is stale by the runner's own rule.
+  *Amended by #1154: the walk (*Look at the fields at the 40x*) does not open when the registry holds no
+  `fields-edit` (an smc updated without a reinstall): Save would fail after the fields were edited, so it says
+  `NO_FIELDS_EDIT` and nothing opens or moves.*
 - **D5. A visit: the stage goes to a field, its 40x frame is taken.** `StandSession.visit_field(name, *, page)` is
   one activity, `FIELD_ACTIVITY = "field"`, refused (`RuntimeError`, said on the line) while another activity runs or
   Live goes (`END_LIVE_FIRST`: `End Live first (L): the stage does not move under Live`), off the question `choice`,
@@ -16237,6 +16242,10 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   {names}`, the names cut after six with `and {more} more`; `NO_PROBLEM`: `No overlap; every field inside the allowed
   area`), and written in `fields-edit`'s `assumed`. **They do not block Save**: the user may keep a field that
   touches the band; the line over *Save* says how many are left and is never hidden.
+  *Amended by #1154: one field and one overlap are said in the singular (`1 overlap`, `1 field`), and all of the
+  editor's uses of the band and the excluded centre (the problems' line, the well's picture, the frame's edge of
+  the allowed area) read the proposal record's `params` as `fields-edit` does, never the choice screen's
+  `band_of`.*
 - **D8. The clicks.** In the 40x frame (`image_view.on_tap`, the editor's branch): the point clicked becomes the
   field's centre, `(dx, dy) = stage_of_pixel(0, 0, col, row, matrix, shape)` with `col = x / pixel_size_um`, `row = y
   / pixel_size_um` of the frame shown (pixels when the size is unknown), and **one matrix for all of the editor's
@@ -16296,12 +16305,20 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   the visit: `LIGHT_LINE` (`Light: the shutter opens for each frame only; channel {channel}, as set at the stand`),
   `LIGHT_LEFT` when the auto shutter is off (`Light: the auto shutter is off, so the light stays as the stand has it;
   channel {channel}`), `{channel}` being `(not named by the stand)` for `""` or `None`.
+  *Amended by #1154: the line is decided by the visit (its `auto_shutter`, read when its frame was taken) and by
+  whether Live goes, not by a status, which reads the whole stand at each tick. Two lines more: `LIGHT_LIVE`
+  (`Light: on while Live runs, until L ends it; channel {channel}, as set at the stand`) while Live goes and the
+  auto shutter is on, and `LIGHT_UNKNOWN` (`Light: smc cannot tell whether the shutter opens for each frame only;
+  channel {channel}, as set at the stand`) when the flag could not be read. Off says `LIGHT_LEFT` either way.*
 - **D13. The time, measured and shown.** The session stamps `time.monotonic()` when a visit, an edit or a frame is
   asked; the view, when it draws that visit's frame, takes the difference: **key to image, on the server**. The view
   keeps its walk's times; the first visit after the editor opens is the **cold** one, the others are **warm**.
   `TIME_LINE`: `Key to image: {last:.2f} s (move {move:.2f} s, frame {frame:.2f} s); {n} fields: the first
   {first:.2f} s, then a median of {median:.2f} s. Target: 2 s, 1 s when all goes well`. The browser's share (the
-  push and the drawing) is measured by `/ui-check` (D15), not by the page.
+  push and the drawing) is measured by `/ui-check` (D15), not by the page. *Amended by #1154: the stamp is taken
+  at the press. A key or a click asks `PlatePage.running` (the session's, no device read) and not `status()`, which
+  reads the stand before the ask and would be left out of the time; the walk button stamps its own press and passes
+  it as `asked_s`, so the first field's time holds the reads the walk makes.*
 - **D14. Save and *Choose again*.** *Save the list for NIS-Elements* is in the editor's column too (the same
   `on_button`); the key `_choice_route_key` it compares (§34, `CHOICE_CHANGED`) gains the edits' count and the last
   edit's `utc`, so a list edited on another tab since this one drew is not saved from this one. The edits' problem
@@ -16426,6 +16443,7 @@ class FieldVisit:
     frame_s: float
     channel: str | None
     problem: str = ""
+    auto_shutter: bool | None = None  # read with the frame; None: not known (#1154)
 
 
 def nudge_delta(
@@ -16486,7 +16504,9 @@ colours: tuple[str, ...] = ()
 # smc/ui/session.py (additive), every one refused as D5 says
 def field_edits(self) -> tuple[FieldEdits | None, str | None]: ...
 def field_visit(self) -> FieldVisit | None: ...
-def visit_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None: ...
+def visit_field(
+    self, name: str, *, page: PageHooks = NO_PAGE, asked_s: float | None = None
+) -> None: ...  # asked_s: the press's time.monotonic(), None: stamped here (#1154)
 def visit_point(
     self, well: str, x_um: float, y_um: float, *, page: PageHooks = NO_PAGE
 ) -> None: ...
@@ -16510,7 +16530,8 @@ def retake_field(self, *, page: PageHooks = NO_PAGE) -> None: ...
 # _take_frame gains xy_um: tuple[float, float] | None = None, keyword only
 ```
 
-`PlatePage` forwards each, as it forwards `choose_again`. `ToolView` gains `walk_button`, `back_button`,
+`PlatePage` forwards each, as it forwards `choose_again`, and has `running` (#1154: the session's, no
+device read). `ToolView` gains `walk_button`, `back_button`,
 `edit_column`, `edit_map`, `field_line`, `problems_line`, `time_line`, `light_line`, `nudge_step`, the buttons of
 D9's table, `keys` (the `KeyListener`), `_editing`, and the handlers `on_walk()`, `on_back()`, `on_key(press)`,
 `on_frame_tap(x, y)`, `on_map_tap(x, y)`.
