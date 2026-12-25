@@ -320,9 +320,11 @@ def test_the_workflow_runs_the_suite_in_parallel_unless_the_select_step_says_ser
     # the parallel run: not serial, drops coverage, leaves the wall-clock tests and hardware
     # out, and shares the tests out by work stealing: xdist's default hands out blocks in the
     # order of the files, and one worker played the slow walks alone for half the step (#1189)
-    (parallel,) = _steps_running(
-        text,
-        'pytest -n auto --dist worksteal -m "not hardware and not wallclock"',
+    (parallel,) = _steps_running(text, "pytest -n auto")
+    # whole: a second `--dist` later on the line wins, and a comment is not the command
+    assert _run_line(parallel) == (
+        'pytest -n auto --dist worksteal -m "not hardware and not wallclock"'
+        " --junitxml=junit.xml"
     )
     assert "needs.lint.outputs.serial != 'true'" in parallel
     assert "--cov" not in parallel  # two invocations cannot share one coverage file
