@@ -423,6 +423,15 @@ _DEVICE = (
         ("a/COM3.tif", f"'a/COM3.tif' {_DEVICE}"),
         ("lpt1.a.b/x", f"'lpt1.a.b/x' {_DEVICE}"),
         ("a\\AUX .json", f"'a\\\\AUX .json' {_DEVICE}"),
+        ("x/COM3:", f"'x/COM3:' {_DEVICE}"),
+        ("x/NUL:stream", f"'x/NUL:stream' {_DEVICE}"),
+        ("x/conin$", f"'x/conin$' {_DEVICE}"),
+        ("x/CONOUT$.txt", f"'x/CONOUT$.txt' {_DEVICE}"),
+        (
+            "x/COM\N{SUPERSCRIPT ONE}.tif",
+            f"'x/COM\N{SUPERSCRIPT ONE}.tif' {_DEVICE}",
+        ),
+        ("x/lpt\N{SUPERSCRIPT THREE}", f"'x/lpt\N{SUPERSCRIPT THREE}' {_DEVICE}"),
     ],
 )
 def test_resolve_in_run_refuses(tmp_path: Path, text: str, message: str) -> None:

@@ -60,6 +60,20 @@ RESERVED_NAMES = frozenset(
     | {f"COM{n}" for n in range(10)}
     | {f"LPT{n}" for n in range(10)}
 )
+#: Windows takes these for devices too: the console's two streams and the ports numbered in
+#: superscript. No name that smc writes can hold them, so only the reader of a path asks.
+_DEVICE_SPELLINGS = RESERVED_NAMES | frozenset(
+    {"CONIN$", "CONOUT$"}
+    | {
+        f"{port}{digit}"
+        for port in ("COM", "LPT")
+        for digit in (
+            "\N{SUPERSCRIPT ONE}",
+            "\N{SUPERSCRIPT TWO}",
+            "\N{SUPERSCRIPT THREE}",
+        )
+    }
+)
 
 
 class AtomicWriteError(OSError):
@@ -228,8 +242,9 @@ def resolve_in_run(run_dir: Path, relative: str) -> Path:
     Raises:
         ValueError: The text is empty, blank or holds a NUL; is absolute or
             has a drive in either flavour; has a ``..`` part or one that
-            Windows keeps for a device (``RESERVED_NAMES``, whatever its
-            extension); cannot be resolved (the OS refused); is ``run_dir``
+            Windows takes for a device (``RESERVED_NAMES`` and the console's and
+            superscript ports' names, whatever follows a ``.`` or a ``:``);
+            cannot be resolved (the OS refused); is ``run_dir``
             itself once resolved; or leads outside it through a symlink. Every
             message starts with the text, quoted.
     """
@@ -250,7 +265,7 @@ def resolve_in_run(run_dir: Path, relative: str) -> Path:
             f"{relative!r} has a '..' part; run-folder paths stay inside the run folder"
         )
     if any(
-        part.split(".", 1)[0].rstrip().upper() in RESERVED_NAMES
+        part.split(".", 1)[0].split(":", 1)[0].rstrip().upper() in _DEVICE_SPELLINGS
         for part in (*posix.parts, *windows.parts)
     ):
         raise ValueError(
