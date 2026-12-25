@@ -448,17 +448,17 @@ def test_asked_for_names_the_question_by_its_key_and_its_well() -> None:
     assert action_name(ask) == "ask focus-well B3"
     assert ask.text(None) == "Focus in B3."  # type: ignore[arg-type]
     # The Run's own field, before the restart flag (m5 §28.10.3), with no question by default:
-    # every Run of version 2 asks nothing. Five fields were added after them (`skip_when`,
-    # `mosaic`, `own_pairs_only`, `failed_words`, then `proposes_marks`), each at the end with
-    # its default.
-    assert [f.name for f in fields(Run)][-7:-5] == ["asks", "rerun_unless_closed"]
+    # every Run of version 2 asks nothing. Six fields were added after them (`skip_when`,
+    # `mosaic`, `own_pairs_only`, `failed_words`, `proposes_marks`, then `not_taken`), each at
+    # the end with its default.
+    assert [f.name for f in fields(Run)][-8:-6] == ["asks", "rerun_unless_closed"]
     assert Run("scan").asks is None
 
 
 def test_run_reruns_nothing_by_default() -> None:
     # m5 §28.10 D21: a record the step made is taken as it is unless the Run says otherwise,
     # so that every Run of version 3 restarts as it did.
-    assert [f.name for f in fields(Run)][-6] == "rerun_unless_closed"
+    assert [f.name for f in fields(Run)][-7] == "rerun_unless_closed"
     assert Run("scan").rerun_unless_closed is False
     assert Run("scan", rerun_unless_closed=True).rerun_unless_closed is True
 
@@ -467,7 +467,7 @@ def test_skip_when_is_a_field_of_run_after_the_restart_flag_and_none_by_default(
     None
 ):
     # m5 §28.12 D32: every Run of version 4 runs as it did.
-    assert [f.name for f in fields(Run)][-5] == "skip_when"
+    assert [f.name for f in fields(Run)][-6] == "skip_when"
     assert Run("scan").skip_when is None
     skipping = Run("camera-calibration", skip_when=lambda facts: "not now")
     assert skipping.skip_when is not None
@@ -477,7 +477,7 @@ def test_skip_when_is_a_field_of_run_after_the_restart_flag_and_none_by_default(
 def test_mosaic_is_a_field_of_run_after_skip_when_and_false_by_default() -> None:
     # m5 §30.11 D37 (#927): a scan draws no mosaic unless its step says so, so that every Run of
     # the recipes before it runs as it did; the recipe tests say which one does.
-    assert [f.name for f in fields(Run)][-4] == "mosaic"
+    assert [f.name for f in fields(Run)][-5] == "mosaic"
     assert Run("scan").mosaic is False
     assert Run("scan", mosaic=True).mosaic is True
 
@@ -485,7 +485,7 @@ def test_mosaic_is_a_field_of_run_after_skip_when_and_false_by_default() -> None
 def test_own_pairs_only_is_a_field_of_run_after_mosaic_and_false_by_default() -> None:
     # m5 §30.12 D52: a Run takes the profile's suggestion and a preset's pairs under its own
     # unless it says otherwise, so that every Run of the recipes before it runs as it did.
-    assert [f.name for f in fields(Run)][-3] == "own_pairs_only"
+    assert [f.name for f in fields(Run)][-4] == "own_pairs_only"
     assert Run("cells").own_pairs_only is False
     assert Run("cells", own_pairs_only=True).own_pairs_only is True
 
@@ -495,19 +495,31 @@ def test_failed_words_is_a_field_of_run_before_proposes_marks_and_none_by_defaul
 ):
     # m5 §30.14 D72: a Run's failed step ends in the plugin's own words unless its recipe says
     # otherwise, so that every Run of the recipes before it ends as it did.
-    assert [f.name for f in fields(Run)][-2] == "failed_words"
+    assert [f.name for f in fields(Run)][-3] == "failed_words"
     assert Run("camera-calibration").failed_words is None
     said = Run("camera-calibration", failed_words=lambda facts, words: f"{words}!")
     assert said.failed_words is not None
     assert said.failed_words(None, "no")  # type: ignore[arg-type]
 
 
-def test_proposes_marks_is_runs_last_field_and_false_by_default() -> None:
+def test_proposes_marks_is_a_field_of_run_before_not_taken_and_false_by_default() -> (
+    None
+):
     # Timelapse §4.4 D47 (#1068): a Run's result is adopted as the document's marks only when its
     # step says so, so that every Run of the recipes before it runs as it did.
-    assert [f.name for f in fields(Run)][-1] == "proposes_marks"
+    assert [f.name for f in fields(Run)][-2] == "proposes_marks"
     assert Run("well-objects").proposes_marks is False
     assert Run("well-objects", proposes_marks=True).proposes_marks is True
+
+
+def test_not_taken_is_runs_last_field_and_none_by_default() -> None:
+    # m3 §34.10 D24: a Run says why a usable record is not taken only when its recipe says how to
+    # tell, so that every Run of the recipes before it says nothing new.
+    assert [f.name for f in fields(Run)][-1] == "not_taken"
+    assert Run("objective-shift").not_taken is None
+    said = Run("objective-shift", not_taken=lambda facts: "not this one")
+    assert said.not_taken is not None
+    assert said.not_taken(None) == "not this one"  # type: ignore[arg-type]
 
 
 def test_an_ask_refuses_no_answer_by_default() -> None:
