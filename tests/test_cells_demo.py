@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sys
 import threading
 from collections.abc import Callable, Sequence
@@ -1720,6 +1721,10 @@ def test_a_detector_that_is_neither_the_model_nor_blobs_is_refused() -> None:
 SERVER_HOST = "gpu-box.lab.test"
 SERVER_PORT = "48151"
 SERVER_ADDRESS = f"http://{SERVER_HOST}:{SERVER_PORT}"
+#: The port as a leak writes it, a token of its own. A run folder also holds digits by
+#: chance, and the bare bytes failed CI on a timestamp's fraction (``.481513``, #1141):
+#: the port is not looked for inside a longer number or a hex id (a stage's ``attempt``).
+PORT_ON_ITS_OWN = re.compile(rb"(?<![0-9a-f])%s(?![0-9a-f])" % SERVER_PORT.encode())
 CHECK_OK = "model server: cell-classes-v2 is served on cuda, identity b1160edae7dd+2df8feb4070d"
 
 
@@ -1850,10 +1855,46 @@ def test_the_address_is_nowhere_in_the_run_folder(
 
     for path, data in _everything_in(tmp_path):
         assert SERVER_HOST.encode() not in data, path
-        assert SERVER_PORT.encode() not in data, path
+        assert not PORT_ON_ITS_OWN.search(data), path
     # The failed ones did say what failed.
     if scenario != "done":
         assert _stored(tmp_path).error
+
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        b"port 48151",
+        b"no connection to the model server's port 48151.",
+        b"http://gpu-box.lab.test:48151/detect/process",
+        b'"port": 48151,',
+        b"('10.0.0.5', 48151)",
+        b"port=48151",
+        b"48151",
+    ],
+)
+def test_the_port_search_finds_a_leaked_port(leak: bytes) -> None:
+    assert PORT_ON_ITS_OWN.search(leak)
+
+
+@pytest.mark.parametrize(
+    "chance",
+    [
+        # What CI read: the fraction of a stamp (#1141).
+        b'"created_utc": "2026-12-21T22:25:51.481513Z"',
+        b'"started_utc": "2026-12-21T22:25:51.048151Z"',
+        # An `attempt` is 32 random hex characters: a letter each side, before, after.
+        b'"attempt": "94bf98a48151ba18ee5fdf5c4f746f6"',
+        b'"attempt": "94bf98ea72864ba18ee5fdf5c4f48151"',
+        b'"attempt": "48151bf98ea72864ba18ee5fdf5c4f74"',
+        b'"seconds_per_frame": 0.0003648151397388704',
+    ],
+)
+def test_the_port_search_leaves_digits_that_hold_the_port_by_chance(
+    chance: bytes,
+) -> None:
+    assert SERVER_PORT.encode() in chance  # or the case would prove nothing
+    assert not PORT_ON_ITS_OWN.search(chance)
 
 
 def test_cells_with_the_server_absent_ends_failed_with_its_diagnosis_at_the_first_frame(
