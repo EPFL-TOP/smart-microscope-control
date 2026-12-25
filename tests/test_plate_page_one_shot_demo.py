@@ -28,11 +28,14 @@ from smc.drive import ONE_SHOT_AUTOFOCUS
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus
 from smc.hardware.profile import Profile
+from smc.run import RunDocument
+from smc.testing import fake_mtb as fake_mtb_module
 from smc.testing.fake_mtb import FakeMTB
 from smc.testing.fixtures import demo_zeiss_toml
 from smc.ui.controller import PlatePage
 from smc.ui.guide import SCAN_NEEDS_A_LOCK
 from smc.ui.plate_page import PlatePageView
+from smc.ui.session import StandSession
 
 pytestmark = [
     # A failure a handler swallowed fails the test that did not expect it (#277).
@@ -166,5 +169,86 @@ def test_a_periodic_mode_left_on_is_not_a_lock_and_switching_off_works(
 
         assert page.status().outcome == "autofocus disengage: autofocus off"
         assert fake_mtb.stabilizer.periodic_on is False
+    finally:
+        page.close()
+
+
+def _ran(page: PlatePage, plugin: str, params: list[str]) -> str:
+    """Run ``plugin`` from the page and wait for it; its outcome."""
+    page.run(plugin, params)
+    assert page.join(WAIT_S), f"{plugin} did not end"
+    outcome = page.status().outcome
+    assert outcome is not None
+    return outcome
+
+
+@pytest.mark.demo
+def test_the_scans_refusal_on_the_page_names_the_benchs_autofocus_off(
+    mm_available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1115: the page holds the stand, so ``smc autofocus disengage`` cannot be run. The
+    # operator's tool scans with no *Autofocus off* of its own, so the bench is named. The
+    # run document keeps the layer's words, which are the CLI's.
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    made: list[FakeMTB] = []
+
+    class Recorded(FakeMTB):
+        def __init__(self, **kwargs: float) -> None:
+            super().__init__(**kwargs)
+            made.append(self)
+
+    # ``fake_mtb_session`` builds its fake from this module's name at call time.
+    monkeypatch.setattr(fake_mtb_module, "FakeMTB", Recorded)
+    run_doc = tmp_path / "run.json"
+    page = PlatePage.closed(Profile.load(demo_zeiss_toml()), run_doc)
+    try:
+        page.connect()
+        assert page.join(WAIT_S), "connect did not end"
+        assert page.connected, page.status().outcome
+        page.select_text("A1, B2")
+        registration = page.view().next_step
+        assert registration is not None
+        assert registration.plugin == "plate-registration"
+        _ran(page, "plate-registration", list(registration.params))
+        _ran(page, "scan-plan", [*page.page_params("scan-plan"), "coverage=0.09"])
+        # Another MTB client switches periodic stabilisation on: after the connect, whose
+        # initialisation switches it off.
+        made[-1].stabilizer.periodic_on = True
+
+        outcome = _ran(page, "scan", page.page_params("scan"))
+
+        assert outcome.startswith("Scan failed: ")
+        assert outcome.endswith(
+            "press Autofocus off on the bench, then run the scan again"
+        )
+        assert "smc autofocus" not in outcome
+        record = RunDocument.load(run_doc).stages["scan"]
+        assert record.error is not None
+        assert "switch it off with smc autofocus disengage" in record.error
+    finally:
+        page.close()
+        page.release()
+
+
+@pytest.mark.demo
+def test_an_engage_that_gets_through_names_the_z_buttons(
+    demo_zeiss_microscope: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The page's own guard refuses first (above). Past it, the layer's refusal names
+    # ``smc z move``, which cannot be run while the page holds the stand.
+    monkeypatch.setattr(StandSession, "autofocus_engage_lacks", lambda self: None)
+    page = PlatePage(demo_zeiss_microscope, tmp_path / "run.json")
+    try:
+        page.autofocus(True)
+        assert page.join(WAIT_S), "Autofocus on did not end"
+
+        outcome = page.status().outcome
+        assert outcome is not None
+        assert outcome.startswith("autofocus engage: AutofocusUnsupportedError: ")
+        assert outcome.endswith("focus with the Z buttons, or by hand")
+        assert "smc z move" not in outcome
     finally:
         page.close()

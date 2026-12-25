@@ -80,10 +80,20 @@ the range is the sweep session 6 measured (m3 §21.11.6).
    (or `at the centre`), and Z stays there.
 
 An autofocus that holds focus one shot at a time (Definite Focus 2 on the Zeiss
-Observer 7: `Autofocus.can_engage()` is `False`) is `none` for this tool: it is not read,
-not switched off, never used and never relocked (`autofocus` is `none`, `pfs_offset` and
-`relocked` are `null`). A periodic mode that another program left on is not refused: the
-layer's Z interlock suspends it at each move of the sweep.
+Observer 7: `Autofocus.can_engage()` is `False`) is `none` for this tool: it is never used
+and never relocked, and the tool switches nothing off itself (`autofocus` is `none`,
+`pfs_offset` and `relocked` are `null`). A periodic mode that another program left on is
+not refused: the layer's Z interlock suspends it at each move of the sweep. The tool reads
+that mode before the sweep, and `assumed` says what became of it:
+
+- `the autofocus's periodic mode, which another program had switched on, was switched off
+  during the focus sweep; smc does not switch it on again`;
+- `… still reads on after the focus sweep: switch it off before imaging`;
+- `… could not be read (…): check it before imaging` when a read failed, before the sweep
+  (`whether another program had switched … on`) or after it (`another program had switched
+  … on, and whether it is off now`).
+
+A dry run sends nothing, so it switches nothing off and says nothing of the mode.
 
 ## What you get
 

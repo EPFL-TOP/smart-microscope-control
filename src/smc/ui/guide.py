@@ -2092,6 +2092,14 @@ _LAYER_PHRASES = (
         "wait a minute, restart smc and press Connect; otherwise close smc (this one "
         "cannot log in again), recover MTB as below, then start smc again:",
     ),
+    # A one-shot autofocus's refusals name commands that cannot run while the page holds the
+    # stand (#1115): the scan's periodic mode is switched off by the bench's Autofocus off
+    # (the operator's tool has no such button), and the engage's focus by the Z buttons.
+    (
+        "switch it off with smc autofocus disengage",
+        "press Autofocus off on the bench",
+    ),
+    ("focus with smc z move, or by hand", "focus with the Z buttons, or by hand"),
 )
 
 

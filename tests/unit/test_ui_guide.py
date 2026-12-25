@@ -28,6 +28,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import smc
+from smc import drive
 from smc.hardware.backends.zeiss_mtb import session as mtb_session
 from smc.hardware.errors import (
     DeviceTimeoutError,
@@ -41,8 +42,10 @@ from smc.hardware.safety import Executor, Motion, Safety
 from smc.plugins.api import Progress
 from smc.plugins.cells.live import LiveMiss, LiveSnapshot
 from smc.plugins.cells.store import LiveMissKind
+from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2
 from smc.plugins.presets import Preset, PresetCheck, PresetFile
+from smc.plugins.scan.plugin import _refuse_periodic_mode_on
 from smc.plugins.scan_plan.algorithm import plan_fields
 from smc.plugins.slots import (
     MeasuredOffset,
@@ -2774,6 +2777,72 @@ def test_page_words_says_restart_smc_where_a_stuck_login_says_run_the_command_ag
     assert "close smc (this one cannot log in again)" in said
     # The advice is in the line above the block: not one of its lines is touched.
     assert said.endswith(f"\n{mtb_session.MTB_RECOVERY}")
+
+
+class _PeriodicModeRead:
+    """A one-shot autofocus as the scan's refusal reads it: its periodic mode, or a fault."""
+
+    def __init__(self, fault: Exception | None = None) -> None:
+        self._fault = fault
+
+    def is_engaged(self) -> bool:
+        if self._fault is not None:
+            raise self._fault
+        return True
+
+
+def _scan_refusal(af: Any) -> str:
+    """The words the real scan refuses with: built here, so a rewording there fails here."""
+    with pytest.raises(PluginRunError) as raised:
+        _refuse_periodic_mode_on(af)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("make_text", "page_way"),
+    [
+        (
+            lambda: _scan_refusal(_PeriodicModeRead()),
+            "press Autofocus off on the bench, then run the scan again",
+        ),
+        (
+            lambda: _scan_refusal(_PeriodicModeRead(HardwareError("unreadable"))),
+            "press Autofocus off on the bench, then run the scan again",
+        ),
+        (
+            lambda: drive.ENGAGE_ONE_SHOT,
+            "focus with the Z buttons, or by hand",
+        ),
+    ],
+    ids=["scan-mode-on", "scan-unreadable", "engage-one-shot"],
+)
+def test_page_words_names_the_pages_controls_for_a_one_shot_refusal(
+    make_text: Callable[[], str], page_way: str
+) -> None:
+    # The page holds the stand, so a CLI command is no way out of these (#1115). The words
+    # are the layer's real ones (FM-254), made one line as the page does.
+    said = page_words(" ".join(make_text().split()))
+    assert said.endswith(page_way)
+    assert "smc " not in said.replace("smc has no command", "")
+    said.encode("ascii")  # the line reaches the log (FM-20)
+
+
+#: The commands of the CLI that a one-shot refusal named and that a page cannot run.
+_AUTOFOCUS_OR_Z_COMMAND = re.compile(r"smc (autofocus|z move)")
+
+
+def test_no_literal_of_the_layer_names_an_autofocus_or_z_move_command_after_page_words() -> (
+    None
+):
+    # A layer that words a new advice with these commands fails here until the table says it.
+    left = [
+        f"{where}: {text!r}"
+        for where, text in _layer_literals()
+        if _AUTOFOCUS_OR_Z_COMMAND.search(page_words(text))
+    ]
+    assert left == []
+    # FM-45: the walk reads the literals it guards, so the test above is not vacuous.
+    assert any(_AUTOFOCUS_OR_Z_COMMAND.search(text) for _, text in _layer_literals())
 
 
 #: The stop family's call names the page says as its buttons (m5 §17.12.12 D36, D37): the

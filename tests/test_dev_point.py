@@ -2224,7 +2224,9 @@ def test_the_point_skill_brings_a_clean_main_to_origin_main_before_the_script() 
     )
     # The fast-forward comes first, in the main checkout only when it is safe to.
     assert "git branch --show-current" in step1
-    assert "git status --porcelain" in step1
+    # An untracked file does not stop a fast-forward (#1155), so it must not stop the Point's.
+    assert "git status --porcelain --untracked-files=no" in step1
+    assert "An untracked file" in step1
     assert "git merge --ff-only FETCH_HEAD" in step1
     assert step1.index("git merge --ff-only") < step1.index("scripts/dev/point.py")
     # Never a switch, a pull or a merge commit.
