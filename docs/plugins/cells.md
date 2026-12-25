@@ -594,6 +594,26 @@ keeps up with a Prime 95B frame every 2 to 3 s, and a store appended on Windows 
 `cells` reads it. On the demo stand a scan of 50 fields took 1.64, 1.63 and 1.62 s alone and
 1.57, 1.57 and 1.56 s with the worker (the blob detector, 5 ms a frame).
 
+## The classes beside the field editor
+
+The field editor at the 40x of the operator's tool
+([the cells on the 40x frame](../ui/tool.md#the-cells-on-the-40x-frame)) gives each field's frame to
+the same model, on one thread of its own (`smc.plugins.cells.propose.FrameProposer`; design
+`docs/design/m5-web-ui.md` §41). It resolves the model with `resolve_model`, as the stage does, with
+the default parameters of `cells` (the default model, its default threshold and overlap), so the
+server, `SMC_MODELS` and the refusals are those above. Only the **latest** frame is looked at: a
+newer one takes the place of one waiting and a late answer is dropped, so the editor never waits for
+the model. A call that fails is said of that frame and the next is tried; a model that cannot be
+resolved, or three failures in a row, ends it until the editor is opened again. It keeps nothing on
+disk.
+
+What the user says of a frame is written to the run document, in `cells_checks` (one `CellsCheck` a
+judged frame: the field and the well, the proposal it belongs to, the model's name, identity, device
+and place, the thresholds, the boxes it proposed, every change in the order made with its time, and
+the acceptance), with the frame's pixels in `cells/checked/<token>.tif` relative to the run folder
+and their digest. They are the labels a model can be trained on later; no export is made here
+(#1076). `CellsCheck.labels()` gives the cells as they read now.
+
 ## What it leaves
 
 The slot `cells` holds a `CellsResult` (`smc.plugins.slots`):

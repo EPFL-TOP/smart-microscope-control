@@ -9,6 +9,7 @@ the protocol is tested once and the stub cannot drift from it.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -18,7 +19,38 @@ from smc.inference.detector import Detection, Detector
 from smc.inference.models import ResolvedModel, model_identity
 from smc.inference.preprocessing import ModelPreprocessing
 
-__all__ = ["StubDetector", "stub_model"]
+__all__ = ["DarkCellsDetector", "StubDetector", "stub_model"]
+
+
+class DarkCellsDetector:
+    """The dark round cells of ``/ui-check``'s demo stand as the model's classes, with no torch (m5 §41 D11).
+
+    The blob detector finds bright spots and nothing on those frames, so it is given the
+    frame inverted; what it finds is labelled with one of the classes by its row, so that
+    a screen shows more than one of them. The classes say nothing about a cell.
+    """
+
+    classes: tuple[str, ...] = ("single", "doublet", "debris")
+    device: str = "cpu"
+
+    def detect(self, frame: npt.NDArray[Any]) -> list[Detection]:
+        """The dark spots of one frame, labelled by their row; a new list each time.
+
+        Raises:
+            ValueError: ``frame`` is not a 2-D array with at least one pixel.
+        """
+        # Imported when a frame comes: scikit-image is slow to import and most tests use no blob.
+        from smc.inference.blobs import BlobDetector
+
+        array = np.asarray(frame)
+        if array.ndim != 2 or array.size == 0:
+            raise ValueError(
+                f"detect takes one 2-D frame, got an array of shape {array.shape}"
+            )
+        return [
+            replace(found, label=self.classes[int(found.row0_px) % len(self.classes)])
+            for found in BlobDetector().detect(array.max() - array)
+        ]
 
 
 class StubDetector:

@@ -331,6 +331,35 @@ def test_clear_empties_the_frame_and_the_boxes() -> None:
     assert view.figure.title.text == "no frame yet"
 
 
+def test_set_boxes_leaves_the_picture_alone() -> None:
+    # m5 §41 D9 (#1075): the classes of the cells come after the frame and change with a click;
+    # sending a 1412 x 1412 picture again for them would be slow and would reset nothing.
+    view = ImageView()
+    _shown(view, boxes=[Box(10, 10, 20, 20, GOLD, "old")], title="B2_r000")
+    sent: list[str] = []
+    view.source.on_change("data", lambda attr, old, new: sent.append("picture"))
+
+    view.set_boxes(
+        [Box(2, 4, 8, 10, GOLD, "single 0.93"), Box(5, 5, 5, 9, GOLD, "flat")]
+    )
+
+    assert sent == []
+    assert view.figure.title.text == "B2_r000"
+    # At the last show's scale (0.5 um a pixel); a box of no area is left out.
+    assert list(view.boxes_source.data["left"]) == [2.0]
+    assert list(view.boxes_source.data["right"]) == [5.0]
+    assert list(view.boxes_source.data["top"]) == [1.0]
+    assert list(view.boxes_source.data["bottom"]) == [4.0]
+    assert list(view.boxes_source.data["text"]) == ["single 0.93"]
+
+    view.set_boxes([])
+    assert list(view.boxes_source.data["left"]) == []
+
+    _shown(view, pixel_size_um=0.0)
+    view.set_boxes([Box(2, 4, 8, 10, GOLD)])
+    assert list(view.boxes_source.data["left"]) == [4.0]
+
+
 def _reframe(view: ImageView) -> list[int]:
     return [int(flag) for flag in view.source.data["reframe"]]
 

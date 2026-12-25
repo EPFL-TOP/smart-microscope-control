@@ -100,10 +100,21 @@ from smc.recipes.times import smc_seconds, wells_answered
 from smc.run import Mark, RunDocument, StageRecord, StageStatus, ordered_marks
 from smc.run.document import AskText, RecipeEvent, RecipeTimeline, well_sort_key
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
+from smc.ui.field_cells import (
+    NO_LIVE_CELLS,
+    NOT_YET,
+    FieldCells,
+    cell_boxes,
+    cells_line,
+    shown_cells,
+)
 from smc.ui.field_editor import (
+    ACCEPT_LABEL,
     ADD_LABEL,
     BACK_LABEL,
     BUSY,
+    CELLS_LABEL,
+    CELLS_MODE_ON,
     CHOOSE_AGAIN_DROPS,
     CONFIRM_S,
     DEFAULT_NUDGE_UM,
@@ -584,6 +595,10 @@ CHOICE_LAYERS_NAME = "smc-tool-choice-layers"
 #: The field editor's classes (m5 §36): *Look at the fields at the 40x* and its buttons.
 WALK_BUTTON_NAME = "smc-tool-walk"
 EDIT_NAME = "smc-tool-edit"
+#: The editor's actions that edit the field: refused while the clicks are the cells' (m5 §41 D4).
+_FIELD_EDIT_ACTIONS: Final = frozenset(
+    {"delete", "add", "left", "right", "up", "down", "undo", "redo"}
+)
 #: The editor's well picture is an ``ImageView`` too, whose figure is named ``IMAGE_FIGURE_NAME``
 #: by default: two models of one name make BokehJS's ``get_model_by_name`` throw, and
 #: ``/ui-check`` reads the image by that name on every screen of the tool. It gets its own.
@@ -2056,6 +2071,7 @@ class ToolView:
                 below=[
                     self.controls,
                     self.arrows,
+                    self.cells_row,
                     self.choice_below,
                 ],
             ),
@@ -3331,6 +3347,7 @@ class ToolView:
         self.back_button = pn.widgets.Button(
             label=BACK_LABEL, sizing_mode="stretch_width", css_classes=[EDIT_NAME]
         )
+        self._build_the_cells_row()
         b = self.edit_buttons
         # The order of a screen that asks (m5 §38 D3.4): the card, the one action and the way
         # back, so that both lie in the stand's 620 px window (they were at y 813 and 871 of
@@ -3385,6 +3402,47 @@ class ToolView:
         self.edit_save_button.on_click(self._guarded(lambda event: self.on_button()))
         self.edit_map.on_tap(self._guarded(self.on_map_tap))
 
+    def _build_the_cells_row(self) -> None:
+        """The one row under the 40x frame: *Cells*, *All right* and what the model said (m5 §41 D4, D10)."""
+        #: The clicks are the cells' in the mode: one of the view's own (FM-151), off when the
+        #: editor opens. ``_cells_drawn`` is what the boxes and the line were last drawn from.
+        self._cells_mode = False
+        self._cells_drawn: tuple[Any, ...] | None = None
+        self.cells_button = pn.widgets.Toggle(
+            label=CELLS_LABEL,
+            width=EDIT_BUTTON_PX,
+            margin=(2, 2),
+            css_classes=[EDIT_NAME],
+            stylesheets=[_EDIT_BUTTON_SHEET],
+        )
+        # The key sets the toggle too: its own watcher then finds the mode already there.
+        self.cells_button.param.watch(
+            self._guarded(
+                lambda event: self.on_action("cells", shift=False),
+                muted=lambda: self.cells_button.value == self._cells_mode,
+            ),
+            "value",
+        )
+        self.accept_button = pn.widgets.Button(
+            label=ACCEPT_LABEL,
+            width=EDIT_BUTTON_PX,
+            margin=(2, 2),
+            css_classes=[EDIT_NAME],
+            stylesheets=[_EDIT_BUTTON_SHEET],
+        )
+        self.accept_button.on_click(
+            self._guarded(lambda event: self.on_action("accept", shift=False))
+        )
+        self.cells_line = _prose(align="center", margin=(2, 8))
+        self.cells_row = pn.Row(
+            self.cells_button,
+            self.accept_button,
+            self.cells_line,
+            sizing_mode="stretch_width",
+            margin=0,
+            visible=False,
+        )
+
     def _edit_route(self) -> RouteResult | None:
         """The list the editor walks: the proposal with the edits, as the last refresh read it (D3)."""
         good = self._route_good
@@ -3410,7 +3468,11 @@ class ToolView:
         self._edit_times = []
         self._edit_timed = None
         self._edit_map_key = None
+        self._set_cells_mode(False)
+        self._cells_drawn = None
         self.image_view.clear(TIME_TARGET)
+        # Before the first visit, so that its frame goes to the model (m5 §41 D1, D3).
+        self.page.start_cells()
         self._ask(lambda: self.page.visit_field(first.name))
         self.tick()
 
@@ -3425,7 +3487,83 @@ class ToolView:
         self._edit_live_of = None
         self._edit_map_key = None
         self._choice_drawn = None
+        self._cells_drawn = None
         self.edit_column.visible = False
+        self.cells_row.visible = False
+
+    def _set_cells_mode(self, on: bool) -> None:
+        """Turn the cells mode on or off, the button with it."""
+        self._cells_mode = on
+        self.cells_button.value = on
+
+    def _draw_cells(self) -> None:
+        """The boxes of the frame's cells and the line under it, drawn when they changed, and only then (m5 §41 D9, FM-145).
+
+        Read from the session's memory at the frame tick. Only the frame of the editor's visit
+        has them: a Live frame shows none. The picture is not sent again (``set_boxes``).
+        """
+        frame = self._edit_frame
+        cells = None
+        if frame is not None and not self._edit_frame_is_live:
+            found = self.page.field_cells()
+            if found is not None and found.proposal.number == frame.number:
+                cells = found
+        key = (
+            self._cells_mode,
+            None if cells is None else (cells.proposal, cells.check, cells.before),
+        )
+        if key == self._cells_drawn:
+            return
+        self._cells_drawn = key
+        if cells is None or frame is None:
+            self.image_view.set_boxes(())
+        else:
+            check = cells.check
+            classes = cells.proposal.classes if check is None else check.classes
+            shown = shown_cells(cells, pixel_size_um=frame.pixel_size_um)
+            self.image_view.set_boxes(cell_boxes(shown, classes))
+        _say(self.cells_line, cells_line(cells, mode=self._cells_mode))
+
+    def _cells_seen(self, number: int) -> bool:
+        """The classes of frame ``number`` are drawn: a click or *All right* judges only what was on screen."""
+        drawn = None if self._cells_drawn is None else self._cells_drawn[1]
+        if drawn is None:
+            return False
+        proposal, check, _before = drawn
+        return proposal.number == number and (
+            check is not None or proposal.state == "done"
+        )
+
+    def _cells_unseen(self, number: int) -> str:
+        """Why the classes of frame ``number`` cannot be judged from what is drawn; ``""`` when they can (m5 §41 D5).
+
+        The answer may have come since the last frame tick: it is drawn now and judged at
+        the next press, never before the user could see it.
+        """
+        if self._cells_seen(number):
+            return ""
+        self._draw_cells()
+        drawn = None if self._cells_drawn is None else self._cells_drawn[1]
+        if drawn is not None and drawn[0].state == "failed":
+            return cells_line(FieldCells(*drawn), mode=False)
+        return NOT_YET
+
+    def _accept_cells(self) -> None:
+        """*All right* (``V``): every class of the frame shown is right (m5 §41 D5)."""
+        frame = self._edit_frame
+        if frame is None:
+            return
+        if self.page.is_live or self._edit_frame_is_live:
+            self._warn(NO_LIVE_CELLS)
+            return
+        unseen = self._cells_unseen(frame.number)
+        if unseen:
+            self._warn(unseen)
+            return
+        refusal = self.page.accept_cells(frame_number=frame.number)
+        if refusal:
+            self._warn(refusal)
+        self._draw_cells()
 
     def _ask(self, call: Callable[[], None]) -> None:
         """Make one of the session's calls; a refusal it said on the strip, with nothing started, is said on the warning line too."""
@@ -3469,14 +3607,26 @@ class ToolView:
         if action == "back":
             self.on_back()
             return
+        if action == "cells":
+            # It moves nothing, so it is taken while a field goes.
+            self._set_cells_mode(not self._cells_mode)
+            self._draw_cells()
+            return
         status = self.page.status()
         if status.running == FIELD_ACTIVITY:
             visit = self.page.field_visit()
             going = (visit.name if visit is not None else None) or "the field"
             self._warn(BUSY.format(name=going))
             return
+        if action == "accept":
+            self._accept_cells()
+            return
         if action == "live":
             self.page.live(not self.page.is_live)
+            return
+        if self._cells_mode and action in _FIELD_EDIT_ACTIONS:
+            # Here they would be read as the cell's (m5 §41 D4).
+            self._warn(CELLS_MODE_ON)
             return
         route = self._edit_route()
         visit = self.page.field_visit()
@@ -3520,7 +3670,7 @@ class ToolView:
             self.on_mosaic_tap(x, y)
 
     def on_frame_tap(self, x: float, y: float) -> None:
-        """A click in the 40x frame: that point becomes the field's centre (D8).
+        """A click in the 40x frame: that point becomes the field's centre (D8); in the cells mode, the cell's (m5 §41 D4).
 
         One matrix for the editor's geometry, the proposal's: a frame of another shape is shown,
         and its clicks are refused (``SHAPE_DIFFERS``). The frame's number goes with the click,
@@ -3538,10 +3688,25 @@ class ToolView:
         # only: say so in the editor's words rather than the session's FRAME_CHANGED, whose
         # "click on the new one" points at a frame that is not there.
         if self.page.is_live:
-            self._warn(END_LIVE_FIRST)
+            self._warn(NO_LIVE_CELLS if self._cells_mode else END_LIVE_FIRST)
             return
         if self._edit_frame_is_live:
-            self._warn(LIVE_FRAME_CLICK)
+            self._warn(NO_LIVE_CELLS if self._cells_mode else LIVE_FRAME_CLICK)
+            return
+        if self._cells_mode:
+            # Never a move: a box's edges are in the frame's pixels, so no half pixel is
+            # taken off as for a field's centre.
+            unseen = self._cells_unseen(frame.number)
+            if unseen:
+                self._warn(unseen)
+                return
+            scale = frame.pixel_size_um if frame.pixel_size_um > 0 else 1.0
+            refusal = self.page.click_cell(
+                y / scale, x / scale, frame_number=frame.number
+            )
+            if refusal:
+                self._warn(refusal)
+            self._draw_cells()
             return
         height, width = frame.image.shape
         if (height, width) != route.image_shape_px:
@@ -3681,6 +3846,9 @@ class ToolView:
                 overlays=kept[3],
             )
             self._last_frame = frame
+            # ``show`` empties the boxes, and a Live frame has none.
+            self._cells_drawn = None
+            self._draw_cells()
             return
         if self._edit_timed != frame.number:
             self._edit_timed = frame.number
@@ -3699,6 +3867,9 @@ class ToolView:
         self.image_view.set_overlays_visible({o.name for o in overlays})
         self._last_frame = frame
         _say(self.time_line, time_line(self._edit_times))
+        # ``show`` emptied the boxes: drawn again, or the classes of this frame when they came.
+        self._cells_drawn = None
+        self._draw_cells()
 
     def _edit_layers(
         self, route: RouteResult | None, visit: FieldVisit, frame: Frame
@@ -5049,6 +5220,7 @@ class ToolView:
         self.left.visible = screen != "choice"
         self.choice_column.visible = screen == "choice" and not self._editing
         self.edit_column.visible = screen == "choice" and self._editing
+        self.cells_row.visible = screen == "choice" and self._editing
         self.plate_screen.visible = screen == "plate"
         self.ended_screen.visible = screen == "ended"
         self.done_screen.visible = screen == "done"
@@ -5903,6 +6075,7 @@ class ToolView:
         """
         if self._editing and self._shown == "choice":
             self._edit_frame_tick()
+            self._draw_cells()
             return
         if self._shown not in ("focus", "going", "marks") or self._right != "frames":
             return

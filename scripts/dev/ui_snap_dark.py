@@ -15,7 +15,9 @@ this file so that the glass is the same in both, and in the calibrations the rec
     python scripts/dev/ui_snap_dark.py serve <smc.cli arguments>
     python scripts/dev/ui_snap_dark.py seed <profile> <scratch.json>
 
-``serve`` is ``python -m smc.cli <arguments>`` over that glass. ``seed`` keeps a camera
+``serve`` is ``python -m smc.cli <arguments>`` over that glass, with a fake model server in the
+same process (m5 §41 D11): the cell model's classes over the editor's 40x frame come from the dark
+cells the frame shows, through the real client, thread and page, with no torch. ``seed`` keeps a camera
 calibration at the map objective and at the scan objective of the profile (the stand keeps them in
 ``SMC_STAND_DATA``), as ``/ui-check``'s other servers' seed does for the 10x alone: version 7 of the
 recipe checks the scan objective's kept calibration before it measures the plate's shift. It also
@@ -30,6 +32,7 @@ Nothing here moves anything but the simulator: the profile is the repository's `
 from __future__ import annotations
 
 import functools
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -83,9 +86,39 @@ def smooth_glass() -> None:
     )
 
 
+def fake_cell_models() -> None:
+    """Answer the cell model's calls from a fake server in this process (m5 §41 D11): no torch, no network.
+
+    Behind the real model's card, the detector finds the dark discs the 40x draws and labels each
+    (``DarkCellsDetector``), so that the real client, thread and page are what the walk looks at.
+    The plugins ask the address in ``SMC_MODEL_SERVER``, set here to the fake's own, and reach it
+    through ``served.open_wire``, replaced here: ``FakeModelServer.install`` does the same for a
+    test, with a ``monkeypatch`` to put it back, which a server that ends with its process does
+    not need.
+    """
+    from smc.inference import served
+    from smc.inference.cards import model_card
+    from smc.testing import DarkCellsDetector, FakeModelServer, stub_model
+
+    card = model_card("cell-classes-v2")
+    server = FakeModelServer(
+        {
+            card.name: stub_model(
+                DarkCellsDetector(),
+                name=card.name,
+                weights_sha256=card.weights_sha256,
+                preprocessing=card.preprocessing,
+            )
+        }
+    )
+    os.environ[served.SERVER_ENV] = server.address
+    served.open_wire = lambda address: server
+
+
 def serve(arguments: list[str]) -> int:
-    """``smc <arguments>`` over the smoother glass; the exit code ``smc`` gives."""
+    """``smc <arguments>`` over the smoother glass and the fake model server; the exit code ``smc`` gives."""
     smooth_glass()
+    fake_cell_models()
     from smc.cli import main as smc_main
 
     sys.argv = ["smc", *arguments]

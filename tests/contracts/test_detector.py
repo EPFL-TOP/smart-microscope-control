@@ -25,7 +25,7 @@ from smc.inference.cards import ModelCard
 from smc.inference.detector import Detection, Detector
 from smc.inference.models import load_model
 from smc.inference.preprocessing import ModelPreprocessing
-from smc.testing import FakeModelServer, StubDetector, stub_model
+from smc.testing import DarkCellsDetector, FakeModelServer, StubDetector, stub_model
 
 HEIGHT, WIDTH = 120, 160
 #: Rows and columns of the three discs, radius 4 px, at 3000 counts over N(1000, 30).
@@ -162,6 +162,24 @@ def test_its_detections_are_in_the_frame_with_a_declared_label_and_a_unit_score(
         assert 0.0 <= d.col0_px <= d.col1_px <= WIDTH, d
         assert d.label in detector.classes, d
         assert 0.0 <= d.score <= 1.0, d
+
+
+def test_the_dark_cells_detector_finds_dark_discs_and_labels_them() -> None:
+    # /ui-check's stand draws its cells dark, where the blob detector finds nothing (m5 §41.1).
+    frame = contract_frame()
+    dark = frame.max() - frame
+    dark.flags.writeable = False
+    detector = DarkCellsDetector()
+
+    found = detector.detect(dark)
+
+    assert len(found) == len(DISCS)
+    for d in found:
+        assert 0.0 <= d.row0_px <= d.row1_px <= HEIGHT, d
+        assert 0.0 <= d.col0_px <= d.col1_px <= WIDTH, d
+        assert d.label in detector.classes, d
+    with pytest.raises(ValueError, match="2-D"):
+        detector.detect(np.zeros((4,), dtype=np.uint16))
 
 
 @pytest.mark.parametrize(

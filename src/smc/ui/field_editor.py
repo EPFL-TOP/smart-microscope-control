@@ -38,10 +38,13 @@ if TYPE_CHECKING:
     from smc.ui.image_view import Overlay
 
 __all__ = [
+    "ACCEPT_LABEL",
     "ACTIONS",
     "ADD_LABEL",
     "BACK_LABEL",
     "BUSY",
+    "CELLS_LABEL",
+    "CELLS_MODE_ON",
     "CHANNEL_UNNAMED",
     "CHOOSE_AGAIN_DROPS",
     "CONFIRM_S",
@@ -152,6 +155,8 @@ EDIT_KEYS: Final[Mapping[str, str]] = {
     "y": "redo",
     "t": "retake",
     "l": "live",
+    "c": "cells",
+    "v": "accept",
     "Escape": "back",
 }
 #: Every action of the table, once, in the table's order.
@@ -172,6 +177,11 @@ REDO_LABEL: Final = "Redo (Y)"
 RETAKE_LABEL: Final = "Take again (T)"
 LIVE_LABEL: Final = "Live (L)"
 STEP_LABEL: Final = "Arrows move the field by (um)"
+CELLS_LABEL: Final = "Cells (C)"
+ACCEPT_LABEL: Final = "All right (V)"
+#: A field's edit while the clicks are the cells' (m5 §41 D4): these keys edit the field, and
+#: would be read as the cell's.
+CELLS_MODE_ON: Final = "Cells is on: D, A, the arrows, Z and Y edit the field, press C to turn it off first"
 SAVE_LABEL: Final = "Save the list for NIS-Elements"
 
 FIELD_LINE: Final = "{name}: field {k} of {n}, {well}"

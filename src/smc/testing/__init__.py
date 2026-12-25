@@ -11,7 +11,7 @@ plugin, ``smc.testing.fixtures``, is not imported here: it needs pytest,
 which is a dev dependency, and ``import smc.testing`` must work without it.
 """
 
-from smc.testing.detectors import StubDetector, stub_model
+from smc.testing.detectors import DarkCellsDetector, StubDetector, stub_model
 from smc.testing.fake_model_server import FakeModelServer, ServedCall
 from smc.testing.fakes import FakeCore, FakeDevice, FakeProperty
 from smc.testing.synthetic import Blob, PlateSample, SampleCamera
@@ -19,6 +19,7 @@ from smc.testing.trackers import SyntheticTrack, SyntheticTracker
 
 __all__ = [
     "Blob",
+    "DarkCellsDetector",
     "FakeCore",
     "FakeDevice",
     "FakeModelServer",

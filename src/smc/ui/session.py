@@ -30,6 +30,8 @@ INFO.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
 import math
 import queue
@@ -54,6 +56,7 @@ from typing import (
 
 import numpy as np
 import numpy.typing as npt
+import tifffile
 import useq
 from pydantic import ValidationError
 
@@ -103,6 +106,8 @@ from smc.plugins.camera_calibration.plugin import (
 )
 from smc.plugins.cells.live import LiveCells, LiveSnapshot
 from smc.plugins.cells.plugin import CellsParams
+from smc.plugins.cells.propose import CHECKED_FOLDER, FrameProposer
+from smc.plugins.cells.store import frame_digest
 from smc.plugins.fields_edit.algorithm import added_name, edited_route
 from smc.plugins.fields_edit.plugin import (
     EDITS_OF_ANOTHER_CHOICE,
@@ -181,6 +186,8 @@ from smc.recipes.shape import CHOICE_ASK
 from smc.recipes.times import smc_seconds, wells_answered
 from smc.run import (
     AskText,
+    CellsCheck,
+    CheckedCell,
     FieldEdit,
     FieldEdits,
     Mark,
@@ -193,6 +200,7 @@ from smc.run import (
     StageStatus,
     WellMosaicRecord,
     append_recipe_event,
+    write_cells_check,
     write_field_edits,
     write_marks,
     write_proposed_marks,
@@ -200,8 +208,17 @@ from smc.run import (
 from smc.run.document import ReadRecord, RecipeEventKind
 from smc.run.files import (
     AtomicWriteError,
+    new_token,
     retry_on_permission_error,
     write_atomically,
+)
+from smc.ui.field_cells import (
+    NO_LIVE_CELLS,
+    NOT_YET,
+    OFF_FRAME,
+    FieldCells,
+    cells_line,
+    click_change,
 )
 from smc.ui.field_editor import (
     DRY_RUN_NO_WALK,
@@ -218,6 +235,7 @@ from smc.ui.field_editor import (
     NOT_THERE,
     NOTHING_TO_REDO,
     NOTHING_TO_UNDO,
+    OFF_FIELD,
     REACHED_TOLERANCE_UM,
     WALK_LABEL,
     FieldVisit,
@@ -1498,6 +1516,19 @@ class _FieldGo:
     target_um: tuple[float, float] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _CellsPicture:
+    """The frame of the editor's latest visit, for the cells judged on it (m5 §41 D6).
+
+    ``check`` is the document's ``CellsCheck`` of this frame, ``None`` until something was
+    judged on it; ``before`` says that another frame of the field was. Under ``_lock``.
+    """
+
+    frame: Frame
+    check: CellsCheck | None
+    before: bool
+
+
 def _stop_named(route: RouteResult, name: str | None) -> RoutePosition | None:
     """The stop of ``route`` called ``name``, or ``None``."""
     return next((p for p in route.positions if p.name == name), None)
@@ -1528,6 +1559,13 @@ def _with_edit(
         done=(*done, edit),
         undone=(),
         added_given=dict(given) if given is not None else kept,
+    )
+
+
+def _known_um(pixel_size_um: float) -> float:
+    """A frame's pixel size, ``0.0`` (unknown) for anything that is not a positive number (FM-125)."""
+    return (
+        pixel_size_um if math.isfinite(pixel_size_um) and pixel_size_um > 0.0 else 0.0
     )
 
 
@@ -2187,6 +2225,15 @@ class StandSession:
         self._field_cells_read: tuple[tuple[str, str, str], tuple[Cell, ...]] | None = (
             None
         )
+        # The model beside the editor and the frame it was given, under ``_lock`` (m5 §41):
+        # ``None`` until *Look at the fields at the 40x* starts it. It is ``cells``' own
+        # defaults (D2): no choice of a model on the page.
+        self._cells_params = CellsParams.model_validate({})
+        self._cells_proposer: FrameProposer | None = None
+        self._cells_picture: _CellsPicture | None = None
+        # The walk asked for the model (``start_cells``): a field visited after a
+        # Disconnect closed it, with the editor still open, starts it again.
+        self._cells_wanted = False
         # The stand as the latest read saw it, what ``status()`` serves while an
         # activity goes (m3 §15.4): the newest read by ``began_s``, the start
         # (``time.monotonic()``) of the one read in flight off the loop, or ``None``,
@@ -3978,6 +4025,7 @@ class StandSession:
             self._lock_read_failure_logged = False
         if microscope is None:  # unreachable: only an activity drops it
             return f"disconnect: {NOT_CONNECTED}"
+        self._close_cells()
         stand = self._profile.microscope.name
         in_flight = self._wait_for_reads()
         # The reads that did not end in time: the readers of a facade that is about
@@ -5384,9 +5432,14 @@ class StandSession:
         self._closed = True
         current = self._current_run
         if current is None:
+            self._close_cells()
             return
         plugin = current[0]
         self.stop()
+        # After the stop: letting go of the model takes ``_lock``, which a slow write of
+        # the run document may hold, and nothing may stand between a Ctrl-C and the stop
+        # (FM-70).
+        self._close_cells()
         ended = self.join(_CLOSE_WAIT_S)
         if not ended:
             self._gave_up = plugin
@@ -5564,8 +5617,13 @@ class StandSession:
             self._mosaics = None
             self._restored = None
             self._recipe_line = None
-            # The last plate's field is not this one's (m5 §36.2 D5).
+            # The last plate's field is not this one's (m5 §36.2 D5), nor the model
+            # beside it (§41 D3).
             self._field_visit = None
+            proposer, self._cells_proposer = self._cells_proposer, None
+            self._cells_picture = None
+        if proposer is not None:
+            proposer.close()
         log.info("new plate: the run document is now %s", run_doc)
 
     def run_recipe(
@@ -6289,6 +6347,7 @@ class StandSession:
         """The frame where the stage is, the channel, and the visit kept; the outcome."""
         number: int | None = None
         frame_s = 0.0
+        taken: Frame | str | None = None
         if reached is not None:
             started = time.monotonic()
             taken = self._take_frame(xy_um=reached)
@@ -6319,6 +6378,8 @@ class StandSession:
         )
         with self._lock:
             self._field_visit = visit
+        if isinstance(taken, Frame):
+            self._cells_frame(taken, name)
         return f"{go.line}: {problem}" if problem else go.line
 
     def _field_said(self, problem: str) -> str:
@@ -6327,6 +6388,282 @@ class StandSession:
             if self._field_visit is not None:
                 self._field_visit = replace(self._field_visit, problem=problem)
         return problem
+
+    # ------------------------------------------- the cells of the editor's frame (m5 §41)
+
+    def start_cells(self) -> None:
+        """Start the model beside the editor, or again after one that ended (D1, D3); nothing is loaded before a frame comes."""
+        with self._lock:
+            if self._closed:
+                return
+            self._cells_wanted = True
+            if self._cells_proposer is None or self._cells_proposer.ended:
+                self._cells_proposer = FrameProposer(self._cells_params).start()
+
+    def field_cells(self) -> FieldCells | None:
+        """The classes of the frame of the editor's latest visit, from memory (FM-145); ``None`` when it has none."""
+        with self._lock:
+            visit, picture = self._field_visit, self._cells_picture
+            proposer = self._cells_proposer
+        if (
+            visit is None
+            or picture is None
+            or proposer is None
+            or picture.frame.number != visit.frame_number
+        ):
+            return None
+        proposal = proposer.proposal()
+        if proposal is None or proposal.number != picture.frame.number:
+            return None
+        return FieldCells(proposal=proposal, check=picture.check, before=picture.before)
+
+    def click_cell(self, row: float, col: float, *, frame_number: int) -> str:
+        """Give the cell at the frame's pixel ``(row, col)`` its next class, or add one there (D4); ``""`` when written, else why not.
+
+        ``frame_number`` is the frame the view shows: a click for a frame that is no longer
+        the visit's labels nothing (§41.3).
+        """
+
+        def change(check: CellsCheck) -> CellsCheck | str:
+            height, width = check.image_shape_px
+            if not (0.0 <= row <= height and 0.0 <= col <= width):
+                return OFF_FRAME
+            clicked = click_change(check, row, col, utc=datetime.now(timezone.utc))
+            if clicked is None:
+                return "the model names no class"
+            return CellsCheck.model_validate(
+                dict(check)
+                | {"changes": (*check.changes, clicked), "accepted_utc": None}
+            )
+
+        return self._judge(frame_number, change)
+
+    def accept_cells(self, *, frame_number: int) -> str:
+        """Every class of the frame as shown is right, a frame with no cell included (D5); ``""`` when written, else why not."""
+
+        def change(check: CellsCheck) -> CellsCheck | str:
+            return CellsCheck.model_validate(
+                dict(check) | {"accepted_utc": datetime.now(timezone.utc)}
+            )
+
+        return self._judge(frame_number, change)
+
+    def _cells_frame(self, frame: Frame, name: str | None) -> None:
+        """Give the visit's frame to the model, after the visit is kept (D1); on the worker.
+
+        Never a Live frame: only a field's activity calls this. ``name`` is the field's, or
+        ``None`` for a point off every field.
+        """
+        with self._lock:
+            if self._cells_proposer is None and self._cells_wanted and not self._closed:
+                self._cells_proposer = FrameProposer(self._cells_params).start()
+            proposer = self._cells_proposer
+        if proposer is None:
+            return
+        before = False
+        if name is not None:
+            doc, unreadable = self.document()
+            before = unreadable is None and any(
+                check.field == name for check in doc.cells_checks
+            )
+        with self._lock:
+            self._cells_picture = _CellsPicture(frame=frame, check=None, before=before)
+        proposer.put(
+            frame.number, frame.image, pixel_size_um=_known_um(frame.pixel_size_um)
+        )
+
+    def _close_cells(self) -> None:
+        """Let go of the model beside the editor, never waiting for a call in flight (D3)."""
+        with self._lock:
+            proposer, self._cells_proposer = self._cells_proposer, None
+            self._cells_picture = None
+        if proposer is not None:
+            proposer.close()
+
+    def _cells_refusal(self, frame_number: int) -> str:
+        """Why the cells of ``frame_number`` cannot be judged now, or ``""`` (D4, D7); the caller holds ``_lock``."""
+        current = self._current_run
+        if current is not None:
+            if current[1] is self._live_event:
+                return NO_LIVE_CELLS
+            return f"{current[0]} is running: judge the cells when it ends"
+        visit = self._field_visit
+        if visit is None or visit.frame_number != frame_number:
+            return FRAME_CHANGED
+        if visit.name is None:
+            return OFF_FIELD
+        picture = self._cells_picture
+        if picture is None or picture.frame.number != frame_number:
+            return NOT_YET
+        if picture.check is not None:
+            return ""
+        proposer = self._cells_proposer
+        proposal = None if proposer is None else proposer.proposal()
+        if proposal is None or proposal.number != frame_number:
+            return NOT_YET
+        if proposal.state == "looking":
+            return NOT_YET
+        if proposal.state == "failed":
+            return cells_line(FieldCells(proposal, None, False), mode=False)
+        return ""
+
+    def _judge(
+        self, frame_number: int, change: Callable[[CellsCheck], CellsCheck | str]
+    ) -> str:
+        """Write one judgement of the frame's cells, and only then show it (D6, D7); ``""``, or why not.
+
+        The frame's pixels are written with the first judgement, outside the lock (one file
+        of a few MB a frame judged), and removed again when the document cannot be written.
+        The document is then written under ``_lock``, as the marks are (FM-115), after the
+        refusals are asked again. A change that was not written is not shown.
+        """
+        with self._lock:
+            refusal = self._cells_refusal(frame_number)
+            picture, run_doc = self._cells_picture, self._run_doc
+        if refusal or picture is None:
+            return refusal or NOT_YET
+        made = ""
+        digest = ""
+        if picture.check is None:
+            relative = f"{CHECKED_FOLDER}/{new_token()}.tif"
+            buffer = io.BytesIO()
+            try:
+                tifffile.imwrite(buffer, picture.frame.image)
+                write_atomically(run_doc.parent / relative, buffer.getvalue())
+            except AtomicWriteError as exc:
+                # The temporary copy ``write_atomically`` keeps when only the rename
+                # fails: nothing refers to it, and each retry would leave another.
+                if exc.kept is not None:
+                    with contextlib.suppress(OSError):
+                        exc.kept.unlink()
+                why = exc.cause.strerror or type(exc.cause).__name__
+                return f"the frame was not kept: {why} ({relative})"
+            except OSError as exc:
+                return f"the frame was not kept: {_one_line(exc)}"
+            made = relative
+            digest = frame_digest(picture.frame.image)
+        with self._lock:
+            problem, copy_kept = self._write_judgement(
+                frame_number, run_doc, change, made, digest
+            )
+            kept = self._cells_picture
+        check = None if kept is None else kept.check
+        # A copy of the document kept aside names the frame: it stays with it.
+        if made and not copy_kept and (problem or check is None or check.frame != made):
+            # Ours and not in the document: a frame nobody refers to is not left behind.
+            with contextlib.suppress(OSError):
+                (run_doc.parent / made).unlink(missing_ok=True)
+        if problem:
+            return problem
+        if check is not None:
+            log.info(
+                "cells of %s: %d changes, %s",
+                check.field,
+                len(check.changes),
+                "accepted" if check.accepted_utc is not None else "not accepted",
+            )
+        return ""
+
+    def _write_judgement(
+        self,
+        frame_number: int,
+        run_doc: Path,
+        change: Callable[[CellsCheck], CellsCheck | str],
+        made: str,
+        digest: str,
+    ) -> tuple[str, bool]:
+        """The write of ``_judge``, under ``_lock``: the refusals again, the check, the document.
+
+        Returns ``""`` or why not, and whether a copy of the new document was kept aside (only the
+        rename failed): that copy names the frame, which then stays.
+        """
+        refusal = self._cells_refusal(frame_number)
+        picture, visit = self._cells_picture, self._field_visit
+        if refusal or picture is None or visit is None or visit.name is None:
+            return refusal or NOT_YET, False
+        if self._run_doc != run_doc:
+            return FRAME_CHANGED, False
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            return (
+                f"the cells were not written: run document: {_flat(unreadable)}",
+                False,
+            )
+        try:
+            check = picture.check or self._new_check(
+                visit, picture.frame, doc, made, digest
+            )
+            if check is None:
+                return NOT_YET, False
+            changed = change(check)
+        except ValueError as exc:
+            return f"the cells were not written: {_flat(str(exc))}", False
+        if isinstance(changed, str):
+            return changed, False
+        try:
+            write_cells_check(run_doc, changed)
+        except RunDocumentError as exc:
+            # The text, never the error (FM-98).
+            if exc.kept is None:
+                return (
+                    f"the cells were not written: {' '.join(exc.reason.split())}",
+                    False,
+                )
+            return (
+                f"the cells were not written: {run_doc.name} could not be replaced; close "
+                f"any program that holds it open and click again (the new text is kept "
+                f"as {exc.kept})",
+                True,
+            )
+        self._cells_picture = replace(picture, check=changed)
+        return "", False
+
+    def _new_check(
+        self,
+        visit: FieldVisit,
+        frame: Frame,
+        doc: RunDocument,
+        relative: str,
+        digest: str,
+    ) -> CellsCheck | None:
+        """The first judgement of a frame: what the model proposed on it, the frame's file and the list it belongs to; ``None`` when one of them is not there."""
+        proposer = self._cells_proposer
+        proposal = None if proposer is None else proposer.proposal()
+        record = doc.provider("route", excluding=FieldsEditPlugin.name)
+        if proposal is None or proposal.number != frame.number:
+            return None
+        if record is None or visit.name is None or not relative:
+            return None
+        params = self._cells_params
+        height, width = frame.image.shape
+        return CellsCheck(
+            field=visit.name,
+            well=visit.well,
+            proposal=ReadRecord(plugin=record.plugin, attempt=record.attempt),
+            taken_utc=frame.taken_utc,
+            stage_um=frame.xy_um if frame.xy_um is not None else visit.target_um,
+            pixel_size_um=_known_um(frame.pixel_size_um),
+            image_shape_px=(height, width),
+            channel=visit.channel,
+            frame=relative,
+            frame_sha256=digest,
+            model=proposal.model,
+            identity=proposal.identity,
+            runs_on=proposal.runs_on,
+            device=proposal.device,
+            score_threshold=params.score_threshold,
+            max_overlap=params.max_overlap,
+            seconds=proposal.seconds,
+            classes=proposal.classes,
+            proposed=tuple(
+                CheckedCell(
+                    box_px=(found.row0_px, found.col0_px, found.row1_px, found.col1_px),
+                    label=found.label,
+                    score=found.score,
+                )
+                for found in proposal.cells
+            ),
+        )
 
     def _field_move(
         self,

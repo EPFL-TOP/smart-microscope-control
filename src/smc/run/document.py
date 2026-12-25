@@ -52,6 +52,10 @@ __all__ = [
     "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
     "AskText",
+    "CellChange",
+    "CellLabel",
+    "CellsCheck",
+    "CheckedCell",
     "FieldEdit",
     "FieldEdits",
     "Mark",
@@ -67,6 +71,7 @@ __all__ = [
     "append_recipe_event",
     "mark_number",
     "well_sort_key",
+    "write_cells_check",
     "write_field_edits",
     "write_marks",
     "write_mosaic",
@@ -462,6 +467,165 @@ class FieldEdits(BaseModel):
     added_given: dict[str, int] = {}
 
 
+class CheckedCell(BaseModel):
+    """One cell the model proposed on a judged frame (m5 §41 D6).
+
+    ``box_px`` is ``(row0, col0, row1, col1)`` in the frame's pixels, as ``Cell.box_px``,
+    and as the detector gave it: the user's judgement is over this box, never a moved one.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    box_px: tuple[float, float, float, float]
+    label: str = Field(min_length=1)
+    score: float
+
+
+class CellChange(BaseModel):
+    """One click of the user on a judged frame, in the order made (m5 §41 D4, D6).
+
+    ``cell`` is an index: ``0..`` the proposed cells in the order proposed, then the added
+    ones in the order added, never given twice. ``to`` is a class of the model, or ``None``:
+    *not a cell* for a proposed one, taken away for an added one. ``at_px`` ``(row, col)``
+    is set by the change that adds a cell and by no other: the user gave a point, not a box.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    cell: int = Field(ge=0)
+    to: str | None
+    at_px: tuple[float, float] | None = None
+    utc: AwareDatetime
+
+
+class CellLabel(BaseModel):
+    """A cell of a judged frame as it reads now (``CellsCheck.labels``).
+
+    ``box_px`` is ``None`` for an added cell (a point); ``at_px`` ``(row, col)`` is the box's
+    middle, or that point. ``by_user`` is true once the user changed or added it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    cell: int = Field(ge=0)
+    label: str | None
+    by_user: bool
+    box_px: tuple[float, float, float, float] | None
+    at_px: tuple[float, float]
+
+
+class CellsCheck(BaseModel):
+    """What the model proposed on one frame of a 40x field and what the user said of it (m5 §41 D6).
+
+    Written at the first change or *All right* and at each one after; a proposal nobody
+    touched is not written, since it is no judgement. ``frame`` is the file that holds the
+    frame's pixels, relative to the run folder, and is the check's key: a label without its
+    pixels trains nothing, and the editor's frames are not kept otherwise.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    field: str = Field(min_length=1)
+    well: str = Field(min_length=1)
+    proposal: ReadRecord
+    taken_utc: AwareDatetime
+    stage_um: tuple[float, float]
+    #: 0: unknown.
+    pixel_size_um: float = Field(ge=0.0)
+    image_shape_px: tuple[int, int]
+    channel: str | None
+    frame: str = Field(min_length=1)
+    frame_sha256: str = Field(min_length=1)
+    model: str
+    identity: str
+    runs_on: str
+    device: str
+    score_threshold: float
+    max_overlap: float
+    seconds: float = Field(ge=0.0)
+    classes: tuple[str, ...]
+    proposed: tuple[CheckedCell, ...]
+    changes: tuple[CellChange, ...] = ()
+    accepted_utc: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _the_shape_of_a_check(self) -> CellsCheck:
+        if min(self.image_shape_px) < 1:
+            raise ValueError(f"a frame's shape is positive, got {self.image_shape_px}")
+        known = set(self.classes)
+        for cell in self.proposed:
+            if cell.label not in known:
+                raise ValueError(
+                    f"{cell.label!r} is not one of the model's classes {self.classes}"
+                )
+        count = len(self.proposed)
+        gone: set[int] = set()
+        for change in self.changes:
+            if change.to is not None and change.to not in known:
+                raise ValueError(
+                    f"{change.to!r} is not one of the model's classes {self.classes}"
+                )
+            if change.cell < count:
+                if change.at_px is not None:
+                    raise ValueError(
+                        f"only the change that adds a cell has a point, not one of cell "
+                        f"{change.cell}"
+                    )
+                if change.cell in gone:
+                    raise ValueError(
+                        f"cell {change.cell} was taken away and is never changed again"
+                    )
+            elif change.cell == count:
+                if change.at_px is None or change.to is None:
+                    raise ValueError(
+                        f"the change that adds cell {change.cell} has a point and a class"
+                    )
+                count += 1
+            else:
+                raise ValueError(
+                    f"cell {change.cell} is out of turn: the next cell added is {count}"
+                )
+            if change.to is None and change.cell >= len(self.proposed):
+                gone.add(change.cell)
+        return self
+
+    def labels(self) -> tuple[CellLabel, ...]:
+        """The cells as they read now, in the order of their index; an added cell taken away is left out."""
+        now: dict[int, str | None] = {i: c.label for i, c in enumerate(self.proposed)}
+        touched: set[int] = set()
+        points: dict[int, tuple[float, float]] = {}
+        for change in self.changes:
+            if change.at_px is not None:
+                points[change.cell] = change.at_px
+            now[change.cell] = change.to
+            touched.add(change.cell)
+        labels: list[CellLabel] = []
+        for index in sorted(now):
+            label = now[index]
+            if index < len(self.proposed):
+                row0, col0, row1, col1 = self.proposed[index].box_px
+                labels.append(
+                    CellLabel(
+                        cell=index,
+                        label=label,
+                        by_user=index in touched,
+                        box_px=self.proposed[index].box_px,
+                        at_px=((row0 + row1) / 2.0, (col0 + col1) / 2.0),
+                    )
+                )
+            elif label is not None:
+                labels.append(
+                    CellLabel(
+                        cell=index,
+                        label=label,
+                        by_user=True,
+                        box_px=None,
+                        at_px=points[index],
+                    )
+                )
+        return tuple(labels)
+
+
 def well_sort_key(well: str) -> tuple[int, str, int, str]:
     """A well's place in the plate's order: the row's letters, then the column's number.
 
@@ -550,6 +714,9 @@ class RunDocument(BaseModel):
     #: The ``well-objects`` attempt whose objects were written as marks (§4.4 D47), written
     #: only by ``write_proposed_marks``; ``None`` until a proposal was adopted.
     marks_proposed_from: str | None = None
+    #: The user's judgements of the cells the model proposed on 40x frames (m5 §41 D6), one
+    #: a frame, written only by ``write_cells_check``; empty when nothing was judged.
+    cells_checks: tuple[CellsCheck, ...] = ()
 
     @model_serializer(mode="wrap")
     def _leave_out_what_is_not_set(
@@ -573,6 +740,8 @@ class RunDocument(BaseModel):
             data.pop("field_edits", None)
         if self.marks_proposed_from is None:
             data.pop("marks_proposed_from", None)
+        if not self.cells_checks:
+            data.pop("cells_checks", None)
         return data
 
     @classmethod
@@ -907,6 +1076,33 @@ def write_field_edits(path: Path, edits: FieldEdits | None) -> RunDocument:
     """
     current = RunDocument.load_or_new(path)
     written = current.model_copy(update={"field_edits": edits})
+    _write_document(path, written)
+    return written
+
+
+def write_cells_check(path: Path, check: CellsCheck) -> RunDocument:
+    """Put ``check`` into the document's ``cells_checks``, in the place of the one of its frame, and replace the file atomically (m5 §41 D6, D7).
+
+    Read fresh and written as ``write_marks`` writes (FM-38, FM-115), so the stages, the
+    timeline, the edits and the other frames' checks another writer added meanwhile survive.
+
+    Returns:
+        The document that was written.
+
+    Raises:
+        RunDocumentError: The document cannot be read (it is left as it is, and never
+            replaced) or the file cannot be written.
+    """
+    current = RunDocument.load_or_new(path)
+    kept = tuple(
+        check if old.frame == check.frame else old for old in current.cells_checks
+    )
+    checks = (
+        kept
+        if any(old.frame == check.frame for old in current.cells_checks)
+        else (*current.cells_checks, check)
+    )
+    written = current.model_copy(update={"cells_checks": checks})
     _write_document(path, written)
     return written
 

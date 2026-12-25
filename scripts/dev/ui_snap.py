@@ -104,7 +104,11 @@ options, the picture's title, the legend, the edge's words, the picture's drawn 
 every control lies against the window. Then the field editor at the 40x (m5 §36 D15, #1074):
 ``tool-edit`` presses *Look at the fields at the 40x*, waits for the first field's frame and times
 ``N`` in the browser, from Playwright's press to the frame's title naming the next field (the first
-press cold, the median of five more warm); ``tool-edit-moved`` presses ``N``, clicks 60 camera pixels
+press cold, the median of five more warm); ``tool-edit-cells`` walks ``N`` to a frame the model
+(a fake server of ``ui_snap_dark.py``, no torch) found cells on, presses ``C``, clicks a box, clicks
+off every box and presses ``V``, then leaves the mode (m5 §41 D11): it says the cells line after each
+step, the time from the image to the boxes in the browser, the boxes' texts and that no click moved
+the field (the frame's title is the same); ``tool-edit-moved`` presses ``N``, clicks 60 camera pixels
 right of the frame's centre, ``D``, ``A``, walks back to the well's first field, then picks the
 step ``50 um`` by its button, presses ``ArrowRight`` and puts the field and the step back
 (``arrow after the step:``); ``tool-edit-620`` reads the editor at 1280 x 620. Each reads the
@@ -232,12 +236,19 @@ TOOL_SHIFT_STATES = ("tool-shift", "tool-shift-620")
 #: The field editor at the 40x (m5 §36 D15, #1074), after the shift's states on the same server (the
 #: edits they write would change no state before them): ``tool-edit`` presses *Look at the fields at
 #: the 40x* and reads the first field's frame, then times ``N`` in the browser, once cold and
-#: ``TOOL_EDIT_WARM_PRESSES`` times warm; ``tool-edit-moved`` presses ``N``, clicks
-#: ``TOOL_EDIT_CLICK_PX`` px right of the frame's centre, ``D``, ``A`` (a field added where the stage
-#: is, beside the one ``D`` went to: an overlap), goes back to the well's first field, then picks
-#: the step ``TOOL_EDIT_BIG_STEP`` and presses ``ArrowRight`` while its button has the focus;
-#: ``tool-edit-620`` photographs the editor at 1280 x 620.
-TOOL_EDIT_STATES = ("tool-edit", "tool-edit-moved", "tool-edit-620")
+#: ``TOOL_EDIT_WARM_PRESSES`` times warm; ``tool-edit-cells`` walks ``N`` to a frame the model found
+#: cells on and corrects them in the cells mode, which it then leaves off (m5 §41 D11): a field
+#: that shows cells stays as it was, since no click moves it in the mode; ``tool-edit-moved`` presses
+#: ``N``, clicks ``TOOL_EDIT_CLICK_PX`` px right of the frame's centre, ``D``, ``A`` (a field added
+#: where the stage is, beside the one ``D`` went to: an overlap), goes back to the well's first field,
+#: then picks the step ``TOOL_EDIT_BIG_STEP`` and presses ``ArrowRight`` while its button has the
+#: focus; ``tool-edit-620`` photographs the editor at 1280 x 620.
+TOOL_EDIT_STATES = (
+    "tool-edit",
+    "tool-edit-cells",
+    "tool-edit-moved",
+    "tool-edit-620",
+)
 TOOL_SCAN_STATES = (
     "tool-focus-enlarged",
     "tool-ask-plane",
@@ -328,6 +339,7 @@ TOOL_NEEDS = {
     "tool-shift": "tool-choice",
     "tool-shift-620": "tool-choice",
     "tool-edit": "tool-choice",
+    "tool-edit-cells": "tool-edit",
     "tool-edit-moved": "tool-edit",
     "tool-edit-620": "tool-edit",
     "tool-folder-refused": "tool-wells",
@@ -598,6 +610,20 @@ TOOL_EDIT_PROBLEMS = re.compile(r"^(\d+ overlaps and |No overlap)")
 TOOL_EDIT_TIME = re.compile(r"^Key to image: ")
 TOOL_EDIT_LIGHT = re.compile(r"^Light: ")
 TOOL_EDIT_FOCUS = re.compile(r"^Not sharp\? ")
+#: The cell classes' row under the 40x frame (m5 §41 D10, ``smc.ui.field_editor``'s labels and
+#: ``smc.ui.field_cells``'s words, which a test pins): the line begins with the counts, with why
+#: there are none or with the wait, and in the cells mode ends with the hint.
+TOOL_EDIT_CELLS_BUTTON = "Cells (C)"
+TOOL_EDIT_ACCEPT_BUTTON = "All right (V)"
+TOOL_EDIT_CELLS_LINE = re.compile(r"^(\d+ cells?\b|No classes: |Looking for the cells)")
+TOOL_EDIT_NO_CLASSES = "No classes: "
+TOOL_EDIT_CELLS_HINT = "A click on a cell changes its class"
+TOOL_EDIT_CHECKED = re.compile(r"; checked(;|$)")
+#: How many fields ``tool-edit-cells`` walks at most for a frame with a cell, the clearance of its
+#: click off every cell, as a part of the frame's width, and the points it tries, a side.
+TOOL_EDIT_CELLS_TRIES = 6
+TOOL_EDIT_CLEARANCE = 0.02
+TOOL_EDIT_POINTS_A_SIDE = 19
 #: The frame's title of a field moved by a click, and of one added (``STATE_MOVED``, ``STATE_ADDED``).
 TOOL_EDIT_MOVED = ": moved by ("
 #: How far that move was, ``(dx, dy)`` um: the arrow after the step is picked must move by the
@@ -869,7 +895,15 @@ _TRACEBACK = "Traceback (most recent call last)"
 #: The setting of the stand's store (``smc.plugins.kept.STAND_DATA_ENV``; the script imports
 #: nothing of ``smc`` at import, a test pins the two names equal).
 _STAND_DATA_ENV = "SMC_STAND_DATA"
-_DROPPED_FROM_CHILD_ENV = ("SMC_PROFILE", "SMC_PROFILES", _STAND_DATA_ENV)
+#: A lab PC's model server must not answer for a demo's frames: ``ui_snap_dark.py serve`` sets
+#: its own (m5 §41 D11), and the other servers run no model.
+_DROPPED_FROM_CHILD_ENV = (
+    "SMC_PROFILE",
+    "SMC_PROFILES",
+    _STAND_DATA_ENV,
+    "SMC_MODEL_SERVER",
+    "SMC_MODEL_TIMEOUT_S",
+)
 
 
 class RefusedStandError(Exception):
@@ -4948,6 +4982,28 @@ _IMAGE_POINT_JS = """([imageName, x, y]) => {
 }"""
 
 
+#: The boxes drawn over the image figure, as BokehJS holds them: ``[left, right, top, bottom, text]``
+#: of the one source that has edges and texts, in the figure's units.
+_IMAGE_BOXES_JS = """([imageName]) => {
+  for (const doc of Bokeh.documents) {
+    const image = doc.get_model_by_name(imageName);
+    if (!image) continue;
+    for (const renderer of image.renderers) {
+      const source = renderer.data_source;
+      if (!source || !source.get_column) continue;
+      const left = source.get_column("left");
+      const text = source.get_column("text");
+      if (!left || !text) continue;
+      const right = source.get_column("right");
+      const top = source.get_column("top");
+      const bottom = source.get_column("bottom");
+      return Array.from(left, (_, i) => [left[i], right[i], top[i], bottom[i], String(text[i])]);
+    }
+  }
+  return [];
+}"""
+
+
 def _edit_title(page: Any) -> str:
     """The image figure's title now, ``?`` when BokehJS gives none."""
     title = _tool_image(page).get("title")
@@ -5038,7 +5094,7 @@ def _edit_card(panes: Sequence[str]) -> str:
 
 
 def _edit_readings(page: Any) -> list[tuple[str, str]]:
-    """What the editor says now (m5 §36 D15, §38 D3.4): the frame's title, the card, the field's line, the problems' line, the time line, the light line and the focus line, each found by what it begins with."""
+    """What the editor says now (m5 §36 D15, §38 D3.4, §41 D10): the frame's title, the card, the field's line, the problems' line, the time line, the light line, the focus line and the cells line, each found by what it begins with."""
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     panes = _panes(page)
     return [
@@ -5049,6 +5105,171 @@ def _edit_readings(page: Any) -> list[tuple[str, str]]:
         ("time line", _pane_line(panes, TOOL_EDIT_TIME)),
         ("light line", _pane_line(panes, TOOL_EDIT_LIGHT)),
         ("focus line", _pane_line(panes, TOOL_EDIT_FOCUS)),
+        ("cells line", _pane_line(panes, TOOL_EDIT_CELLS_LINE)),
+    ]
+
+
+def _frame_extent(page: Any) -> tuple[float, float, float]:
+    """The editor's frame as BokehJS holds it: its width and height in the figure's units, and the width sent in pixels."""
+    found = _tool_image(page)
+    dw, dh = _number(found.get("dw")), _number(found.get("dh"))
+    sent = _number(found.get("sent_width"))
+    if dw is None or dh is None or sent is None or sent <= 0.0:
+        raise ChainFailedError(
+            f"the editor's frame has no extent through BokehJS ({found!r})"
+        )
+    return dw, dh, sent
+
+
+def _click_on_the_frame(page: Any, x: float, y: float) -> None:
+    """Click the 40x frame at ``(x, y)`` in the figure's units, where BokehJS draws it on the screen (``_IMAGE_POINT_JS``)."""
+    point = page.evaluate(_IMAGE_POINT_JS, [IMAGE_FIGURE_NAME, x, y])
+    if not isinstance(point, list) or len(point) != 2:
+        raise ChainFailedError("the editor's frame has no screen point through BokehJS")
+    px, py = _number(point[0]), _number(point[1])
+    if px is None or py is None:
+        raise ChainFailedError("the editor's frame gave a point that is not a number")
+    page.mouse.click(px, py)
+
+
+def _edit_boxes(page: Any) -> list[tuple[float, float, float, float, str]]:
+    """The boxes over the 40x frame now, ``(left, right, top, bottom, text)`` in the figure's units."""
+    found = page.evaluate(_IMAGE_BOXES_JS, [IMAGE_FIGURE_NAME])
+    boxes: list[tuple[float, float, float, float, str]] = []
+    for row in found if isinstance(found, list) else []:
+        if isinstance(row, list) and len(row) == 5:
+            left, right, top, bottom = (_number(v) for v in row[:4])
+            if None not in (left, right, top, bottom):
+                boxes.append((left, right, top, bottom, str(row[4])))
+    return boxes
+
+
+def _off_every_box(
+    boxes: Sequence[tuple[float, float, float, float, str]], dw: float, dh: float
+) -> tuple[float, float]:
+    """A point of the frame clear of every box by ``TOOL_EDIT_CLEARANCE`` of its width; a failure when there is none."""
+    clear = TOOL_EDIT_CLEARANCE * dw
+    sides = TOOL_EDIT_POINTS_A_SIDE + 1
+    for row in range(1, sides):
+        for col in range(1, sides):
+            x, y = dw * col / sides, dh * row / sides
+            if not any(
+                left - clear <= x <= right + clear
+                and min(top, bottom) - clear <= y <= max(top, bottom) + clear
+                for left, right, top, bottom, _text in boxes
+            ):
+                return x, y
+    raise ChainFailedError("every point of the editor's frame lies on a box")
+
+
+def _walk_to_the_cells(
+    page: Any,
+) -> tuple[str, float, list[tuple[float, float, float, float, str]]]:
+    """``N`` (``P`` at the last field) until the 40x frame has boxes: its title, the seconds from the image to the boxes, and the boxes (m5 §41 D11).
+
+    A field may hold no cell the detector finds, and ``TOOL_EDIT_CELLS_TRIES`` fields are tried.
+    The clock starts when the title names the field (``_edit_press`` polls it every
+    ``TOOL_EDIT_POLL_MS``, which is the figure's resolution). A model that gives no classes is a
+    failure said with the line's words, never a wait.
+    """
+    for _ in range(TOOL_EDIT_CELLS_TRIES):
+        title, _took = _edit_press(page, _walk_key(_edit_title(page)))
+        seen = time.monotonic()
+        while True:
+            boxes = _edit_boxes(page)
+            if boxes:
+                return title, time.monotonic() - seen, boxes
+            line = _pane_line(_panes(page), TOOL_EDIT_CELLS_LINE)
+            if line.startswith(TOOL_EDIT_NO_CLASSES):
+                raise ChainFailedError(f"the editor gave no classes: {line}")
+            if line[:1].isdigit():
+                break  # the model's answer, with no cell on this field
+            if time.monotonic() - seen >= TOOL_DRY_TIMEOUT_S:
+                raise ChainFailedError(
+                    f"the classes did not come within {TOOL_DRY_TIMEOUT_S} s "
+                    f"(the line: {line!r}; the panes: {_ended_words(_panes(page))})"
+                )
+            page.wait_for_timeout(TOOL_EDIT_POLL_MS)
+    raise ChainFailedError(f"no cell was found on {TOOL_EDIT_CELLS_TRIES} fields")
+
+
+def _wait_for_the_cells_line(
+    page: Any, accept: Callable[[str], bool], what: str
+) -> str:
+    """Poll until the cells line is one ``accept`` takes, within ``TOOL_DRY_TIMEOUT_S``; return it (FM-162)."""
+    deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
+    while True:
+        line = _pane_line(_panes(page), TOOL_EDIT_CELLS_LINE)
+        if accept(line):
+            return line
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the cells line did not say {what} within {TOOL_DRY_TIMEOUT_S} s "
+                f"(the line: {line!r}; the panes: {_ended_words(_panes(page))})"
+            )
+        page.wait_for_timeout(TOOL_EDIT_POLL_MS)
+
+
+def _act_tool_edit_cells(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The classes of a 40x frame, then ``C``, a click on a box, a click off every box and ``V`` (m5 §41 D11).
+
+    The model is the fake server of ``ui_snap_dark.py``. The frame's title is read before the
+    clicks and after ``V``: in the cells mode no click may move the field. The mode is left off,
+    so that ``tool-edit-moved``'s click recentres as before.
+    """
+    walked, took, boxes = _walk_to_the_cells(page)
+    drawn = _wait_for_the_cells_line(
+        page, lambda line: line[:1].isdigit(), "the model's counts"
+    )
+    title = _edit_title(page)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    page.keyboard.press("c")
+    on = _wait_for_the_cells_line(
+        page, lambda line: TOOL_EDIT_CELLS_HINT in line, "the hint of the cells mode"
+    )
+    left, right, top, bottom, _text = boxes[0]
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    _click_on_the_frame(page, (left + right) / 2.0, (top + bottom) / 2.0)
+    changed = _wait_for_the_cells_line(
+        page, lambda line: "; 1 changed by you" in line, "one change"
+    )
+    dw, dh, _sent = _frame_extent(page)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    _click_on_the_frame(page, *_off_every_box(boxes, dw, dh))
+    added = _wait_for_the_cells_line(
+        page, lambda line: "; 2 changed by you" in line, "a cell added"
+    )
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    page.keyboard.press("v")
+    accepted = _wait_for_the_cells_line(
+        page,
+        lambda line: TOOL_EDIT_CHECKED.search(line) is not None,
+        "checked",
+    )
+    after = _edit_title(page)
+    if after != title:
+        raise ChainFailedError(
+            f"a click or V in the cells mode moved the field: {title!r}, then {after!r}"
+        )
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    texts = ", ".join(box[4] for box in _edit_boxes(page))
+    page.keyboard.press("c")
+    off = _wait_for_the_cells_line(
+        page, lambda line: TOOL_EDIT_CELLS_HINT not in line, "the mode off"
+    )
+    _mouse_away(page)
+    return [
+        ("field walked to", walked),
+        ("image to boxes in the browser", f"{took:.2f} s"),
+        ("the model's", drawn),
+        ("in the mode", on),
+        ("after a click on a box", changed),
+        ("after a click off every box", added),
+        ("after V", accepted),
+        ("mode off", off),
+        ("boxes", texts),
+        ("title after the clicks", f"unchanged: {after}"),
+        *_edit_readings(page),
     ]
 
 
@@ -5099,23 +5320,8 @@ def _act_tool_edit_moved(page: Any, stand: Stand) -> list[tuple[str, str]]:
     title, _took = _edit_press(page, _walk_key(_edit_title(page)))
     steps.append(("N", title))
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
-    found = _tool_image(page)
-    dw, dh = _number(found.get("dw")), _number(found.get("dh"))
-    sent = _number(found.get("sent_width"))
-    if dw is None or dh is None or sent is None or sent <= 0.0:
-        raise ChainFailedError(
-            f"the editor's frame has no extent through BokehJS ({found!r})"
-        )
-    point = page.evaluate(
-        _IMAGE_POINT_JS,
-        [IMAGE_FIGURE_NAME, dw / 2.0 + TOOL_EDIT_CLICK_PX * dw / sent, dh / 2.0],
-    )
-    if not isinstance(point, list) or len(point) != 2:
-        raise ChainFailedError("the editor's frame has no screen point through BokehJS")
-    px, py = _number(point[0]), _number(point[1])
-    if px is None or py is None:
-        raise ChainFailedError("the editor's frame gave a point that is not a number")
-    page.mouse.click(px, py)
+    dw, dh, sent = _frame_extent(page)
+    _click_on_the_frame(page, dw / 2.0 + TOOL_EDIT_CLICK_PX * dw / sent, dh / 2.0)
     title = _wait_for_the_edit_title(
         page, lambda title: TOOL_EDIT_MOVED in title, "the field moved by the click"
     )
@@ -5705,6 +5911,7 @@ TOOL_ACTIONS = {
     "tool-shift": _act_tool_shift,
     "tool-shift-620": _act_tool_shift_620,
     "tool-edit": _act_tool_edit,
+    "tool-edit-cells": _act_tool_edit_cells,
     "tool-edit-moved": _act_tool_edit_moved,
     "tool-edit-620": _act_tool_edit_620,
     "tool-closed": _act_tool_closed,
@@ -5741,6 +5948,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-shift": _after_tool_choice,
     "tool-shift-620": _after_tool_shift_620,
     "tool-edit": _after_tool_choice,
+    "tool-edit-cells": _after_tool_choice,
     "tool-edit-moved": _after_tool_choice,
     "tool-edit-620": _after_tool_shift_620,
     "tool-closed": _after_tool_dry,
@@ -5857,6 +6065,10 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("time line", lines.filter(has_text=TOOL_EDIT_TIME)),
             ("light line", lines.filter(has_text=TOOL_EDIT_LIGHT)),
             ("40x frame", figures.last),
+            # The row under the frame: the cells mode, the acceptance and the line (m5 §41 D10).
+            (TOOL_EDIT_CELLS_BUTTON, _tool_button(page, TOOL_EDIT_CELLS_BUTTON)),
+            (TOOL_EDIT_ACCEPT_BUTTON, _tool_button(page, TOOL_EDIT_ACCEPT_BUTTON)),
+            ("cells line", lines.filter(has_text=TOOL_EDIT_CELLS_LINE)),
         ]
     if state in TOOL_CHOICE_STATES:
         # The question's button, the band's input and *Choose again* in the narrow left

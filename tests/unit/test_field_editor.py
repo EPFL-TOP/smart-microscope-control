@@ -262,4 +262,6 @@ def test_the_keys_are_the_tables_and_neither_space_nor_enter() -> None:
     assert "Enter" not in EDIT_KEYS
     assert {EDIT_KEYS[k] for k in ("n", "PageDown")} == {"next"}
     assert {EDIT_KEYS[k] for k in ("d", "Delete")} == {"delete"}
+    # The cells' classes over the frame (m5 §41 D4, D10): the mode and the acceptance.
+    assert (EDIT_KEYS["c"], EDIT_KEYS["v"]) == ("cells", "accept")
     assert all(len(k) > 1 or k == k.lower() for k in EDIT_KEYS)

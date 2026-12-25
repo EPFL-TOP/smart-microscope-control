@@ -197,12 +197,20 @@ def _refuses(error: type[Exception], text: str) -> AbstractContextManager[Any]:
 
 @contextmanager
 def _replaced(obj: object, name: str, replacement: object) -> Iterator[None]:
-    """An instance attribute for the length of the block, then removed (FM-92)."""
+    """An instance attribute for the length of the block, then as it was (FM-92).
+
+    An attribute the instance already had (``_lock``) is put back, never removed: ``close()``
+    takes the lock even when nothing ran last.
+    """
+    own = dict(vars(obj))
     setattr(obj, name, replacement)
     try:
         yield
     finally:
-        delattr(obj, name)
+        if name in own:
+            setattr(obj, name, own[name])
+        else:
+            delattr(obj, name)
 
 
 def _without(missing: type) -> Callable[[type], bool]:

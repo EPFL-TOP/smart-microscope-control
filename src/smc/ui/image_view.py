@@ -330,6 +330,8 @@ class ImageView:
         self._tap_callbacks: list[Callable[[float, float], None]] = []
         #: The extent (width, height in the figure's units) of the last picture drawn.
         self._extent: tuple[float, float] | None = None
+        #: The figure's units a pixel of the last picture drawn (``set_boxes``).
+        self._scale = 1.0
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.colour_source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
@@ -573,14 +575,7 @@ class ImageView:
             notes.append(f"{skipped} box{'' if skipped == 1 else 'es'} not drawn")
         # The boxes first, the picture last: the reframe (a ``CustomJS`` on the picture's data)
         # then reads the bounds of the boxes as they are now, not of the last picture's.
-        self.boxes_source.data = {
-            "left": [box.col0 * scale for box in drawn],
-            "right": [box.col1 * scale for box in drawn],
-            "top": [box.row0 * scale for box in drawn],
-            "bottom": [box.row1 * scale for box in drawn],
-            "colour": [box.colour for box in drawn],
-            "text": [box.text[:BOX_TEXT_CHARS] for box in drawn],
-        }
+        self.boxes_source.data = _box_columns(drawn, scale)
         placed = [
             spot
             for spot in spots
@@ -677,7 +672,18 @@ class ImageView:
         extent = (width * scale, height * scale)
         reframe = self._extent is not None and extent != self._extent
         self._extent = extent
+        self._scale = scale
         return known, scale, extent, reframe
+
+    def set_boxes(self, boxes: Sequence[Box]) -> None:
+        """Draw ``boxes`` in place of the last ones, at the scale of the last ``show``, and nothing else.
+
+        The classes of the cells come after the frame and change with a click (m5 §41 D9): the
+        picture is not sent to the browser again, and its title and its zoom stay. A box that
+        encloses no area is left out; the next ``show`` and ``clear`` take them away.
+        """
+        drawn = [box for box in boxes if _encloses_an_area(box)]
+        self.boxes_source.data = _box_columns(drawn, self._scale)
 
     def _empty_layers(self) -> None:
         """No box, no spot and no overlay: what a picture that carries none of them leaves."""
@@ -969,6 +975,18 @@ def _ring_data(overlay: Overlay | None, scale: float) -> dict[str, list[Any]]:
     return {
         "xs": [[[outer[0], *(hole[0] for hole in holes)]]],
         "ys": [[[outer[1], *(hole[1] for hole in holes)]]],
+    }
+
+
+def _box_columns(drawn: Sequence[Box], scale: float) -> dict[str, list[Any]]:
+    """The boxes' data source: their edges in the figure's units, ``scale`` a pixel, their colour and text."""
+    return {
+        "left": [box.col0 * scale for box in drawn],
+        "right": [box.col1 * scale for box in drawn],
+        "top": [box.row0 * scale for box in drawn],
+        "bottom": [box.row1 * scale for box in drawn],
+        "colour": [box.colour for box in drawn],
+        "text": [box.text[:BOX_TEXT_CHARS] for box in drawn],
     }
 
 
