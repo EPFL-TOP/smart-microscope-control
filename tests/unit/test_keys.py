@@ -24,8 +24,16 @@ def test_a_key_of_the_list_reaches_the_callbacks() -> None:
 
     listener._handle_msg({"key": "n", "shift": False})
     listener._handle_msg({"key": "ArrowLeft", "shift": True})
+    # The cells' two keys (m5 §41 D4) are of the list the tool listens to.
+    listener._handle_msg({"key": "c", "shift": False})
+    listener._handle_msg({"key": "v", "shift": False})
 
-    expected = [KeyPress("n", False), KeyPress("ArrowLeft", True)]
+    expected = [
+        KeyPress("n", False),
+        KeyPress("ArrowLeft", True),
+        KeyPress("c", False),
+        KeyPress("v", False),
+    ]
     assert heard == expected
     assert also == expected
 
