@@ -10320,14 +10320,71 @@ def test_a_key_while_a_field_goes_is_dropped_and_said_busy(
 
     view, calls = _editing(page, monkeypatch)
     calls.clear()
-    going = dataclasses.replace(page.status(), running=FIELD_ACTIVITY)
-    monkeypatch.setattr(page, "status", lambda: going)
+    monkeypatch.setattr(type(page), "running", property(lambda self: FIELD_ACTIVITY))
 
     view.keys._handle_msg({"key": "n", "shift": False})
     view.edit_buttons["delete"].clicks += 1
 
     assert calls == []
     assert view.message.object == BUSY.format(name="A1_r000")
+
+
+def _picture_click(view: ToolView, x_um: float, y_um: float) -> tuple[float, float]:
+    """Where a click on the editor's picture of the well lands on the stage point ``(x_um, y_um)``, in the figure's units."""
+    from smc.ui.well_mosaic import drawn_point
+
+    assert view._edit_map_of is not None, "the well's picture was not drawn"
+    canvas, flips, _well = view._edit_map_of
+    row, col = drawn_point(canvas, flips, x_um, y_um)
+    return col * canvas.um_per_px, row * canvas.um_per_px
+
+
+def test_a_key_or_a_click_in_the_editor_reads_no_stand_before_it_asks(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A status reads the stand (133 to 464 ms at the Ti2-E): read before the ask, it would
+    # be left out of the key-to-image time the visit is stamped for (D13).
+    view, calls = _editing(page, monkeypatch)
+    _the_frame(page, monkeypatch, 1)
+    view.frame_tick()
+    stop = view._edit_route().positions[1]  # type: ignore[union-attr]
+    at = _picture_click(view, stop.x_um, stop.y_um)
+    real = page.status
+    monkeypatch.setattr(page, "status", lambda: calls.append(("status",)) or real())
+
+    for asked, press in (
+        ("visit_field", lambda: view.on_action("next", shift=False)),
+        ("recentre_field", lambda: view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)),
+        ("visit_field", lambda: view.on_map_tap(*at)),
+    ):
+        calls.clear()
+        press()
+        assert calls[0][0] == asked, calls
+
+
+def test_the_first_fields_time_starts_at_the_press_of_the_walk_button(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    clock = {"now": 100.0}
+    view._monotonic = lambda: clock["now"]
+    real_refresh = view.refresh
+
+    def refresh() -> None:
+        clock["now"] = 105.0  # what the walk reads before it asks takes time
+        real_refresh()
+
+    monkeypatch.setattr(view, "refresh", refresh)
+    asked: list[float | None] = []
+    monkeypatch.setattr(
+        page.session,
+        "visit_field",
+        lambda name, *, page, asked_s=None: asked.append(asked_s),
+    )
+
+    view.walk_button.clicks += 1
+
+    assert asked == [100.0]
 
 
 def test_the_problems_line_counts_and_names_and_does_not_block_save(

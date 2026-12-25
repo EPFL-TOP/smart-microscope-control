@@ -8,6 +8,7 @@ light.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -370,6 +371,21 @@ def test_a_visit_moves_to_the_stop_plus_the_shift_and_takes_one_frame(
     assert frame.xy_um == visit.reached_um
     # A visit writes nothing.
     assert _edits(session) is None
+
+
+def test_a_visit_keeps_the_stamp_the_view_gave_it(session: StandSession) -> None:
+    session.visit_field("B2_r000", asked_s=12.5)
+    _done(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert visit.asked_s == 12.5
+
+    before = time.monotonic()
+    session.visit_field("B2_r001")
+    _done(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert visit.asked_s >= before  # without one, stamped when it is asked
 
 
 def test_a_visit_keeps_the_auto_shutter_it_took_its_frame_under(

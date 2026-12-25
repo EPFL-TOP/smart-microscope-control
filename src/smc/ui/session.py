@@ -5821,17 +5821,22 @@ class StandSession:
             return None, listed
         return listed, None
 
-    def visit_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None:
+    def visit_field(
+        self, name: str, *, page: PageHooks = NO_PAGE, asked_s: float | None = None
+    ) -> None:
         """Go to the field ``name`` of the list at the 40x and take its frame (m5 §36.2 D5).
 
         One activity, ``FIELD_ACTIVITY``: an engaged autofocus switched off and read back,
         one absolute move to the stop plus the list's shift, one frame. Nothing is written.
+        ``asked_s`` is ``time.monotonic()`` when the press was received, for a view that read
+        the stand before asking (the walk button); ``None`` stamps here.
 
         Raises:
             RuntimeError: Live goes (``END_LIVE_FIRST``), another activity goes, or the page
                 is closed. The other refusals are said (``say``), nothing started.
         """
-        asked_s = time.monotonic()
+        if asked_s is None:
+            asked_s = time.monotonic()
         walk = self._field_walk()
         if walk is None:
             return

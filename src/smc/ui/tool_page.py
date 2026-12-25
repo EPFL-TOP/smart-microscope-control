@@ -3453,7 +3453,10 @@ class ToolView:
 
         Read again on the server (FM-169): off the question, or with no usable list, nothing
         opens. The session refuses the rest (a dry run, Live, an activity) in its words.
+        The visit is stamped here, before the reads below, so that the first field's time
+        is the time from the press (D13).
         """
+        asked_s = self._monotonic()
         _status, _timeline, state = self._read()
         self.refresh()
         route = self._edit_route()
@@ -3473,7 +3476,7 @@ class ToolView:
         self.image_view.clear(TIME_TARGET)
         # Before the first visit, so that its frame goes to the model (m5 §41 D1, D3).
         self.page.start_cells()
-        self._ask(lambda: self.page.visit_field(first.name))
+        self._ask(lambda: self.page.visit_field(first.name, asked_s=asked_s))
         self.tick()
 
     def on_back(self) -> None:
@@ -3612,8 +3615,9 @@ class ToolView:
             self._set_cells_mode(not self._cells_mode)
             self._draw_cells()
             return
-        status = self.page.status()
-        if status.running == FIELD_ACTIVITY:
+        # ``running`` and not ``status()``: a status reads the stand (133 to 464 ms at the
+        # Ti2-E), which would come before the stamp of the visit this key asks for (D13).
+        if self.page.running == FIELD_ACTIVITY:
             visit = self.page.field_visit()
             going = (visit.name if visit is not None else None) or "the field"
             self._warn(BUSY.format(name=going))
@@ -3681,7 +3685,7 @@ class ToolView:
         visit = self.page.field_visit()
         if route is None or frame is None or visit is None:
             return
-        if self.page.status().running == FIELD_ACTIVITY:
+        if self.page.running == FIELD_ACTIVITY:
             self._warn(BUSY.format(name=visit.name or "the field"))
             return
         # A Live frame is drawn in the editor (D11) but an edit is made on the visit's frame
@@ -3741,7 +3745,7 @@ class ToolView:
         route = self._edit_route()
         if not self._editing or drawn is None or route is None:
             return
-        if self.page.status().running == FIELD_ACTIVITY:
+        if self.page.running == FIELD_ACTIVITY:
             visit = self.page.field_visit()
             self._warn(BUSY.format(name=(visit.name if visit else None) or "the field"))
             return

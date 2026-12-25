@@ -1838,6 +1838,11 @@ class PlatePage:
         """Whether the activity going is the live view (``StandSession.is_live``): what the button reads."""
         return self._session.is_live
 
+    @property
+    def running(self) -> str | None:
+        """The activity that goes (``StandSession.running``), read with no device call: what a key or a click asks before it asks the session for a move."""
+        return self._session.running
+
     def frame(self) -> Frame | None:
         """The latest frame, ``None`` before the first; the same for every tab (``StandSession.frame``).
 
@@ -2083,9 +2088,9 @@ class PlatePage:
         """``StandSession.field_visit``: the editor's latest visit."""
         return self._session.field_visit()
 
-    def visit_field(self, name: str) -> None:
+    def visit_field(self, name: str, *, asked_s: float | None = None) -> None:
         """``StandSession.visit_field``: go to the field ``name`` and take its frame."""
-        self._session.visit_field(name, page=self._hooks)
+        self._session.visit_field(name, page=self._hooks, asked_s=asked_s)
 
     def visit_point(self, well: str, x_um: float, y_um: float) -> None:
         """``StandSession.visit_point``: go to a point of ``well`` off every field."""
