@@ -285,6 +285,10 @@ every well of the scan with its count (`B3: 10 fields, 10 objects`, or `B3: no f
 picture shows the one you choose (the first well with a field until you do). A well with no
 mosaic kept is drawn on its outline, and the title says so.
 
+**The keys.** With the editor closed, `N` or `PageDown` shows the next well of the list and `P` or
+`PageUp` the previous one, in the list's order; at an end nothing changes. Nothing moves. The line
+`Keys: N next well, P previous well` stands in the column when the list has two wells or more.
+
 **The band.** Along the wall of a well the glue, the meniscus and the plastic's edge spoil the
 images, so the survey leaves a band out. The stand's value is **800 µm**, measured on the
 Ti2-E's 10x frames, and the line says so (`In use: 800 um, measured on ...`). Type another
@@ -407,12 +411,13 @@ NIS-Elements.
 ### The marks
 
 On the **Marks** screen (a recipe that asks for marks, [`timelapse.md`](../design/timelapse.md)
-§3, §4.4) the right half is the mosaic of one well, chosen in the list above it, and under it *Live*
-and *End Live* (no Z buttons: a mark's Z is its field's), then **the sheet**. The left half is the
-question (*Choose the objects to image*, in three steps), the button *Chosen: go on*, *Drive (a
-click on a mark moves the stage there)*, **Previous** and **Next**, the line that says where the
-stage is (`B2_2: 2 of 6, to image`), the shown well's marks (`B4: B4_1  B4_2`), the line of your
-last click, and the two maps, where **every well's marks** are blue dots.
+§3, §4.4, §4.6) the right half is the mosaic of one well, chosen in the list above it (the wells in
+plate order), and under it only *Live* and *End Live* (no Z buttons: a mark's Z is its field's). The
+left half is the question (*Choose the objects to image*, in three steps), the button *Chosen: go
+on*, one row with *Drive (a click on a mark moves the stage there)*, **Previous (P)** and **Next
+(N)**, the keys (`Keys: N next, P previous, K keep, D drop, Esc leave the review`), **one status
+line**, **the sheet** (it scrolls on its own, so the picture stays in the window), and the two maps,
+where **every well's marks** are blue dots.
 
 Where the wells hold objects that smc can see (embryos, larvae: dark parts between 150 and
 1000 µm wide, [`well-objects`](../plugins/well-objects.md)), **it has already marked them**: each
@@ -430,6 +435,32 @@ ticked: the time-lapse images them in this order`).
   from the one last visited (the first, when none was), and the well's mosaic follows; at the
   ends the page says `B2_6 is the last one` and moves nothing (the buttons do not wrap). With no
   object at all they say `no object to go to yet: click the mosaic to add one`.
+
+**The keys.** The list can be reviewed at the keyboard. The letters are read without their case,
+and a held key is read once:
+
+| Key | Action |
+|---|---|
+| `N`, `PageDown` | the next object, as *Next*: the stage goes there |
+| `P`, `PageUp` | the previous object |
+| `K` | keep: the current object is ticked |
+| `D`, `Delete` | drop: the current object is unticked |
+| `Escape` | leave the review: no object is current, *Drive* goes off, nothing moves |
+
+`K` and `D` move nothing and do not go on to the next object; pressed twice they change nothing.
+**`D` never removes a mark**: a click on its circle does. With no current object `K` and `D` say
+`press N to go to the first object`. While the stage still goes to an object a key is dropped, not
+queued, and the line says `Still going to B2_1` (the two buttons say the same); `Escape` is not
+dropped. A key goes to smc from a focused checkbox or button; a field that takes text keeps every
+key, and a focused list keeps the arrows, `Escape`, `PageUp`, `PageDown` and `Delete` (it passes the
+letters on).
+
+**The status line** says, first of these that there is: what your last action did (`Going to
+B2_1`, `B2_6 is the last one`, `B2_1 will not be imaged`, a click, a refusal); else, with a current
+object, `B2_1: 1 of 6, to image` (or `not to image`); else `press N to go to the first object`; with
+no mark, `no object to go to yet: click the mosaic to add one`. A drive that ends done clears the
+words, so that the line says where the stage is (the run's record keeps what it assumed); a drive
+that ends otherwise says `B2_1 was not reached: ...`, with the run's own reason.
 
 - **Click an object smc did not find** on the mosaic: it is marked, **ticked**, `<well>_<n>` (`B4_1`, `B4_2`, ...), a circle
   with its name on the mosaic, and the line says where and at which Z
@@ -451,8 +482,8 @@ ticked: the time-lapse images them in this order`).
   whose Z the stand will not take is refused before anything moves: the line says why, and the
   stage stays where it is. On the Zeiss before its first objective turn (Z's frame in doubt), a
   mark at the Z the drive already reads is reached in XY and Z is left where it is. While Live
-  goes the drive is refused with what to press (`... press End Live, then click the mark again`);
-  Drive stays on.
+  goes the drive is refused with what to press (`... press End Live, then go to it again`); so are
+  `N` and `P`; Drive stays on.
 - **Live** shows the camera's frames in place of the mosaic; *End Live* brings the mosaic back.
   The button ends Live by itself before it goes on, as on the focus screen.
 
@@ -465,8 +496,9 @@ version or a later one. From the console the same drive is
 ([`goto-point`](../plugins/goto-point.md)).
 
 A drive that is refused before it starts (the stand is closed, another activity runs) is the red
-line at the top, and Drive stays on; a drive that starts says `Going to B4_1`, and its end
-(done, stopped, or why it failed) replaces that line.
+line at the top, and Drive stays on; a drive that starts says `Going to B4_1` on the status line,
+which says where the stage is when the drive ends done, or `B4_1 was not reached: ...` when it
+does not (stopped, or why it failed).
 
 ### Focusing by eye
 
@@ -939,10 +971,14 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   noise and its recipe ends after the focus map; it reads the done screen's `Written to <folder>`
   whole). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo). A third
-  server, not in dry run, serves `tool-marks`: the time-lapse recipe chosen, walked to its marks
-  screen with a mark clicked in each of B2 and B3, and `tool-mark-driven` (timelapse §4.3 D44,
-  #1067): *Drive* pressed and a click on B2's mark, which sends the stage there, the line the
-  page says when the drive ended. On the plain demo every state that goes on from a press is
+  server, not in dry run, serves the time-lapse recipe: `tool-lapse-focus` (its focus question as
+  it opens) and `tool-lapse-going` (its scan going), then `tool-marks` (walked to its marks screen
+  with a mark clicked in each of B2 and B3), `tool-marks-620` (the same screen loaded at
+  1280 x 620), `tool-mark-visited` (a card ticked in each well and *Next* pressed),
+  `tool-mark-keys` (with a card's checkbox focused: `N`, `K` and `D`, each waited for on the status
+  line) and `tool-mark-driven` (timelapse §4.3 D44, #1067; §4.6 D72): `Escape`, *Drive* and a click
+  on B2's mark, which sends the stage there, and the line the page says when the drive ended. On
+  the plain demo every state that goes on from a press is
   named not reached (`the recipe is refused before its first step on this stand (#868)`,
   or no sample to register from): the page has no button to go on with. On `demo-zeiss` the
   first recipe is refused so, but the time-lapse recipe is not (the operator focuses by eye): the

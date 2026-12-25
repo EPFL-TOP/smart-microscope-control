@@ -66,6 +66,7 @@ __all__ = [
     "WellMosaicRecord",
     "append_recipe_event",
     "mark_number",
+    "well_sort_key",
     "write_field_edits",
     "write_marks",
     "write_mosaic",
@@ -461,10 +462,15 @@ class FieldEdits(BaseModel):
     added_given: dict[str, int] = {}
 
 
-def _well_sort_key(well: str) -> tuple[int, str, int, str]:
-    # The row's letters (a longer row name, AA, comes after Z), then the column's number as an
-    # integer, so A2 comes before A10; a name that is not letters and digits keeps a stable
-    # place at the end rather than raising in a sort.
+def well_sort_key(well: str) -> tuple[int, str, int, str]:
+    """A well's place in the plate's order: the row's letters, then the column's number.
+
+    Public so that the page lists the wells of the marks' select in the order its sheet and its
+    Next and Previous follow (timelapse §4.6 D70).
+    """
+    # A longer row name, AA, comes after Z; the column is an integer, so A2 comes before A10; a
+    # name that is not letters and digits keeps a stable place at the end rather than raising in
+    # a sort.
     letters = well.rstrip("0123456789")
     digits = well[len(letters) :]
     if (
@@ -486,7 +492,7 @@ def ordered_marks(marks: Sequence[Mark]) -> tuple[Mark, ...]:
     time-lapse's positions cannot part.
     """
     return tuple(
-        sorted(marks, key=lambda mark: (_well_sort_key(mark.well), mark_number(mark)))
+        sorted(marks, key=lambda mark: (well_sort_key(mark.well), mark_number(mark)))
     )
 
 

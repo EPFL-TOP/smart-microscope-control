@@ -302,9 +302,15 @@ def test_the_ui_check_stand_table_says_the_states_each_stand_reaches() -> None:
     rows = ui_check_body().splitlines()
     for stand in snap.ALLOWED_STANDS:
         row = next(line for line in rows if line.startswith(f"| `{stand}` "))
-        found = re.search(r"\| (\d+) of (\d+)\b", row)
+        found = re.search(r"\| (\d+) of (?:the )?(\d+)( before #\d+)?\b", row)
         assert found is not None, stand
         reached, total = int(found.group(1)), int(found.group(2))
+        if found.group(3):
+            # A stand not run since states were added keeps its measure and says which
+            # issue it is older than: a new count here would be one that nobody read.
+            assert reached < total < len(snap.STATE_NAMES), stand
+            assert "not run with the" in row, stand
+            continue
         assert total == len(snap.STATE_NAMES), stand
         # The rough Zeiss's walk answers the misbehaviour it meets with one more state
         # not reached (measured 2026-12-24), which no plan of the states says.
