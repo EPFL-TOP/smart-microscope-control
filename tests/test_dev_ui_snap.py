@@ -7618,10 +7618,13 @@ class _EditorPage:
         self.order.append(f"viewport:{size['width']}x{size['height']}")
 
 
+@pytest.mark.parametrize("lag", [0, 3])
 def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_warm(
-    snap,
+    snap, lag: int
 ) -> None:
-    page = _EditorPage(n=4)
+    # With a lag, as in a browser, a title is drawn some rests after its press: each step of
+    # the walk waits for what the page draws, or it reads the screen of the step before.
+    page = _EditorPage(n=4, lag=lag)
     whole = page.map_um
     readings = dict(snap._act_tool_edit(page, _fake_stand()))
     # The wheel is notched back to where it was: the states after this one photograph the well.
@@ -8185,6 +8188,12 @@ def test_another_edge_is_picked_read_and_left_for_the_first(snap, monkeypatch) -
     # The edge with no shift is not picked: its picture is never "applied".
     assert select.picked == [bottom, top]
     assert waited == ["B2, -Y wall:", "B2, +Y wall:"]
+    # What the walk waits for is how the page's own title begins: a reworded title fails here
+    # and not at the next /ui-check.
+    title = shift_overlay.SHIFT_TITLE.format(
+        well="B2", side="-Y", origin="10x", target="40x", state="x"
+    )
+    assert title.startswith(waited[0])
     assert readings["another edge"] == bottom
     assert readings["its title"] == "B2, -Y wall: x"
     assert readings["its words"] == "40x sees this edge (x) um"

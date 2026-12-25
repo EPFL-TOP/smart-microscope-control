@@ -10461,8 +10461,13 @@ def test_a_key_or_a_click_in_the_editor_reads_no_stand_before_it_asks(
     view.frame_tick()
     stop = view._edit_route().positions[1]  # type: ignore[union-attr]
     at = _picture_click(view, stop.x_um, stop.y_um)
-    real = page.status
+    real, real_session = page.status, page.session.status
     monkeypatch.setattr(page, "status", lambda: calls.append(("status",)) or real())
+    monkeypatch.setattr(
+        page.session,
+        "status",
+        lambda: calls.append(("status",)) or real_session(),
+    )
 
     for asked, press in (
         ("visit_field", lambda: view.on_action("next", shift=False)),
