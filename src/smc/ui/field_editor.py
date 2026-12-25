@@ -248,9 +248,11 @@ LIGHT_LEFT: Final = (
     "Light: the auto shutter is off, so the light stays as the stand has it; channel "
     "{channel}"
 )
-#: With the auto shutter on, Live's frames hold the shutter open until Live ends.
+#: Live is a loop of snaps: with the auto shutter on, the shutter opens and closes around each
+#: exposure, one after another until Live ends. Nothing holds it open.
 LIGHT_LIVE: Final = (
-    "Light: on while Live runs, until L ends it; channel {channel}, as set at the stand"
+    "Light: Live takes one frame after another until L ends it, the shutter opening for each; "
+    "channel {channel}, as set at the stand"
 )
 #: No shutter role, or its auto shutter could not be read: neither of the two lines above.
 LIGHT_UNKNOWN: Final = (
@@ -525,8 +527,9 @@ def light_line(
 ) -> str:
     """D12's line: what the light does, and the channel the frames are taken in.
 
-    Read while focusing, so it must not say *for each frame only* when the lamp stays: under
-    Live the light is on, and an auto shutter nobody could read is said as such.
+    Read while focusing, so it says what the sample is lit by: under Live, one exposure after
+    another; with the auto shutter off, as the stand has it; an auto shutter nobody could read
+    is said as such.
     """
     named = channel if channel else CHANNEL_UNNAMED
     if auto_shutter is False:

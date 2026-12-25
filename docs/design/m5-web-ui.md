@@ -16307,9 +16307,10 @@ throwaway scripts outside the repository and one throwaway test deleted after it
   channel {channel}`), `{channel}` being `(not named by the stand)` for `""` or `None`.
   *Amended by #1154: the line is decided by the visit (its `auto_shutter`, read when its frame was taken) and by
   whether Live goes, not by a status, which reads the whole stand at each tick. Two lines more: `LIGHT_LIVE`
-  (`Light: on while Live runs, until L ends it; channel {channel}, as set at the stand`) while Live goes and the
-  auto shutter is on, and `LIGHT_UNKNOWN` (`Light: smc cannot tell whether the shutter opens for each frame only;
-  channel {channel}, as set at the stand`) when the flag could not be read. Off says `LIGHT_LEFT` either way.*
+  (`Light: Live takes one frame after another until L ends it, the shutter opening for each; channel {channel}, as
+  set at the stand`) while Live goes and the auto shutter is on (Live is a loop of snaps, nothing holds the shutter
+  open), and `LIGHT_UNKNOWN` (`Light: smc cannot tell whether the shutter opens for each frame only; channel
+  {channel}, as set at the stand`) when the flag could not be read. Off says `LIGHT_LEFT` either way.*
 - **D13. The time, measured and shown.** The session stamps `time.monotonic()` when a visit, an edit or a frame is
   asked; the view, when it draws that visit's frame, takes the difference: **key to image, on the server**. The view
   keeps its walk's times; the first visit after the editor opens is the **cold** one, the others are **warm**.

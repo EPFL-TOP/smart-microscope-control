@@ -7500,7 +7500,7 @@ class _EditorPage:
         lag: int = 0,
         extent: tuple[float, float, float] = (512.0, 512.0, 512.0),
         arrow_um: float = 50.0,
-        light: str = "Light: on while Live runs, until L ends it; channel BF",
+        light: str = "Light: Live takes one frame after another until L ends it; channel BF",
         zooms: bool = True,
     ) -> None:
         self.k = 0
@@ -7671,7 +7671,7 @@ def test_a_light_line_that_does_not_say_live_fails_the_edit_state(snap) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(snap.time, "monotonic", lambda: float(next(clock)))
-        with pytest.raises(snap.ChainFailedError, match="on while Live runs"):
+        with pytest.raises(snap.ChainFailedError, match="one frame after another"):
             snap._live_and_back(page)
 
 

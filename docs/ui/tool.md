@@ -357,8 +357,8 @@ visits the field clicked, or takes the stage to a point off every field, where *
 A key or a click while the stage still goes to a field is dropped and the time line says so: a
 held arrow never piles up moves. The editor moves no Z, selects no channel and switches no light:
 the frame is the stand's own snap, and the light line says which channel the stand is set to and
-when the light is on: only for each frame (the auto shutter), while Live runs, or as the stand has
-it (the auto shutter off), or that smc cannot tell.
+what the sample is lit by: for each frame only (the auto shutter), one frame after another under
+Live, or as the stand has it (the auto shutter off), or that smc cannot tell.
 Every relative move keeps the jog limit; an edit is written only when the stage reached its
 target, so a STOP or a refused move leaves the list as it was.
 

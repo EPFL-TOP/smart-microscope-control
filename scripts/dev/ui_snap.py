@@ -617,7 +617,7 @@ TOOL_EDIT_FOCUS = re.compile(r"^Not sharp\? ")
 #: and ``LIGHT_LIVE``, which a test pins.
 TOOL_EDIT_LIVE = "; Live: L ends it"
 TOOL_EDIT_LIVE_ENDED = "; Live ended: "
-TOOL_EDIT_LIGHT_LIVE = "Light: on while Live runs"
+TOOL_EDIT_LIGHT_LIVE = "Light: Live takes one frame after another"
 #: The cell classes' row under the 40x frame (m5 §41 D10, ``smc.ui.field_editor``'s labels and
 #: ``smc.ui.field_cells``'s words, which a test pins): the line begins with the counts, with why
 #: there are none or with the wait, and in the cells mode ends with the hint.
@@ -5299,7 +5299,7 @@ def _live_and_back(page: Any) -> list[tuple[str, str]]:
         "the light line",
         TOOL_EDIT_LIGHT,
         lambda line: line.startswith(TOOL_EDIT_LIGHT_LIVE),
-        "that the light is on while Live runs",
+        "that Live takes one frame after another",
     )
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     page.keyboard.press("l")
