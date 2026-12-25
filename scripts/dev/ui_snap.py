@@ -888,6 +888,10 @@ TOOL_SHORT_SETTLE_MS = 400
 #: How far the wheel turns over the enlarged frame: about a zoom of two in Bokeh's wheel zoom,
 #: what one camera pixel to a screen pixel needs at 1280 x 800 (m5 §30.8.1).
 TOOL_WHEEL_DELTA = -500
+#: The notch over the editor's picture of the well, small on purpose: in multiplies the x range by
+#: about ``1 - d / 600`` and out by ``1 + d / 600`` (measured), so that one of each leaves the
+#: picture within 1 % of where it was and the later states photograph the well whole.
+TOOL_MAP_WHEEL_DELTA = -60
 #: The last control of the drive bar (m5 §17.12 D15): the *Drive* toggle, the lowest of the bar's
 #: controls (the notes under it may be below the fold). Its name starts ``Drive``; nothing else
 #: button-shaped does.
@@ -5344,12 +5348,12 @@ def _wheel_the_well_picture(page: Any) -> list[tuple[str, str]]:
     """A wheel notch in and one out over the well's picture: its toolbar is hidden, the wheel must still zoom (m5 §38 D3.4)."""
     x, y, before = _well_picture(page)
     page.mouse.move(x, y)
-    page.mouse.wheel(0, TOOL_WHEEL_DELTA)
+    page.mouse.wheel(0, TOOL_MAP_WHEEL_DELTA)
     page.wait_for_function(
         _MAP_WIDTH_JS, arg=[TOOL_EDIT_MAP_NAME, before * 0.99, False]
     )
     zoomed = _well_picture(page)[2]
-    page.mouse.wheel(0, -TOOL_WHEEL_DELTA)
+    page.mouse.wheel(0, -TOOL_MAP_WHEEL_DELTA)
     page.wait_for_function(_MAP_WIDTH_JS, arg=[TOOL_EDIT_MAP_NAME, zoomed * 1.01, True])
     after = _well_picture(page)[2]
     return [

@@ -7528,8 +7528,8 @@ class _EditorPage:
 
     def _wheel(self, dx: float, dy: float) -> None:
         self.order.append(f"wheel:{dy:g}")
-        if self.zooms:
-            self.map_um *= 0.5 if dy < 0 else 2.0
+        if self.zooms:  # Bokeh's wheel zoom, measured: the range times 1 +- |dy| / 600
+            self.map_um *= 1.0 + dy / 600.0
 
     def wait_for_function(self, script: str, *, arg: list[Any]) -> None:
         _name, width, wider = arg
@@ -7622,7 +7622,10 @@ def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_w
     snap,
 ) -> None:
     page = _EditorPage(n=4)
+    whole = page.map_um
     readings = dict(snap._act_tool_edit(page, _fake_stand()))
+    # The wheel is notched back to where it was: the states after this one photograph the well.
+    assert page.map_um == pytest.approx(whole, rel=0.02)
     # One press of the walk's button, then six keys that each change the field: N up to the
     # list's last field, P from there (a press at the last field would show nothing new). Then
     # Live on, off and the field's frame taken again, and a wheel notch on the well's picture
@@ -7638,8 +7641,8 @@ def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_w
         "key:l",
         "key:l",
         "key:t",
-        f"wheel:{snap.TOOL_WHEEL_DELTA:g}",
-        f"wheel:{-snap.TOOL_WHEEL_DELTA:g}",
+        f"wheel:{snap.TOOL_MAP_WHEEL_DELTA:g}",
+        f"wheel:{-snap.TOOL_MAP_WHEEL_DELTA:g}",
     ]
     # The wheel is turned over the well's picture, then the mouse rests by the corner.
     assert page.moves[0] == (200.0, 300.0)
@@ -7655,7 +7658,7 @@ def test_the_edit_state_opens_the_editor_then_times_n_once_cold_and_five_times_w
     assert snap.TOOL_EDIT_LIVE_ENDED in readings["L: Live ended"]
     assert "; Live" not in readings["T: the field's frame"]
     assert readings["wheel over the well's picture, x range"] == (
-        "1000 um, then 500 um in, 1000 um out"
+        "1000 um, then 900 um in, 990 um out"
     )
 
 
