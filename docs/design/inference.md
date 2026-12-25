@@ -1208,9 +1208,14 @@ class LiveCells:
   meet on `threading.Event` (FM-44): `put` returns at once while the detector is blocked; the
   order; frames that are ignored; each kind of miss; the stop after the failures in a row
   (the detector called exactly that many times); a model that cannot be resolved; a full
-  backlog (`LIVE_MAX_BACKLOG_BYTES` set small); `finish` after the backlog, at its timeout and
-  at a stop, and no line written after it; the read-only view; a store that cannot be
-  written; `cells_since`'s stage µm; a served model's check as the `message`
+  backlog (`LIVE_MAX_BACKLOG_BYTES` set small), whose `full` branch, the one most `put` calls of
+  a long scan with a slow model take, is covered: the puts past the bound run on a thread
+  with a deadline, with `frame_digest`, `encode_record` and the condition's `wait` spied, so
+  that none waits and neither step runs on that thread (#1118; another cost there under about
+  0.2 s is not seen);
+  `finish` after the backlog, at its timeout and at a stop, and no line written after it; the
+  read-only view; a store that cannot be written; `cells_since`'s stage µm; a served model's
+  check as the `message`
   (`FakeModelServer`). **The thread of each step** (#1110): the model's resolution, the
   digest, the detection, the suppression, the cells and the line's encoding each run on
   `smc-live-cells` and never on the thread that called `put` (the names `live.py` imports,
