@@ -102,6 +102,8 @@ from smc.run.document import AskText, RecipeEvent, RecipeTimeline, well_sort_key
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.field_cells import (
     NO_LIVE_CELLS,
+    NOT_YET,
+    FieldCells,
     cell_boxes,
     cells_line,
     shown_cells,
@@ -3522,6 +3524,30 @@ class ToolView:
             self.image_view.set_boxes(cell_boxes(shown, classes))
         _say(self.cells_line, cells_line(cells, mode=self._cells_mode))
 
+    def _cells_seen(self, number: int) -> bool:
+        """The classes of frame ``number`` are drawn: a click or *All right* judges only what was on screen."""
+        drawn = None if self._cells_drawn is None else self._cells_drawn[1]
+        if drawn is None:
+            return False
+        proposal, check, _before = drawn
+        return proposal.number == number and (
+            check is not None or proposal.state == "done"
+        )
+
+    def _cells_unseen(self, number: int) -> str:
+        """Why the classes of frame ``number`` cannot be judged from what is drawn; ``""`` when they can (m5 §41 D5).
+
+        The answer may have come since the last frame tick: it is drawn now and judged at
+        the next press, never before the user could see it.
+        """
+        if self._cells_seen(number):
+            return ""
+        self._draw_cells()
+        drawn = None if self._cells_drawn is None else self._cells_drawn[1]
+        if drawn is not None and drawn[0].state == "failed":
+            return cells_line(FieldCells(*drawn), mode=False)
+        return NOT_YET
+
     def _accept_cells(self) -> None:
         """*All right* (``V``): every class of the frame shown is right (m5 §41 D5)."""
         frame = self._edit_frame
@@ -3529,6 +3555,10 @@ class ToolView:
             return
         if self.page.is_live or self._edit_frame_is_live:
             self._warn(NO_LIVE_CELLS)
+            return
+        unseen = self._cells_unseen(frame.number)
+        if unseen:
+            self._warn(unseen)
             return
         refusal = self.page.accept_cells(frame_number=frame.number)
         if refusal:
@@ -3666,6 +3696,10 @@ class ToolView:
         if self._cells_mode:
             # Never a move: a box's edges are in the frame's pixels, so no half pixel is
             # taken off as for a field's centre.
+            unseen = self._cells_unseen(frame.number)
+            if unseen:
+                self._warn(unseen)
+                return
             scale = frame.pixel_size_um if frame.pixel_size_um > 0 else 1.0
             refusal = self.page.click_cell(
                 y / scale, x / scale, frame_number=frame.number

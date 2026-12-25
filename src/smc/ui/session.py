@@ -2231,6 +2231,9 @@ class StandSession:
         self._cells_params = CellsParams.model_validate({})
         self._cells_proposer: FrameProposer | None = None
         self._cells_picture: _CellsPicture | None = None
+        # The walk asked for the model (``start_cells``): a field visited after a
+        # Disconnect closed it, with the editor still open, starts it again.
+        self._cells_wanted = False
         # The stand as the latest read saw it, what ``status()`` serves while an
         # activity goes (m3 §15.4): the newest read by ``began_s``, the start
         # (``time.monotonic()``) of the one read in flight off the loop, or ``None``,
@@ -5427,12 +5430,16 @@ class StandSession:
         if self._closed:
             return
         self._closed = True
-        self._close_cells()
         current = self._current_run
         if current is None:
+            self._close_cells()
             return
         plugin = current[0]
         self.stop()
+        # After the stop: letting go of the model takes ``_lock``, which a slow write of
+        # the run document may hold, and nothing may stand between a Ctrl-C and the stop
+        # (FM-70).
+        self._close_cells()
         ended = self.join(_CLOSE_WAIT_S)
         if not ended:
             self._gave_up = plugin
@@ -6389,6 +6396,7 @@ class StandSession:
         with self._lock:
             if self._closed:
                 return
+            self._cells_wanted = True
             if self._cells_proposer is None or self._cells_proposer.ended:
                 self._cells_proposer = FrameProposer(self._cells_params).start()
 
@@ -6447,6 +6455,8 @@ class StandSession:
         ``None`` for a point off every field.
         """
         with self._lock:
+            if self._cells_proposer is None and self._cells_wanted and not self._closed:
+                self._cells_proposer = FrameProposer(self._cells_params).start()
             proposer = self._cells_proposer
         if proposer is None:
             return
@@ -6520,15 +6530,26 @@ class StandSession:
             try:
                 tifffile.imwrite(buffer, picture.frame.image)
                 write_atomically(run_doc.parent / relative, buffer.getvalue())
+            except AtomicWriteError as exc:
+                # The temporary copy ``write_atomically`` keeps when only the rename
+                # fails: nothing refers to it, and each retry would leave another.
+                if exc.kept is not None:
+                    with contextlib.suppress(OSError):
+                        exc.kept.unlink()
+                why = exc.cause.strerror or type(exc.cause).__name__
+                return f"the frame was not kept: {why} ({relative})"
             except OSError as exc:
                 return f"the frame was not kept: {_one_line(exc)}"
             made = relative
             digest = frame_digest(picture.frame.image)
         with self._lock:
-            problem = self._write_judgement(frame_number, run_doc, change, made, digest)
+            problem, copy_kept = self._write_judgement(
+                frame_number, run_doc, change, made, digest
+            )
             kept = self._cells_picture
         check = None if kept is None else kept.check
-        if made and (problem or check is None or check.frame != made):
+        # A copy of the document kept aside names the frame: it stays with it.
+        if made and not copy_kept and (problem or check is None or check.frame != made):
             # Ours and not in the document: a frame nobody refers to is not left behind.
             with contextlib.suppress(OSError):
                 (run_doc.parent / made).unlink(missing_ok=True)
@@ -6550,35 +6571,52 @@ class StandSession:
         change: Callable[[CellsCheck], CellsCheck | str],
         made: str,
         digest: str,
-    ) -> str:
-        """The write of ``_judge``, under ``_lock``: the refusals again, the check, the document; ``""`` or why not."""
+    ) -> tuple[str, bool]:
+        """The write of ``_judge``, under ``_lock``: the refusals again, the check, the document.
+
+        Returns ``""`` or why not, and whether a copy of the new document was kept aside (only the
+        rename failed): that copy names the frame, which then stays.
+        """
         refusal = self._cells_refusal(frame_number)
         picture, visit = self._cells_picture, self._field_visit
         if refusal or picture is None or visit is None or visit.name is None:
-            return refusal or NOT_YET
+            return refusal or NOT_YET, False
         if self._run_doc != run_doc:
-            return FRAME_CHANGED
+            return FRAME_CHANGED, False
         doc, unreadable = self.document()
         if unreadable is not None:
-            return f"the cells were not written: run document: {_flat(unreadable)}"
+            return (
+                f"the cells were not written: run document: {_flat(unreadable)}",
+                False,
+            )
         try:
             check = picture.check or self._new_check(
                 visit, picture.frame, doc, made, digest
             )
             if check is None:
-                return NOT_YET
+                return NOT_YET, False
             changed = change(check)
         except ValueError as exc:
-            return f"the cells were not written: {_flat(str(exc))}"
+            return f"the cells were not written: {_flat(str(exc))}", False
         if isinstance(changed, str):
-            return changed
+            return changed, False
         try:
             write_cells_check(run_doc, changed)
         except RunDocumentError as exc:
             # The text, never the error (FM-98).
-            return f"the cells were not written: {' '.join(exc.reason.split())}"
+            if exc.kept is None:
+                return (
+                    f"the cells were not written: {' '.join(exc.reason.split())}",
+                    False,
+                )
+            return (
+                f"the cells were not written: {run_doc.name} could not be replaced; close "
+                f"any program that holds it open and click again (the new text is kept "
+                f"as {exc.kept})",
+                True,
+            )
         self._cells_picture = replace(picture, check=changed)
-        return ""
+        return "", False
 
     def _new_check(
         self,

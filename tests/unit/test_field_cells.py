@@ -21,6 +21,7 @@ from smc.ui.field_cells import (
     cell_at,
     cell_boxes,
     cells_line,
+    click_change,
     next_label,
     shown_cells,
 )
@@ -180,6 +181,39 @@ def test_an_added_cell_taken_away_is_not_shown() -> None:
     check = _check(_change(2, "single", (200.0, 300.0)), _change(2, None))
 
     assert [c.cell for c in shown_cells(_found(check), pixel_size_um=0.25)] == [0, 1]
+
+
+def _clicked(
+    check: CellsCheck, row: float, col: float
+) -> tuple[CellsCheck, CellChange]:
+    change = click_change(check, row, col, utc=T0)
+    assert change is not None
+    taken = CellsCheck.model_validate(
+        dict(check) | {"changes": (*check.changes, change)}
+    )
+    return taken, change
+
+
+def test_added_cells_are_clicked_round_and_their_index_is_never_given_again() -> None:
+    check = _check()
+    check, first = _clicked(check, 300.0, 300.0)
+    check, second = _clicked(check, 400.0, 400.0)
+
+    said = [(first.cell, first.to), (second.cell, second.to)]
+    for _ in range(3):  # the first added one, clicked round until it is taken away
+        check, change = _clicked(check, 300.0, 300.0)
+        said.append((change.cell, change.to))
+    check, after = _clicked(check, 300.0, 300.0)
+    said.append((after.cell, after.to))
+
+    assert said == [
+        (2, "single"),
+        (3, "single"),
+        (2, "doublet"),
+        (2, "debris"),
+        (2, None),
+        (4, "single"),
+    ]
 
 
 def test_each_box_says_its_class_and_who_gave_it() -> None:

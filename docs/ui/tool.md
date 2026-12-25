@@ -383,7 +383,8 @@ class, which the same clicks change and take away past the last class. A box's c
 one under the click. A changed or added box reads `(you)`. **V** accepts the frame as it stands
 (a later change takes the acceptance back). While the mode is on, `D`, `A`, the arrows, `Z` and `Y`
 are refused with a line, and no click moves the field; Live is not judged (the newest frame is not
-the one the model saw).
+the one the model saw). Only what is drawn is judged: a click or **V** in the instant before the
+boxes appear draws them and judges nothing, so press again.
 
 What you say is kept in the run document (`cells_checks`: the model, its identity, the proposal and
 every change with its time) and the frame's pixels in `cells/checked/<token>.tif` beside it, written

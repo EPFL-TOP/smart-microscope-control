@@ -6,6 +6,8 @@ On ``FakeCore``'s stand at the editor's choice, with a scripted detector in the 
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -20,6 +22,8 @@ from test_field_editor_session import (
     WAIT_S,
     _at_the_choice,
     _done,
+    _record,
+    _route,
     _visit,
     _xy_moves,
     core,
@@ -30,9 +34,10 @@ from smc.hardware import Microscope
 from smc.inference.detector import Detection
 from smc.inference.errors import ModelError
 from smc.plugins.cells import propose
+from smc.plugins.cells.plugin import CellsParams
 from smc.plugins.cells.store import frame_digest
 from smc.plugins.errors import PluginRunError
-from smc.run import RunDocument, RunDocumentError
+from smc.run import RunDocument, RunDocumentError, write_stage
 from smc.run.files import AtomicWriteError
 from smc.testing import FakeCore, StubDetector, stub_model
 from smc.ui import session as session_module
@@ -47,9 +52,10 @@ from smc.ui.session import StandSession
 
 __all__ = ["core", "stand"]  # the fixtures, imported for pytest to find them
 
+#: Not square and not on the diagonal, so that rows and columns exchanged show.
 BOXES = [
-    Detection(100.0, 100.0, 200.0, 200.0, "single", 0.93),
-    Detection(300.0, 300.0, 350.0, 350.0, "doublet", 0.81),
+    Detection(100.0, 120.0, 200.0, 180.0, "single", 0.93),
+    Detection(300.0, 320.0, 350.0, 390.0, "doublet", 0.81),
 ]
 
 
@@ -130,7 +136,7 @@ def _frames(tmp_path: Path) -> list[Path]:
 
 
 def test_the_first_change_keeps_the_frame_once(
-    session: StandSession, tmp_path: Path
+    session: StandSession, tmp_path: Path, detector: _Detector
 ) -> None:
     number = _seen(session, "B2_r001")
     before = len(_frames(tmp_path))
@@ -138,6 +144,8 @@ def test_the_first_change_keeps_the_frame_once(
     frame = session.frame()
     assert frame is not None
     assert frame.number == number
+    visit = session.field_visit()
+    assert visit is not None
 
     assert session.click_cell(150.0, 150.0, frame_number=number) == ""
     assert session.click_cell(150.0, 150.0, frame_number=number) == ""
@@ -151,7 +159,19 @@ def test_the_first_change_keeps_the_frame_once(
     assert check.stage_um == pytest.approx(frame.xy_um)
     assert check.image_shape_px == frame.image.shape
     assert check.model == "cell-classes-v2"
+    assert check.identity == stub_model(_Detector()).identity
+    assert check.device == detector.device
+    assert check.runs_on == f"local:{detector.device}"
+    assert check.channel == visit.channel
+    assert check.taken_utc == frame.taken_utc
+    params = CellsParams.model_validate({})
+    assert check.score_threshold == params.score_threshold
+    assert check.max_overlap == params.max_overlap
     assert check.classes == ("single", "doublet", "debris")
+    assert [c.box_px for c in check.proposed] == [
+        (100.0, 120.0, 200.0, 180.0),
+        (300.0, 320.0, 350.0, 390.0),
+    ]
     assert [c.label for c in check.proposed] == ["single", "doublet"]
     assert [(c.cell, c.to) for c in check.changes] == [(0, "doublet"), (0, "debris")]
     assert check.accepted_utc is not None
@@ -163,6 +183,21 @@ def test_the_first_change_keeps_the_frame_once(
     shown = session.field_cells()
     assert shown is not None
     assert shown.check == check
+
+
+def test_a_frame_judged_after_the_list_was_saved_names_the_list_s_proposal(
+    session: StandSession, tmp_path: Path
+) -> None:
+    # *Save* writes fields-edit's record, which provides ``route`` too: the check names
+    # the proposal the edits are made on, never the saved list.
+    saved = _record("fields-edit", _route(), 5).model_copy(update={"provides": "route"})
+    write_stage(tmp_path / "run.json", saved)
+    number = _seen(session, "B2_r001")
+
+    assert session.accept_cells(frame_number=number) == ""
+
+    (check,) = _checks(tmp_path)
+    assert (check.proposal.plugin, check.proposal.attempt) == ("route", "route-1")
 
 
 def test_a_change_takes_the_acceptance_back(
@@ -307,6 +342,51 @@ def test_a_document_that_cannot_be_written_leaves_no_file(
     assert shown.check is None, "a change not written is not shown"
 
 
+def _refused_rename(
+    monkeypatch: pytest.MonkeyPatch, refuses: Callable[[Path], bool]
+) -> None:
+    """``os.replace`` onto a target ``refuses`` says, refused as a locked file is on Windows."""
+    real = os.replace
+
+    def replace(source: Any, target: Any) -> None:
+        if refuses(Path(target)):
+            raise PermissionError(13, "Access is denied")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def test_a_frame_that_could_not_be_renamed_leaves_nothing_behind(
+    session: StandSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = _seen(session, "B2_r001")
+    _refused_rename(monkeypatch, lambda target: target.suffix == ".tif")
+
+    for _ in range(2):  # each retry has its own name, and none stays
+        said = session.click_cell(150.0, 150.0, frame_number=number)
+        assert said.startswith("the frame was not kept: Access is denied"), said
+        assert "smc-tmp" not in said
+
+    assert list((tmp_path / "cells" / "checked").iterdir()) == []
+    assert _checks(tmp_path) == []
+
+
+def test_a_document_kept_aside_keeps_the_frame_it_names(
+    session: StandSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = _seen(session, "B2_r001")
+    _refused_rename(monkeypatch, lambda target: target.name == "run.json")
+
+    said = session.click_cell(150.0, 150.0, frame_number=number)
+
+    assert said.startswith("the cells were not written: run.json could not"), said
+    assert "click again" in said
+    (copy,) = tmp_path.glob("*.smc-tmp")
+    (entry,) = json.loads(copy.read_text(encoding="utf-8"))["cells_checks"]
+    assert (tmp_path / entry["frame"]).is_file()
+    assert _checks(tmp_path) == []
+
+
 def test_choose_again_keeps_the_checks(
     session: StandSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,6 +465,57 @@ def test_the_proposer_ends_at_disconnect_at_a_new_plate_and_at_close(
     assert third.wait_ended(WAIT_S)
     held.start_cells()
     assert held._cells_proposer is None, "a closed page starts nothing"
+
+
+def test_a_field_after_the_model_was_let_go_gets_it_again(
+    session: StandSession,
+) -> None:
+    # A Disconnect closes it and leaves the editor open: the next field gets classes.
+    _seen(session, "B2_r001")
+    first = session._cells_proposer
+    session._close_cells()  # what a Disconnect does
+
+    _seen(session, "B2_r002")
+
+    assert session._cells_proposer is not None
+    assert session._cells_proposer is not first
+
+
+def test_a_session_the_walk_never_asked_loads_no_model(
+    stand: Microscope, tmp_path: Path, detector: _Detector
+) -> None:
+    held = StandSession(stand, _at_the_choice(tmp_path), entry_points=[])
+    try:
+        _visit(held, "B2_r001")
+        assert held._cells_proposer is None
+    finally:
+        held.close()
+
+
+def test_close_stops_before_it_waits_for_the_lock(session: StandSession) -> None:
+    # A slow write of the run document holds ``_lock``: the stop goes out all the same (FM-70).
+    session.live(True)
+    current = session._current_run
+    assert current is not None
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with session._lock:
+            held.set()
+            release.wait(WAIT_S)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert held.wait(WAIT_S)
+    closing = threading.Thread(target=session.close, daemon=True)
+    closing.start()
+    stopped = current[1].wait(5.0)
+    release.set()
+    closing.join(WAIT_S)
+    holder.join(WAIT_S)
+
+    assert stopped, "close() waited for the lock before the stop"
+    assert not closing.is_alive()
 
 
 def test_a_model_that_cannot_be_resolved_is_said_of_every_field(

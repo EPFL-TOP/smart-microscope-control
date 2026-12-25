@@ -10205,6 +10205,63 @@ def test_the_classes_arrive_without_the_picture_sent_again(
     assert writes == []
 
 
+def test_nothing_is_judged_before_it_is_drawn(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_cells import NOT_YET
+
+    view, calls, cells = _cells_editor(page, monkeypatch, state="looking")
+    cells[0] = _cells_of(7)  # the answer came, no frame tick yet
+
+    _key(view, "v")
+
+    assert calls == []
+    assert view.message.object == NOT_YET
+    assert _boxes(view) == ["single 0.93"], "drawn by the press, judged at the next"
+    _key(view, "v")
+    assert calls == [("accept_cells", 7)]
+
+
+def test_a_click_before_the_boxes_are_drawn_judges_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, calls, cells = _cells_editor(page, monkeypatch, state="looking")
+    _key(view, "c")
+    cells[0] = _cells_of(7)
+
+    view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)
+    assert calls == []
+    view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)
+
+    assert calls == [("click_cell", 120.0, 150.0, 7)]
+
+
+def test_a_press_on_a_frame_with_no_classes_says_why(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, calls, _cells = _cells_editor(page, monkeypatch, state="failed")
+
+    _key(view, "v")
+
+    assert calls == []
+    assert view.message.object.startswith("No classes")
+
+
+def test_the_boxes_stay_when_the_list_changes_under_the_frame(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made, _cells = _cells_editor(page, monkeypatch)
+    assert _boxes(view) == ["single 0.93"]
+    sent: list[str] = []
+    view.image_view.source.on_change("data", lambda a, o, n: sent.append("picture"))
+
+    _field_edits(page, _delete("A1_r001"))  # the picture is sent again, boxes and all
+    update(view)
+
+    assert sent, "the frame was drawn again"
+    assert _boxes(view) == ["single 0.93"]
+
+
 def test_a_live_frame_has_no_boxes_and_a_click_there_is_not_a_cell(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

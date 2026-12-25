@@ -32,6 +32,8 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pytest.importorskip("panel")
 
+from smc.plugins.cells import propose
+from smc.plugins.errors import PluginRunError
 from smc.plugins.fields_edit.algorithm import edited_route
 from smc.plugins.nis_export.format import decode
 from smc.plugins.nis_export.plugin import offset_for
@@ -62,6 +64,16 @@ __all__ = ["_a_sample_the_survey_reads", "make_view"]
 
 #: The frame's title of a field moved by a click (``STATE_MOVED``'s words before its numbers).
 TOOL_MOVED = ": " + STATE_MOVED.partition("{")[0]
+
+
+@pytest.fixture(autouse=True)
+def no_cell_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These walks read no class (m5 §41); without this, a PC that has the weights would load torch (FM-40)."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise PluginRunError("cells", "no model in this test")
+
+    monkeypatch.setattr(propose, "resolve_model", refuse)
 
 
 def _editor(make_view: Callable[[Path], ToolView], tmp_path: Path) -> ToolView:
