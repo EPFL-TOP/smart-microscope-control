@@ -73,17 +73,19 @@ JOIN_S = 5.0
 #: returns or fails (FM-96): well below ``Z_STOP_OUTCOME_WAIT_S``, so a caller
 #: that waits for the switch-off's outcome is still waiting by then.
 SETTLE_S = 0.5
-#: The default lock wait, shortened for every test here: 5 s is the design's.
+#: The default lock wait, shortened for the tests that name ``short_lock``, the
+#: ones that wait it out or are refused at it: 5 s is the design's.
 LOCK_S = 0.2
 ASSUMED = "(assumed: the profile sets no [autofocus] lock_timeout_s)"
 IN_RANGE = {"in_range_property": "PFS in Range", "in_range_values": ["Within Range"]}
 OFF, ON = "enableContinuousFocus(False)", "enableContinuousFocus(True)"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def short_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     # Read at call time (m2 §3.6, decided in the plan): a profile without
-    # lock_timeout_s waits this long.
+    # lock_timeout_s waits this long. Never autouse (FM-378, #1142): a test
+    # whose lock has to come would then fail on a runner that stalls LOCK_S.
     monkeypatch.setattr(mm, "DEFAULT_LOCK_TIMEOUT_S", LOCK_S)
 
 
@@ -369,6 +371,7 @@ def test_z_jog_refused_never_touches_pfs() -> None:
         assert stand.core.isContinuousFocusLocked() is True
 
 
+@pytest.mark.usefixtures("short_lock")
 def test_z_move_that_cannot_relock_raises_autofocus_lost_error_with_pfs_off() -> None:
     with _ti2(_profile(autofocus=IN_RANGE)) as stand:
         stand.engage_directly(lockable=False)
@@ -567,6 +570,29 @@ def test_engage_returns_true_once_locked(monkeypatch: pytest.MonkeyPatch) -> Non
         assert stand.af.is_locked() is True
 
 
+def test_a_lock_is_not_given_up_on_a_stalled_runner_unless_the_test_cuts_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1142: the cut of the default wait to LOCK_S was autouse, so a test whose
+    # lock had to come failed on a loaded runner that stalled past LOCK_S. The
+    # soft limits give the wait a Z guard: without one, the first poll finds
+    # the lock before anything looks at the clock.
+    with _ti2(_profile(safety={"z_soft_limits_um": (0.0, 100.0)})) as stand:
+        switch = stand.core.enableContinuousFocus
+
+        def stalls_after_the_switch_on(enable: bool) -> None:
+            switch(enable)
+            if enable:
+                time.sleep(2 * LOCK_S)
+
+        monkeypatch.setattr(
+            stand.core, "enableContinuousFocus", stalls_after_the_switch_on
+        )
+        assert stand.af.engage() is True
+        assert stand.core.log == [ON]
+
+
+@pytest.mark.usefixtures("short_lock")
 def test_engage_returns_false_on_no_lock_and_switches_pfs_off() -> None:
     with _ti2() as stand:
         stand.core.autofocus_lockable = False
@@ -578,6 +604,7 @@ def test_engage_returns_false_on_no_lock_and_switches_pfs_off() -> None:
         assert stand.z.move_to_um(1.0) == 1.0
 
 
+@pytest.mark.usefixtures("short_lock")
 def test_no_lock_warning_labels_the_default_timeout_as_assumed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -597,6 +624,7 @@ def test_no_lock_warning_labels_the_default_timeout_as_assumed(
     ]
 
 
+@pytest.mark.usefixtures("short_lock")
 def test_engage_raises_when_pfs_cannot_be_switched_off_after_no_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -636,6 +664,7 @@ def test_engage_raises_when_pfs_cannot_be_switched_off_after_no_lock(
         stand.microscope.resume()
 
 
+@pytest.mark.usefixtures("short_lock")
 def test_engage_raises_when_the_switch_off_failed_even_if_it_reads_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1376,6 +1405,7 @@ def test_focus_by_jog_guard_applies_to_dz_um() -> None:
         assert stand.af.focus_by_um(60.0, force=True) == FocusStep("z", 60.0, None)
 
 
+@pytest.mark.usefixtures("short_lock")
 def test_focus_by_that_cannot_relock_raises_autofocus_lost_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3631,6 +3661,7 @@ def test_a_stuck_offset_device_is_stopped_at_the_core_timeout() -> None:
         stand.microscope.resume()
 
 
+@pytest.mark.usefixtures("short_lock")
 def test_a_failed_in_range_read_is_unknown_in_messages_never_an_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -3751,6 +3782,7 @@ def test_a_failed_z_read_for_an_error_message_logs_no_exception_object(
         ),
     ],
 )
+@pytest.mark.usefixtures("short_lock")
 def test_mm_autofocus_built_in_code_refuses_what_the_profile_would(
     kwargs: dict[str, Any], phrase: str
 ) -> None:
