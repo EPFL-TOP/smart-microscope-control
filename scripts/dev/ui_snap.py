@@ -575,6 +575,9 @@ TOOL_WITHOUT_THE_SHIFT = "Without the shift"
 TOOL_SHIFT_LEGEND = re.compile(r"^Magenta: ")
 TOOL_SHIFT_WORDS = re.compile(r" sees this edge \(")
 TOOL_SHIFT_HINT = re.compile(r"^Wheel: zoom in \(")
+#: An edge as the shift view's select offers it (``SHIFT_EDGE_OPTION``): the well and the side the
+#: picture's title then names (``SHIFT_TITLE``). One with a shift ends in ``um``.
+TOOL_SHIFT_OPTION = re.compile(r"^(\S+) (\S+) \(wall at the \w+\): .* um$")
 #: The field editor at the 40x (m5 §36 D15, #1074), by what a test pins to ``smc.ui.field_editor``'s
 #: words and ``smc.ui.tool_page``'s ``EDIT_NAME`` and ``EDIT_MAP_NAME``: *Look at the fields at the
 #: 40x* opens it from the choice's column, *Back to the band* leaves it, its buttons carry the class
@@ -610,6 +613,11 @@ TOOL_EDIT_PROBLEMS = re.compile(r"^(\d+ overlaps and |No overlap)")
 TOOL_EDIT_TIME = re.compile(r"^Key to image: ")
 TOOL_EDIT_LIGHT = re.compile(r"^Light: ")
 TOOL_EDIT_FOCUS = re.compile(r"^Not sharp\? ")
+#: ``tool-edit``'s Live (m5 §36 D11, D12), by the words of ``LIVE_TITLE``, ``LIVE_ENDED_TITLE``
+#: and ``LIGHT_LIVE``, which a test pins.
+TOOL_EDIT_LIVE = "; Live: L ends it"
+TOOL_EDIT_LIVE_ENDED = "; Live ended: "
+TOOL_EDIT_LIGHT_LIVE = "Light: on while Live runs"
 #: The cell classes' row under the 40x frame (m5 §41 D10, ``smc.ui.field_editor``'s labels and
 #: ``smc.ui.field_cells``'s words, which a test pins): the line begins with the counts, with why
 #: there are none or with the wait, and in the cells mode ends with the hint.
@@ -4870,18 +4878,25 @@ def _press_the_shift(page: Any) -> None:
         switch.first.click()
 
 
-def _wait_for_the_shift_picture(page: Any, *, applied: bool) -> None:
-    """Poll until the figure's title is the shift picture's, with the shift applied or without it (m5 §37 D2, D3).
+def _wait_for_the_shift_picture(page: Any, *, applied: bool, edge: str = "") -> None:
+    """Poll until the figure's title is the shift picture's, with the shift applied or without it, of ``edge`` when one is named (m5 §37 D2, D3).
 
     Never a fixed delay (FM-162): the server draws the picture on the press, and the browser
     shows it a moment later. A picture that is not drawn (``nothing to overlay``: the frames of the
-    edge could not be read) is a failure said with the edge's words.
+    edge could not be read) is a failure said with the edge's words. ``edge`` is what the title
+    begins with (``B2, -Y wall:``), so that the picture of the edge picked before is not taken
+    for it.
     """
     wanted = " um applied" if applied else "no shift applied"
     deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
     while True:
         title = _tool_image(page).get("title")
-        if isinstance(title, str) and "(magenta)" in title and wanted in title:
+        if (
+            isinstance(title, str)
+            and title.startswith(edge)
+            and "(magenta)" in title
+            and wanted in title
+        ):
             return
         if isinstance(title, str) and "nothing to overlay" in title:
             raise ChainFailedError(
@@ -4929,8 +4944,50 @@ def _shift_readings(page: Any) -> list[tuple[str, str]]:
     ]
 
 
+def _edge_of(option: str) -> str | None:
+    """What the picture's title begins with for the edge ``option`` offers; ``None`` for one with no shift."""
+    found = TOOL_SHIFT_OPTION.search(option)
+    return None if found is None else f"{found[1]}, {found[2]} wall:"
+
+
+def _pick_another_edge(page: Any) -> list[tuple[str, str]]:
+    """Pick another edge with a shift in the edge select, read its picture, then the first again (m5 §37 D1).
+
+    The select is the only way to the other edges of a well. What the page draws for the edge
+    picked is read, and the view is left on the edge it opened on, so that the photograph and
+    ``tool-shift-620`` are of the same one.
+    """
+    select = page.locator(f".{TOOL_SHIFT_EDGE_CLASS} select").first
+    shown = str(select.evaluate(_SELECTED_OPTION_JS)).strip()
+    other = next(
+        (
+            text
+            for text in (t.strip() for t in select.locator("option").all_inner_texts())
+            if text != shown and _edge_of(text) is not None
+        ),
+        None,
+    )
+    first = _edge_of(shown)
+    if other is None or first is None:
+        raise ChainFailedError(
+            f"the edge select offers no other edge with a shift (it shows {shown!r})"
+        )
+    select.select_option(label=other)
+    _wait_for_the_shift_picture(page, applied=True, edge=str(_edge_of(other)))
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    title = _tool_image(page).get("title")
+    words = _pane_line(_panes(page), TOOL_SHIFT_WORDS)
+    select.select_option(label=shown)
+    _wait_for_the_shift_picture(page, applied=True, edge=first)
+    return [
+        ("another edge", other),
+        ("its title", title if isinstance(title, str) else "?"),
+        ("its words", words),
+    ]
+
+
 def _act_tool_shift(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """Press *The shift* on the choice screen and read the first edge's two frames overlaid, its shift applied (m5 §37 D9, #1056).
+    """Press *The shift* on the choice screen, pick another edge and come back, and read the first edge's two frames overlaid, its shift applied (m5 §37 D9, #1056).
 
     The switch is the first control of the image's bar; the page opens the view on the first edge
     that has a shift, with *With the shift* chosen. The state is the screen as the operator first
@@ -4938,7 +4995,8 @@ def _act_tool_shift(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """
     _press_the_shift(page)
     _wait_for_the_shift_picture(page, applied=True)
-    return _shift_readings(page)
+    another = _pick_another_edge(page)
+    return [*_shift_readings(page), *another]
 
 
 def _act_tool_shift_620(page: Any, stand: Stand) -> list[tuple[str, str]]:
@@ -5193,21 +5251,113 @@ def _walk_to_the_cells(
     raise ChainFailedError(f"no cell was found on {TOOL_EDIT_CELLS_TRIES} fields")
 
 
-def _wait_for_the_cells_line(
-    page: Any, accept: Callable[[str], bool], what: str
+def _wait_for_a_line(
+    page: Any,
+    name: str,
+    pattern: re.Pattern[str],
+    accept: Callable[[str], bool],
+    what: str,
 ) -> str:
-    """Poll until the cells line is one ``accept`` takes, within ``TOOL_DRY_TIMEOUT_S``; return it (FM-162)."""
+    """Poll until the line ``pattern`` finds is one ``accept`` takes, within ``TOOL_DRY_TIMEOUT_S``; return it (FM-162)."""
     deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
     while True:
-        line = _pane_line(_panes(page), TOOL_EDIT_CELLS_LINE)
+        line = _pane_line(_panes(page), pattern)
         if accept(line):
             return line
         if time.monotonic() >= deadline:
             raise ChainFailedError(
-                f"the cells line did not say {what} within {TOOL_DRY_TIMEOUT_S} s "
+                f"{name} did not say {what} within {TOOL_DRY_TIMEOUT_S} s "
                 f"(the line: {line!r}; the panes: {_ended_words(_panes(page))})"
             )
         page.wait_for_timeout(TOOL_EDIT_POLL_MS)
+
+
+def _wait_for_the_cells_line(
+    page: Any, accept: Callable[[str], bool], what: str
+) -> str:
+    """``_wait_for_a_line`` on the line of the cell classes."""
+    return _wait_for_a_line(page, "the cells line", TOOL_EDIT_CELLS_LINE, accept, what)
+
+
+def _live_and_back(page: Any) -> list[tuple[str, str]]:
+    """``L``, the frame and the light line it changes, ``L`` again, then ``T``: Live as the way to focus the 40x (m5 §36 D11, D12).
+
+    The light line is read while Live goes: a lamp that stays on must not be said to open for
+    each frame only.
+    """
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    page.keyboard.press("l")
+    title = _wait_for_the_edit_title(
+        page, lambda title: TOOL_EDIT_LIVE in title, "Live's frame"
+    )
+    light = _wait_for_a_line(
+        page,
+        "the light line",
+        TOOL_EDIT_LIGHT,
+        lambda line: line.startswith(TOOL_EDIT_LIGHT_LIVE),
+        "that the light is on while Live runs",
+    )
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    page.keyboard.press("l")
+    ended = _wait_for_the_edit_title(
+        page, lambda title: TOOL_EDIT_LIVE_ENDED in title, "Live ended"
+    )
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    page.keyboard.press("t")
+    taken = _wait_for_the_edit_title(
+        page, lambda title: "; Live" not in title, "the field's frame again"
+    )
+    return [
+        ("L: Live", title),
+        ("light line under Live", light),
+        ("L: Live ended", ended),
+        ("T: the field's frame", taken),
+    ]
+
+
+#: The well picture's screen centre and its x range's width, through BokehJS.
+_EDIT_MAP_JS = """([mapName]) => {
+  for (const doc of Bokeh.documents) {
+    const map = doc.get_model_by_name(mapName);
+    if (!map) continue;
+    const rect = Bokeh.index.get_one(map).canvas_view.el.getBoundingClientRect();
+    return [rect.left + rect.width / 2, rect.top + rect.height / 2,
+            map.x_range.end - map.x_range.start];
+  }
+  return null;
+}"""
+
+
+def _well_picture(page: Any) -> tuple[float, float, float]:
+    """The editor's picture of the well: its screen centre and its x range's width, um."""
+    found = page.evaluate(_EDIT_MAP_JS, [TOOL_EDIT_MAP_NAME])
+    if isinstance(found, list) and len(found) == 3:
+        x, y, width = (_number(v) for v in found)
+        if x is not None and y is not None and width is not None and width > 0:
+            return x, y, width
+    raise ChainFailedError(
+        f"the well's picture was not found through BokehJS: {found!r}"
+    )
+
+
+def _wheel_the_well_picture(page: Any) -> list[tuple[str, str]]:
+    """A wheel notch in and one out over the well's picture: its toolbar is hidden, the wheel must still zoom (m5 §38 D3.4)."""
+    x, y, before = _well_picture(page)
+    page.mouse.move(x, y)
+    page.mouse.wheel(0, TOOL_WHEEL_DELTA)
+    page.wait_for_function(
+        _MAP_WIDTH_JS, arg=[TOOL_EDIT_MAP_NAME, before * 0.99, False]
+    )
+    zoomed = _well_picture(page)[2]
+    page.mouse.wheel(0, -TOOL_WHEEL_DELTA)
+    page.wait_for_function(_MAP_WIDTH_JS, arg=[TOOL_EDIT_MAP_NAME, zoomed * 1.01, True])
+    after = _well_picture(page)[2]
+    return [
+        (
+            "wheel over the well's picture, x range",
+            f"{before:.0f} um, then {zoomed:.0f} um in, {after:.0f} um out",
+        )
+    ]
 
 
 def _act_tool_edit_cells(page: Any, stand: Stand) -> list[tuple[str, str]]:
@@ -5274,7 +5424,11 @@ def _act_tool_edit_cells(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _act_tool_edit(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """Press *Look at the fields at the 40x*, wait for the first field's frame, then time ``N`` in the browser, cold and warm (m5 §36 D15).
+    """Press *Look at the fields at the 40x*, wait for the first field's frame, time ``N`` in the browser cold and warm (m5 §36 D15), then Live and the wheel.
+
+    Then ``L``, ``L`` again and ``T`` (``_live_and_back``), and a wheel notch over the well's
+    picture and back (``_wheel_the_well_picture``): what a person focusing the 40x presses, which
+    no other state does.
 
     The choice's own view first (*The fields*) when the shift's states left the second one up.
     The key to image is Playwright's ``keyboard.press`` to the frame's title naming the next
@@ -5294,11 +5448,15 @@ def _act_tool_edit(page: Any, stand: Stand) -> list[tuple[str, str]]:
     for _ in range(1 + TOOL_EDIT_WARM_PRESSES):
         title, took = _edit_press(page, _walk_key(title))
         times.append(took)
+    live = _live_and_back(page)
+    wheel = _wheel_the_well_picture(page)
     _mouse_away(page)
     return [
         ("first field", f"{first} ({walked_s:.2f} s from the press)"),
         ("key to image in the browser", key_to_image_text(times)),
         ("each press", ", ".join(f"{t:.2f}" for t in times) + " s"),
+        *live,
+        *wheel,
         *_edit_readings(page),
     ]
 
