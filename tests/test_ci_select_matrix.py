@@ -301,6 +301,12 @@ def _steps_running(text: str, command: str) -> list[str]:
     return [b for b in blocks if b.startswith("      - ") and command in b]
 
 
+def _run_line(step: str) -> str:
+    """The ``run:`` line of a step, without the comments (the next step's are in its text)."""
+    (line,) = re.findall(r"(?m)^ +run: (.+)$", step)
+    return line
+
+
 def test_the_workflow_runs_the_suite_in_parallel_unless_the_select_step_says_serial() -> (
     None
 ):
@@ -310,14 +316,21 @@ def test_the_workflow_runs_the_suite_in_parallel_unless_the_select_step_says_ser
     (serial,) = _steps_running(text, "pytest --cov=smc")
     assert "needs.lint.outputs.serial == 'true'" in serial
     assert "-n auto" not in serial
-    # the parallel run: not serial, drops coverage, leaves the wall-clock tests and hardware out
-    (parallel,) = _steps_running(
-        text, 'pytest -n auto -m "not hardware and not wallclock"'
+    assert "--dist" not in _run_line(serial)  # in order: only the nightly keeps it
+    # the parallel run: not serial, drops coverage, leaves the wall-clock tests and hardware
+    # out, and shares the tests out by work stealing: xdist's default hands out blocks in the
+    # order of the files, and one worker played the slow walks alone for half the step (#1189)
+    (parallel,) = _steps_running(text, "pytest -n auto")
+    # whole: a second `--dist` later on the line wins, and a comment is not the command
+    assert _run_line(parallel) == (
+        'pytest -n auto --dist worksteal -m "not hardware and not wallclock"'
+        " --junitxml=junit.xml"
     )
     assert "needs.lint.outputs.serial != 'true'" in parallel
     assert "--cov" not in parallel  # two invocations cannot share one coverage file
     (wallclock,) = _steps_running(text, 'pytest -m "wallclock and not hardware"')
     assert "needs.lint.outputs.serial != 'true'" in wallclock
+    assert "--dist" not in _run_line(wallclock)
     # two steps, not one multi-line run: on Windows only the last command's exit code counts
     assert parallel != wallclock
 

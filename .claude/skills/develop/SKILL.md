@@ -163,7 +163,9 @@ them if it is not the one you run on.
     **The full suite takes 5 to 20 minutes; plan for 20** (`-n auto` on an
     18-core Mac: the Reports of #1056 to #1153 since 2026-12-18 give 276 s as
     the shortest and, since 2026-12-22, 873 s to 1042 s; 1101 s, 18 min 20 s, on
-    `main` on 2026-12-24 beside two `/ui-check` runs. It grows with the suite and
+    `main` on 2026-12-24 beside two `/ui-check` runs. `--dist worksteal`, in the
+    command below since #1189, gives the slow walks to every worker and not to
+    one: 267 s, against 1021 s without it, on one commit on 2026-12-25. It grows with the suite and
     moves with the machine's load, other sessions' runs included). **Slow is not
     stuck**: the end can be silent for minutes, one worker finishing while the
     others idle, and the tail grows by a few bytes per 100 s (#1111, #1113).
@@ -177,7 +179,7 @@ them if it is not the one you run on.
     left answers at once with the old counts, before this suite has written a byte
     (measured 2026-12-23: exit 0), where a file that is not there is waited for.
     Then run `.venv/bin/pytest -n
-    auto -q > pytest-run.txt` with `run_in_background`, its output in a file of
+    auto --dist worksteal -q > pytest-run.txt` with `run_in_background`, its output in a file of
     the worktree (the name is in `.gitignore`; not the scratchpad, whose path
     the sandbox refuses next to a redirection), and wait for it with **the
     bounded call**, which ends by itself at 100 s, under both limits, whatever
