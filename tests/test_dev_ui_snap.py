@@ -577,8 +577,9 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
     # timelapse §4.3 D44 (#1067): `tool-mark-driven` after `tool-marks`, on the same server: a
     # click on a mark with Drive armed, which sends the stage there. §4.4 D54 (#1068):
     # `tool-mark-visited` between them: the proposals ticked and *Next* pressed. m5 §36 D15
-    # (#1074): the field editor's three after the shift's, on the same server: their edits
-    # change no state before.
+    # (#1074): the field editor's after the shift's, on the same server: their edits change no
+    # state before. m5 §41 D11 (#1075): `tool-edit-cells` after `tool-edit`, the cells' classes
+    # corrected on the frame.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-ask-plane",
@@ -590,12 +591,18 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-shift",
         "tool-shift-620",
         "tool-edit",
+        "tool-edit-cells",
         "tool-edit-moved",
         "tool-edit-620",
     )
     assert snap.TOOL_CHOICE_STATES == ("tool-choice", "tool-choice-band")
     assert snap.TOOL_SHIFT_STATES == ("tool-shift", "tool-shift-620")
-    assert snap.TOOL_EDIT_STATES == ("tool-edit", "tool-edit-moved", "tool-edit-620")
+    assert snap.TOOL_EDIT_STATES == (
+        "tool-edit",
+        "tool-edit-cells",
+        "tool-edit-moved",
+        "tool-edit-620",
+    )
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
@@ -623,9 +630,9 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-30:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-31] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 47
+    assert snap.STATE_NAMES[-31:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-32] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 48
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
@@ -659,6 +666,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-shift": "tool-choice",
         "tool-shift-620": "tool-choice",
         "tool-edit": "tool-choice",
+        "tool-edit-cells": "tool-edit",
         "tool-edit-moved": "tool-edit",
         "tool-edit-620": "tool-edit",
         "tool-folder-refused": "tool-wells",
@@ -683,7 +691,7 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
     # every other tool state is reached.
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-30:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-31:]] == [
         (
             name,
             name != "tool-lacks",
@@ -699,8 +707,8 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-30:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-30:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-31:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-31:]
         ]
 
 
@@ -769,7 +777,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-30:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-31:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -780,6 +788,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-shift", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-shift-620", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-edit", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-edit-cells", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-edit-moved", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-edit-620", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", False, snap.LACKS_AT_THE_START),
@@ -802,8 +811,8 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-mark-driven", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-30:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-30:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-31:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-31:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -821,7 +830,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its three states, `tool-marks`
     # and the visit and the drive to a mark that go on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-30:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-31:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
         ("tool-going-scan", False, snap.NEEDS_REFUSED),
@@ -832,6 +841,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-shift", False, snap.NEEDS_REFUSED),
         ("tool-shift-620", False, snap.NEEDS_REFUSED),
         ("tool-edit", False, snap.NEEDS_REFUSED),
+        ("tool-edit-cells", False, snap.NEEDS_REFUSED),
         ("tool-edit-moved", False, snap.NEEDS_REFUSED),
         ("tool-edit-620", False, snap.NEEDS_REFUSED),
         ("tool-closed", True, None),
@@ -1148,6 +1158,21 @@ def test_the_child_does_not_inherit_the_operators_profile(snap) -> None:
     assert env["PYTHONUNBUFFERED"] == "1"
     assert env["PATH"] == "/bin"
     assert base["SMC_PROFILE"] == "nikon-ti2"  # the caller's mapping is left alone
+
+
+def test_the_child_does_not_inherit_the_operators_model_server(snap) -> None:
+    # m5 §41 D11: a lab PC's ``SMC_MODEL_SERVER`` must not answer for a demo's frames, and the
+    # dark stands' server sets its own. Windows variables are not case-sensitive.
+    base = {
+        "SMC_MODEL_SERVER": "http://gpu:8765",
+        "smc_model_timeout_s": "60",
+        "PATH": "/bin",
+    }
+
+    env = snap.child_env(base, Path("/work/stand-data"))
+
+    assert not [key for key in env if key.upper().startswith("SMC_MODEL_")]
+    assert env["PATH"] == "/bin"
 
 
 @pytest.mark.parametrize("key", ["SMC_STAND_DATA", "smc_stand_data"])
@@ -1475,9 +1500,10 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # (m5 §37 D9, #1056).
         "tool-shift",
         "tool-shift-620",
-        # The field editor at the 40x: opened, edited, and at the stand's height (m5 §36 D15,
-        # #1074).
+        # The field editor at the 40x: opened, its cells' classes corrected (m5 §41 D11, #1075),
+        # edited, and at the stand's height (m5 §36 D15, #1074).
         "tool-edit",
+        "tool-edit-cells",
         "tool-edit-moved",
         "tool-edit-620",
         "tool-closed",
@@ -1540,9 +1566,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's twelve scan states register the plate through the recipe: `demo-sample` only (the
-    # two of the choice, m5 §34 D13, the two of its second view, §37 D9, and the editor's three,
-    # §36 D15, among them, and the
+    # The tool's thirteen scan states register the plate through the recipe: `demo-sample` only (the
+    # two of the choice, m5 §34 D13, the two of its second view, §37 D9, and the editor's four,
+    # §36 D15, §41 D11, among them, and the
     # plane question and the fields' going screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
     # and the one with the second recipe chosen (timelapse D36) need no sample and no objectives,
     # so a stand whose profile lacks nothing reaches them; `tool-lacks` (§35 D9, #868) is the
@@ -1551,16 +1577,16 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # Connect (the condenser's among them, #745, and the two folder states, #950) need a recipe
     # that is not refused, `demo-sample` only; the time-lapse's walk to its marks screen, on its
     # own server, needs the sample to register too.
-    failed_seed = [*[True] * 16, False, *[True] * 14]
+    failed_seed = [*[True] * 17, False, *[True] * 14]
     failed_seed_demo = [
         *[True],
-        *[False] * 12,
+        *[False] * 13,
         *[False] * 3,
         *[True],
         *[False] * 7,
         *[False] * 7,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 31
+    assert len(failed_seed) == len(failed_seed_demo) == 32
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -1601,7 +1627,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
     assert [p.reason for p in skipped[12:]] == [
-        *[None] * 20,
+        *[None] * 21,
         snap.NOTHING_LACKS,
         *[None] * 14,
     ]
@@ -4218,6 +4244,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
         ("tool-shift-620", False, "needs tool-choice"),
         # The editor goes on from the choice, and its two others from the editor (m5 §36 D15).
         ("tool-edit", False, "needs tool-choice"),
+        ("tool-edit-cells", False, "needs tool-edit"),
         ("tool-edit-moved", False, "needs tool-edit"),
         ("tool-edit-620", False, "needs tool-edit"),
     ]
@@ -7214,10 +7241,10 @@ def test_the_choice_states_say_the_names_and_the_lines_the_page_does(snap) -> No
     assert snap.TOOL_BAND_UM != tool_page.WALL_MARGIN_UM
     # The choice states follow the mosaic on the scan server's, each goes on from the one before,
     # and the shift view's two (m5 §37 D9) come after them, each from the choice, then the
-    # editor's three (m5 §36 D15).
-    assert snap.TOOL_SCAN_STATES[-7:-5] == snap.TOOL_CHOICE_STATES
-    assert snap.TOOL_SCAN_STATES[-5:-3] == snap.TOOL_SHIFT_STATES
-    assert snap.TOOL_SCAN_STATES[-3:] == snap.TOOL_EDIT_STATES
+    # editor's four (m5 §36 D15, §41 D11).
+    assert snap.TOOL_SCAN_STATES[-8:-6] == snap.TOOL_CHOICE_STATES
+    assert snap.TOOL_SCAN_STATES[-6:-4] == snap.TOOL_SHIFT_STATES
+    assert snap.TOOL_SCAN_STATES[-4:] == snap.TOOL_EDIT_STATES
     assert snap.TOOL_NEEDS["tool-choice"] == "tool-well-mosaic"
     assert snap.TOOL_NEEDS["tool-choice-band"] == "tool-choice"
 
@@ -7388,9 +7415,15 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
         "time line",
         "light line",
         "40x frame",
+        # The row under the frame (m5 §41 D10).
+        snap.TOOL_EDIT_CELLS_BUTTON,
+        snap.TOOL_EDIT_ACCEPT_BUTTON,
+        "cells line",
     ]
     assert snap.TOOL_SHORT_STATES.count("tool-edit-620") == 1
     assert snap.TOOL_ACTIONS["tool-edit"] is snap._act_tool_edit
+    assert snap.TOOL_ACTIONS["tool-edit-cells"] is snap._act_tool_edit_cells
+    assert snap.TOOL_AFTER_ACTIONS["tool-edit-cells"] is snap._after_tool_choice
     assert snap.TOOL_ACTIONS["tool-edit-moved"] is snap._act_tool_edit_moved
     assert snap.TOOL_ACTIONS["tool-edit-620"] is snap._act_tool_edit_620
     assert snap.TOOL_AFTER_ACTIONS["tool-edit-620"] is snap._after_tool_shift_620
@@ -7664,6 +7697,164 @@ def test_an_arrow_that_moves_by_another_step_than_the_one_picked_is_a_failure(
 
     with pytest.raises(snap.ChainFailedError, match="50 um"):
         snap._act_tool_edit_moved(page, _fake_stand())
+
+
+#: Two boxes over a frame 128 um wide and 96 um high: ``(left, right, top, bottom, text)``.
+_TWO_BOXES = [
+    [10.0, 40.0, 10.0, 40.0, "single 0.93"],
+    [70.0, 100.0, 50.0, 80.0, "doublet 0.71"],
+]
+
+
+class _CellsEditorPage(_EditorPage):
+    """The editor with its cells row, as ``tool-edit-cells``'s walk sees it.
+
+    Fields ``boxed`` have two boxes, the others none. ``c`` toggles the cells mode, ``v`` accepts,
+    a click in the mode changes a cell (two clicks, two changes) and a key that changes the field
+    drops them. ``click_moves`` makes a click in the mode move the field, which the page refuses;
+    ``words`` replaces the line's counts, for a model that gives no classes.
+    """
+
+    def __init__(
+        self,
+        *,
+        boxed: tuple[int, ...] = (2,),
+        click_moves: bool = False,
+        words: str = "",
+    ) -> None:
+        super().__init__(n=14, extent=(128.0, 96.0, 512.0))
+        self.k = 1
+        self.boxed = boxed
+        self.click_moves = click_moves
+        self.words = words
+        self.mode = False
+        self.changes = 0
+        self.accepted = False
+        self.point = (0.0, 0.0)
+        self.clicked: list[tuple[float, float]] = []
+
+    def _boxes(self) -> list[list[Any]]:
+        return _TWO_BOXES if self.k in self.boxed and not self.words else []
+
+    def _line(self) -> str:
+        if self.words:
+            return self.words
+        count = len(self._boxes())
+        parts = [f"{count} cells (the model's, 0.02 s after the image)"]
+        if self.changes:
+            parts.append(f"{self.changes} changed by you")
+        parts.append("checked" if self.accepted else "not checked")
+        if self.mode:
+            parts.append(
+                "A click on a cell changes its class; off every cell it adds one"
+            )
+        return "; ".join(parts)
+
+    def _apply(self, key: str) -> None:
+        if key == "c":
+            self.mode = not self.mode
+        elif key == "v":
+            self.accepted = True
+        else:
+            super()._apply(key)
+            self.changes, self.accepted = 0, False
+
+    def _tap(self, x: float, y: float) -> None:
+        if not self.mode or self.click_moves:
+            super()._tap(x, y)
+            return
+        self.order.append(f"tap:{x:g},{y:g}")
+        self.clicked.append(self.point)
+        self.changes += 1
+        self.accepted = False
+
+    def locator(self, selector: str) -> MagicMock:
+        found = super().locator(selector)
+        found.all_inner_texts.return_value = [self._line()]
+        return found
+
+    def evaluate(self, script: str, arg: list[Any]) -> Any:
+        if 'get_column("left")' in script:
+            return self._boxes()
+        if len(arg) == 3:
+            self.point = (arg[1], arg[2])
+        return super().evaluate(script, arg)
+
+
+def test_the_cells_state_walks_to_a_field_with_cells_and_corrects_it_without_moving_it(
+    snap,
+) -> None:
+    # m5 §41 D11: N until a frame has boxes (field 2 here), C, a click on a box, a click off every
+    # box, V, then the mode off so that `tool-edit-moved`'s click recentres as before.
+    page = _CellsEditorPage(boxed=(2,))
+
+    readings = dict(snap._act_tool_edit_cells(page, _fake_stand()))
+
+    assert [step for step in page.order if step.startswith("key:")] == [
+        "key:n",
+        "key:c",
+        "key:v",
+        "key:c",
+    ]
+    assert page.mode is False
+    on_box, off_box = page.clicked
+    assert on_box == (25.0, 25.0)  # the first box's centre
+    x, y = off_box
+    assert not any(
+        left <= x <= right and top <= y <= bottom
+        for left, right, top, bottom, _text in _TWO_BOXES
+    )
+    assert 0.0 < x < 128.0
+    assert 0.0 < y < 96.0
+    assert readings["field walked to"].startswith("B2_r001, field 2 of 14")
+    assert readings["image to boxes in the browser"].endswith(" s")
+    assert "1 changed by you" in readings["after a click on a box"]
+    assert "2 changed by you" in readings["after a click off every box"]
+    assert "; checked;" in readings["after V"]
+    assert "A click on a cell" not in readings["mode off"]
+    assert readings["boxes"] == "single 0.93, doublet 0.71"
+    assert readings["title after the clicks"].startswith("unchanged: B2_r001")
+    assert readings["cells line"].startswith("2 cells")
+
+
+def test_a_click_in_the_cells_mode_that_moves_the_field_is_a_failure_of_the_walk(
+    snap,
+) -> None:
+    # The mode's promise is that no click moves the field (m5 §41 D4): a browser is where a click
+    # that reaches the move handler would show (FM-161).
+    page = _CellsEditorPage(boxed=(2,), click_moves=True)
+    clock = iter(range(0, 10**6, 5))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(snap.time, "monotonic", lambda: float(next(clock)))
+        with pytest.raises(snap.ChainFailedError):
+            snap._act_tool_edit_cells(page, _fake_stand())
+
+
+@pytest.mark.parametrize(
+    ("page", "words"),
+    [
+        (
+            _CellsEditorPage(words="No classes: the model server is not there"),
+            "not there",
+        ),
+        (_CellsEditorPage(boxed=()), "no cell was found on 6 fields"),
+    ],
+    ids=["no-classes", "no-cells"],
+)
+def test_the_cells_state_says_why_it_has_no_boxes(
+    snap, page: _CellsEditorPage, words: str
+) -> None:
+    with pytest.raises(snap.ChainFailedError, match=words):
+        snap._act_tool_edit_cells(page, _fake_stand())
+
+
+def test_a_point_off_every_box_is_refused_when_the_boxes_cover_the_frame(snap) -> None:
+    covering = [(-1.0, 129.0, -1.0, 97.0, "single")]
+
+    with pytest.raises(snap.ChainFailedError, match="lies on a box"):
+        snap._off_every_box(covering, 128.0, 96.0)
+    assert snap._off_every_box([], 128.0, 96.0) == (128.0 / 20, 96.0 / 20)
 
 
 def _group_page(snap: Any, **groups: Any) -> Any:

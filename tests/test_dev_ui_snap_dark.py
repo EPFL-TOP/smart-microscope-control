@@ -226,19 +226,55 @@ def test_the_checks_probes_read_a_40x_frame_of_the_walks_glass_with_room_over_th
     assert min(ratios) >= 2 * MIN_PEAK_RATIO, ratios
 
 
-def test_serving_runs_the_cli_with_the_arguments_after_the_glass_is_smoothed(
+def test_serving_runs_the_cli_with_the_arguments_after_the_glass_and_the_model_server(
     dark: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import smc.cli
 
     order: list[object] = []
     monkeypatch.setattr(dark, "smooth_glass", lambda: order.append("glass"))
+    monkeypatch.setattr(dark, "fake_cell_models", lambda: order.append("models"))
     monkeypatch.setattr(smc.cli, "main", lambda: order.append(tuple(sys.argv)))
     monkeypatch.setattr(sys, "argv", list(sys.argv))
 
     assert dark.serve(["ui", "plate", "--port", "5006"]) == 0
 
-    assert order == ["glass", ("smc", "ui", "plate", "--port", "5006")]
+    assert order == ["glass", "models", ("smc", "ui", "plate", "--port", "5006")]
+
+
+def test_the_served_cell_model_is_answered_by_a_fake_server_in_this_process(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §41 D11: the walk of the cells needs a model server and no torch. The real client asks
+    # the address in ``SMC_MODEL_SERVER`` and opens it with ``served.open_wire``: a shim that left
+    # either alone would show ``No classes: ...`` only at the next /ui-check, ten minutes in.
+    import numpy as np
+
+    from smc.inference import served
+    from smc.plugins.cells.plugin import CellsParams, resolve_model
+    from smc.testing import DarkCellsDetector
+
+    monkeypatch.setenv(served.SERVER_ENV, "")  # both put back at the end
+    monkeypatch.setattr(served, "open_wire", served.open_wire)
+
+    dark.fake_cell_models()
+
+    resolved = resolve_model(
+        CellsParams.model_validate({}),
+        frame_shape_px=(512, 512),
+        frame_um_per_px=0.25,
+    )
+    rows, cols = np.ogrid[:512, :512]
+    # Noisy glass: the blob detector finds nothing on a frame with no noise at all.
+    glass = np.random.default_rng(0).integers(880, 920, size=(512, 512))
+    frame = glass.astype(np.uint16)
+    frame[(rows - 128) ** 2 + (cols - 128) ** 2 <= 24**2] = 100
+    frame[(rows - 360) ** 2 + (cols - 300) ** 2 <= 24**2] = 100
+
+    found = resolved.detector.detect(frame)
+
+    assert tuple(resolved.detector.classes) == tuple(DarkCellsDetector().classes)
+    assert len(found) == 2
 
 
 def test_the_command_line_picks_serve_or_seed_and_refuses_anything_else(
