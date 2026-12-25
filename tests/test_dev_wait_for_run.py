@@ -533,6 +533,9 @@ def test_develop_carries_the_measured_suite_time_with_its_date() -> None:
     assert "873 s to 1042 s" in develop
     assert "1101 s" in develop
     assert "2026-12-24" in develop
+    # What the way the tests are shared out changed, beside the time without it (#1189).
+    assert "267 s" in develop
+    assert "1021 s" in develop
 
 
 def test_develop_says_how_to_tell_a_slow_suite_from_a_dead_one() -> None:

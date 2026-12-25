@@ -98,9 +98,13 @@ jobs:
       # `-m 'not hardware'` of addopts (FM-192). Two steps, not two commands in
       # one `run:`: on a Windows runner a multi-line `run:` reports only the
       # exit code of its last command.
+      # `--dist worksteal`: xdist's default hands out blocks of tests in the order of
+      # the files. The slow walks are neighbours, so one worker played them alone at the
+      # end while the others idled: on 2026-12-24 the Windows step took 76 min for 38
+      # min of tests per worker (#1189). The nightly, in order, keeps the other order.
       - name: Run tests in parallel
         if: ${{ needs.lint.outputs.serial != 'true' }}
-        run: pytest -n auto -m "not hardware and not wallclock" --junitxml=junit.xml
+        run: pytest -n auto --dist worksteal -m "not hardware and not wallclock" --junitxml=junit.xml
       - name: Run the wall-clock tests in order
         if: ${{ !cancelled() && needs.lint.outputs.serial != 'true' }}
         run: pytest -m "wallclock and not hardware" --junitxml=junit-wallclock.xml

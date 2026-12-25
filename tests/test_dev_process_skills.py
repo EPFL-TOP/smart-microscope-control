@@ -78,7 +78,7 @@ def test_develop_removes_the_log_of_an_earlier_suite_before_it_starts_the_next()
 ):
     develop = skill("develop")
     remove = develop.index("rm -f pytest-run.txt")
-    start = develop.index("pytest -n auto -q > pytest-run.txt")
+    start = develop.index("pytest -n auto --dist worksteal -q > pytest-run.txt")
     assert remove < start
 
 
