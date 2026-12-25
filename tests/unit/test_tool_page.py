@@ -6796,6 +6796,95 @@ def test_a_key_while_a_visit_goes_is_dropped_and_said(
     assert page.current_mark() is None
 
 
+def _held_goto_point(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> tuple[threading.Event, threading.Event]:
+    """``goto-point`` as installed, its XY move held until released: ``(entered, release)``."""
+    installed = EntryPoint(
+        name="goto-point",
+        value="smc.plugins.goto_point:GotoPointPlugin",
+        group=GROUP,
+    )
+    monkeypatch.setattr(
+        page.session,
+        "_entry_points",
+        [*(page.session._entry_points or []), installed],
+    )
+    stage = page.session._stand().require(XYStage)
+    move = stage.move_to_um
+    entered, release = threading.Event(), threading.Event()
+
+    def held(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(WAIT_S), "the test never released the move"
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "move_to_um", held)
+    return entered, release
+
+
+def _tick_the_proposal(view: ToolView, plan: ScanPlanResult) -> None:
+    """The card of ``B2_2``, the one proposal of ``THREE_MARKS``, ticked in the browser."""
+    card = next(c for c in view.sheet.objects if c[1].label.startswith("B2_2"))
+    card[1].value = True
+
+
+def _click_an_empty_field(view: ToolView, plan: ScanPlanResult) -> None:
+    field = _field(plan, "B2_0003")
+    _tap_mosaic(view, field.x_um, field.y_um)
+
+
+def _click_off_every_mark_with_drive(view: ToolView, plan: ScanPlanResult) -> None:
+    view.drive_toggle.value = True
+    _click_an_empty_field(view, plan)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    ("press", "said"),
+    [
+        (_tick_the_proposal, "goto-point is running: mark when it ends"),
+        (_click_an_empty_field, "goto-point is running: mark when it ends"),
+        (_click_off_every_mark_with_drive, DRIVE_ON),
+    ],
+    ids=["a-cards-tick", "a-click", "a-click-with-drive"],
+)
+def test_what_a_press_says_while_a_drive_goes_goes_when_the_drive_ends_done(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    press: Callable[[ToolView, ScanPlanResult], None],
+    said: str,
+) -> None:
+    # The press comes before the stage arrives: its refusal is that drive's, and a done drive
+    # leaves the line saying where the stage is, not that a drive still runs (D69).
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    entered, release = _held_goto_point(page, monkeypatch)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+        assert view.mark_note.object == "Going to B2_1"
+
+        press(view, plan)
+
+        assert view.mark_note.object == said
+        view.tick()
+        assert view.mark_note.object == said
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert view.mark_note.object == "B2_1: 1 of 3, to image"
+    assert _ticks(page) == {"B3_1": True, "B2_2": False, "B2_1": True}
+
+    # A tick made after the drive keeps its own words.
+    _tick_the_proposal(view, plan)
+    view.tick()
+    assert view.mark_note.object == "B2_2 will be imaged"
+
+
 @pytest.mark.parametrize("key", sorted(MARK_KEYS))
 def test_the_marks_keys_do_nothing_off_the_marks_screen(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch, key: str

@@ -1495,7 +1495,8 @@ class ToolView:
         self.mark_note = _prose()
         #: The last action's words on the status line (D69), ``""`` when the line says where
         #: the stage is; ``_mark_words_of_the_drive`` says they are a drive's own (*Going to*,
-        #: *Still going to*), which a drive that ends ``done`` takes away.
+        #: *Still going to*, a refusal said while it goes), which a drive that ends ``done``
+        #: takes away.
         self._mark_words = ""
         self._mark_words_of_the_drive = False
         self.marks_screen = pn.Column(
@@ -2817,15 +2818,21 @@ class ToolView:
         closed stand: ``goto_mark`` raises the session's words) is the guard's line and leaves
         Drive armed: the operator clicks the mark again. A drive that starts is followed to its
         end (``_follow_drive``): the line then says where the stage is, or why the mark was
-        not reached. The marks are read again on the server for both (FM-169).
+        not reached. The marks are read again on the server for both (FM-169). A line said
+        while a drive goes (the refusal of a click, ``_say_mark``) is that drive's and goes
+        with it.
         """
+        going = self._drive_goes()
         if not self.drive_toggle.value:
-            self._say_mark(self.page.click_mark(well, x_um, y_um, radius_um=radius_um))
+            self._say_mark(
+                self.page.click_mark(well, x_um, y_um, radius_um=radius_um),
+                of_the_drive=going,
+            )
             self.tick()
             return
         mark = mark_near(self.page.marks(), well, x_um, y_um, radius_um)
         if mark is None:
-            self._say_mark(DRIVE_ON)
+            self._say_mark(DRIVE_ON, of_the_drive=going)
             return
         self.page.visit_mark(mark.name)
         self.drive_toggle.value = False
@@ -2884,6 +2891,14 @@ class ToolView:
         self._say_mark(BUSY.format(name=name), of_the_drive=True)
         return True
 
+    def _drive_goes(self) -> bool:
+        """Whether a drive to a mark goes, read before a press that acts on the marks: what it says meanwhile is that drive's (``_say_mark``).
+
+        Read before the act and not after it, so that a drive that ends in between leaves a
+        refusal the line drops, never one that stays. No device is read (FM-70).
+        """
+        return self.page.session.running == GOTO_POINT
+
     def _visit(self, name: str) -> None:
         """Take the stage to the mark ``name`` and show its well: Next, Previous and a card's *Go to* (timelapse D52, D53).
 
@@ -2905,9 +2920,11 @@ class ToolView:
 
         The session reads the marks again and refuses a mark that is gone (FM-169); the sheet is
         built again from the document at the next draw whatever the line says, so that a box
-        the browser flipped for a refused tick is put back.
+        the browser flipped for a refused tick is put back. While a drive goes the refusal is
+        that drive's words and goes with it (timelapse §4.6 D69).
         """
-        self._say_mark(self.page.tick_mark(name, ticked))
+        going = self._drive_goes()
+        self._say_mark(self.page.tick_mark(name, ticked), of_the_drive=going)
         self._sheet_key = None
         self.tick()
 
@@ -2954,8 +2971,9 @@ class ToolView:
     def _say_mark(self, words: str, *, of_the_drive: bool = False) -> None:
         """Keep the last action's words on the marks screen's one status line (timelapse §4.6 D69); ``""`` lets it say where the stage is again.
 
-        ``of_the_drive`` marks *Going to* and *Still going to*, which the line drops once
-        nothing runs: a drive that ended done leaves the line saying where the stage is.
+        ``of_the_drive`` marks *Going to*, *Still going to* and what a press said while a
+        drive went (a tick's or a click's refusal), which the line drops once nothing runs: a
+        drive that ended done leaves the line saying where the stage is.
         """
         self._mark_words = words
         self._mark_words_of_the_drive = of_the_drive

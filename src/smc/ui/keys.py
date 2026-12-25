@@ -13,9 +13,12 @@ box does not end the keyboard review. Bokeh's widgets live in shadow roots, so t
 in lower case, so ``Shift`` + ``z`` is ``z``. Only the arrows and ``PageUp``/``PageDown`` have
 their default action prevented (the page would scroll under the editor), and a letter taken
 from a ``SELECT``: the browser would jump to the option that starts with it (a plate of 384
-wells has rows ``N`` and ``P``). A key held down sends once: its repeats (``event.repeat``,
-the system's typematic rate, which a lagging remote desktop triggers on a tap) would each
-delete, add or move again once the field before is shown.
+wells has rows ``N`` and ``P``). That is every focused ``SELECT`` of the page (the recipe,
+plate and condenser lists too) on every screen, one where the server does nothing with the key
+included: typing a listed letter there no longer jumps to an option (D68 gives letters to smc;
+the arrows and the open list still choose). A key held down sends once: its repeats
+(``event.repeat``, the system's typematic rate, which a lagging remote desktop triggers on a
+tap) would each delete, add or move again once the field before is shown.
 
 The message is data from the browser and is validated before any callback sees it
 (FM-125): a malformed one, or a key not in the list, is dropped.
