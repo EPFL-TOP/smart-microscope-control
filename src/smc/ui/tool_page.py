@@ -132,6 +132,7 @@ from smc.ui.field_editor import (
     LIVE_FRAME_CLICK,
     LIVE_LABEL,
     LIVE_TITLE,
+    NO_FIELDS_EDIT,
     NOT_AT_THE_FIELDS,
     NUDGE_STEPS_UM,
     OFF_FIELD,
@@ -3462,6 +3463,9 @@ class ToolView:
         route = self._edit_route()
         if state.screen != "choice" or route is None or not route.positions:
             self._warn(NOT_AT_THE_FIELDS)
+            return
+        if FIELDS_EDIT not in self.page.session.registry().plugins:
+            self._warn(NO_FIELDS_EDIT)
             return
         well = self._choice_well
         first = next((p for p in route.positions if p.well == well), route.positions[0])

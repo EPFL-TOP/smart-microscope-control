@@ -80,6 +80,7 @@ __all__ = [
     "NOT_IN_THE_WELL",
     "NOT_REACHED",
     "NOT_THERE",
+    "NO_FIELDS_EDIT",
     "NO_FIELD_LEFT",
     "NO_PROBLEM",
     "NO_SHIFT_LINE",
@@ -201,6 +202,13 @@ NOT_AT_THE_FIELDS: Final = (
     "The fields are looked at only at the recipe's question of the fields"
 )
 DRY_RUN_NO_WALK: Final = "The fields are not looked at in a dry run: nothing moves"
+#: Said when the walk is pressed, not at *Save*: an operator who edits for an hour and learns
+#: there that the list cannot be written has lost the hour (FM-112).
+NO_FIELDS_EDIT: Final = (
+    "The fields cannot be saved: the plugin fields-edit is not loaded (smc run --list "
+    "says why). If smc was updated without reinstalling, run pip install -e . in the "
+    "smc folder, then start the tool again"
+)
 NOTHING_TO_UNDO: Final = "No edit of the fields to undo"
 NOTHING_TO_REDO: Final = "No edit of the fields to redo"
 #: A name the list no longer holds (another tab deleted it, an undo removed it).

@@ -337,9 +337,13 @@ def _recipe_profile() -> Profile:
 
 
 def _closed_page(
-    tmp_path: Path, profile: Profile, *, dry_run: bool = False
+    tmp_path: Path,
+    profile: Profile,
+    *,
+    dry_run: bool = False,
+    fields_edit: bool = True,
 ) -> Iterator[PlatePage]:
-    """A closed page over a fake stand of ``profile``, with the two test plugins; the fixtures' body."""
+    """A closed page over a fake stand of ``profile``, with the two test plugins and, unless ``fields_edit`` is off, ``fields-edit`` (the walk to the fields checks that it is registered); the fixtures' body."""
     opened: list[Microscope] = []
 
     def opener() -> Microscope:
@@ -357,6 +361,17 @@ def _closed_page(
         entry_points=[
             EntryPoint(name="slow", value=f"{__name__}:Slow", group=GROUP),
             EntryPoint(name="still", value=f"{__name__}:Still", group=GROUP),
+            *(
+                [
+                    EntryPoint(
+                        name="fields-edit",
+                        value="smc.plugins.fields_edit.plugin:FieldsEditPlugin",
+                        group=GROUP,
+                    )
+                ]
+                if fields_edit
+                else []
+            ),
         ],
     )
     try:
@@ -372,6 +387,12 @@ def _closed_page(
 def page(tmp_path: Path) -> Iterator[PlatePage]:
     """A closed page over a fake stand whose profile names what both recipes need of it: the tool has its button (m5 §35)."""
     yield from _closed_page(tmp_path, _recipe_profile())
+
+
+@pytest.fixture
+def unreinstalled_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """``page`` of an smc pulled without a reinstall: ``fields-edit`` is not registered."""
+    yield from _closed_page(tmp_path, _recipe_profile(), fields_edit=False)
 
 
 @pytest.fixture
@@ -9527,7 +9548,7 @@ def test_the_working_panel_says_the_stand_does_not_move_of_an_offline_activity_o
 ) -> None:
     # D103, D104: the claim is made from the plugin's own ``offline`` attribute, and of no
     # other activity: a scan drives the stand, and a tool smc does not know may.
-    assert page.session.offline_tools() == frozenset({"still"})
+    assert page.session.offline_tools() == frozenset({"still", "fields-edit"})
     say = _scan_status(page, monkeypatch)
     view = shown(page)
 
@@ -10337,6 +10358,22 @@ def _picture_click(view: ToolView, x_um: float, y_um: float) -> tuple[float, flo
     canvas, flips, _well = view._edit_map_of
     row, col = drawn_point(canvas, flips, x_um, y_um)
     return col * canvas.um_per_px, row * canvas.um_per_px
+
+
+def test_without_fields_edit_the_editor_does_not_open_and_nothing_moves(
+    unreinstalled_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import NO_FIELDS_EDIT
+
+    view, _seed = _the_choice(unreinstalled_page, monkeypatch)
+    calls = _calls(unreinstalled_page, monkeypatch)
+
+    view.walk_button.clicks += 1
+
+    assert view.message.object == NO_FIELDS_EDIT
+    assert calls == []
+    assert not view.edit_column.visible
+    assert view.choice_column.visible
 
 
 def test_a_key_or_a_click_in_the_editor_reads_no_stand_before_it_asks(
