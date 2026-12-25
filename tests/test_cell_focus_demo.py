@@ -35,6 +35,7 @@ from smc.hardware.errors import (
     AutofocusUnsupportedError,
     HardwareError,
     MicroscopeHaltedError,
+    MotionStoppedError,
     SafetyRefusedError,
 )
 from smc.hardware.profile import Profile
@@ -453,12 +454,15 @@ _STILL_ON = (
 )
 
 
-def _unread(error: str) -> str:
-    return (
-        "whether the periodic mode of the autofocus is off could not be read "
-        f"({error}): another program may have switched it on; the sweep's Z moves "
-        "switch off one that reads on"
-    )
+#: The same for a read that failed, before the sweep and after it.
+_UNREAD_BEFORE = (
+    "whether another program had switched the autofocus's periodic mode on could not "
+    "be read ({error}): check it before imaging"
+)
+_UNREAD_AFTER = (
+    "another program had switched the autofocus's periodic mode on, and whether it is "
+    "off now could not be read ({error}): check it before imaging"
+)
 
 
 @pytest.fixture
@@ -534,9 +538,16 @@ class _UnreadableMode(_Autofocus):
         return on
 
 
-@pytest.mark.parametrize("at", [(1,), (2,)], ids=["before", "after"])
+@pytest.mark.parametrize(
+    ("at", "line"),
+    [((1,), _UNREAD_BEFORE), ((2,), _UNREAD_AFTER)],
+    ids=["before", "after"],
+)
 def test_focus_on_cells_says_a_periodic_mode_it_could_not_read(
-    open_stand: Callable[..., Microscope], run_doc: Path, at: tuple[int, ...]
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    at: tuple[int, ...],
+    line: str,
 ) -> None:
     """An unknown is said as unknown, with the read's error; the sweep's result is kept (FM-19)."""
     stand = open_stand()
@@ -546,20 +557,24 @@ def test_focus_on_cells_says_a_periodic_mode_it_could_not_read(
     result = _result(_run(stand, run_doc))
 
     assert result.sweep.outcome == "peak"
-    assert result.assumed == (_unread("HardwareError: DF2 did not answer"),)
+    assert result.assumed == (line.format(error="HardwareError: DF2 did not answer"),)
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [MicroscopeHaltedError(), MotionStoppedError("the stage was stopped")],
+    ids=["halt", "motion-stopped"],
+)
 def test_a_halt_from_the_read_of_the_periodic_mode_passes(
-    open_stand: Callable[..., Microscope], run_doc: Path
+    open_stand: Callable[..., Microscope], run_doc: Path, fault: Exception
 ) -> None:
-    """A halt is not an unknown periodic mode (FM-64), and nothing moves after it."""
+    """A halt or a stop is not an unknown periodic mode (FM-64), and nothing moves after it."""
     stand = open_stand()
-    fault = MicroscopeHaltedError()
     stand.override(Autofocus, _UnreadableMode(fault, at=(1,)))
     z = _Z(stand.require(ZStage))
     stand.override(ZStage, z)
 
-    with pytest.raises(MicroscopeHaltedError) as raised:
+    with pytest.raises(type(fault)) as raised:
         _run(stand, run_doc)
 
     assert raised.value is fault

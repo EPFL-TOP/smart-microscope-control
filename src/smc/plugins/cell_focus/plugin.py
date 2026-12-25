@@ -367,7 +367,7 @@ class FocusOnCellsPlugin:
             # One that read on is read again: the line says what the stand says
             # now, not what the interlock was meant to do (FM-155).
             after = _periodic_mode(af) if periodic is True else periodic
-            assumed.append(_periodic_mode_line(after))
+            assumed.append(_periodic_mode_line(after, read_on=periodic is True))
 
         return CellFocusResult(
             folder=folder,
@@ -442,18 +442,21 @@ def _periodic_mode(af: Autofocus | None) -> bool | str:
     return unread
 
 
-def _periodic_mode_line(after: bool | str) -> str:
+def _periodic_mode_line(after: bool | str, *, read_on: bool) -> str:
     """The ``assumed`` line for a periodic mode that read on before the sweep, or could not be read.
 
     ``after`` is what ``_periodic_mode`` read once the sweep was done, or the
-    error of the read before it.
+    error of the read before it; ``read_on``, whether that first read said on:
+    a fact the line keeps when the second read fails.
     """
     if isinstance(after, str):
-        return (
-            "whether the periodic mode of the autofocus is off could not be read "
-            f"({after}): another program may have switched it on; the sweep's Z moves "
-            "switch off one that reads on"
+        unknown = (
+            "another program had switched the autofocus's periodic mode on, and "
+            "whether it is off now"
+            if read_on
+            else "whether another program had switched the autofocus's periodic mode on"
         )
+        return f"{unknown} could not be read ({after}): check it before imaging"
     if after:
         return (
             "the autofocus's periodic mode, which another program switched on, still "

@@ -89,8 +89,9 @@ that mode before the sweep, and `assumed` says what became of it:
 - `the autofocus's periodic mode, which another program had switched on, was switched off
   during the focus sweep; smc does not switch it on again`;
 - `… still reads on after the focus sweep: switch it off before imaging`;
-- `whether the periodic mode of the autofocus is off could not be read (…): …` when a read
-  failed.
+- `… could not be read (…): check it before imaging` when a read failed, before the sweep
+  (`whether another program had switched … on`) or after it (`another program had switched
+  … on, and whether it is off now`).
 
 A dry run sends nothing, so it switches nothing off and says nothing of the mode.
 
