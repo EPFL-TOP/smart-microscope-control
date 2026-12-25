@@ -7261,6 +7261,7 @@ def _write_route(
     band_um: float = WALL_MARGIN_UM,
     started: datetime = STARTED,
     took_s: float = TOOK_S,
+    params: dict[str, Any] | None = None,
 ) -> None:
     """The ``route`` record of a choice: ``done`` with its result, or ``stopped``, ``failed`` or ``running`` with none."""
     write_stage(
@@ -7277,7 +7278,9 @@ def _write_route(
             profile=Profile.demo().microscope.name,
             dry_run=False,
             smc_version="0",
-            params={"wall_margin_um": band_um, "selector": "low-mag-survey"},
+            params={"wall_margin_um": band_um, "selector": "low-mag-survey"}
+            if params is None
+            else params,
             result=result.model_dump(mode="json")
             if result is not None and status is StageStatus.done
             else None,
@@ -10450,6 +10453,81 @@ def test_the_problems_line_counts_and_names_and_does_not_block_save(
     assert line.startswith("3 overlaps and 0 fields outside"), line
     assert "A1_r000 and A1_a001" in line
     assert not view.edit_save_button.disabled
+
+
+def _editing_with_params(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]
+) -> ToolView:
+    """The editor opened on a choice whose ``route`` record holds ``params``."""
+    view, seed = _the_choice(page, monkeypatch)
+    _write_route(page, _route_of(seed, CHOICE_STOPS), params=params)
+    update(view)
+    _calls(page, monkeypatch)
+    monkeypatch.setattr(page, "field_visit", lambda: _visit_of("A1_r000"))
+    view.walk_button.clicks += 1
+    return view
+
+
+def test_the_editor_judges_the_band_the_proposal_was_made_with(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.run import FieldEdit
+
+    bands: dict[str, float] = {}
+    real_map, real_outline = tool_page.map_layers, tool_page.outline_of
+
+    def map_layers(*args: Any, band_um: float, **kwargs: Any) -> Any:
+        bands["map"] = band_um
+        return real_map(*args, band_um=band_um, **kwargs)
+
+    def outline_of(geometry: Any, *, margin_um: float) -> Any:
+        bands["allowed"] = margin_um
+        return real_outline(geometry, margin_um=margin_um)
+
+    monkeypatch.setattr(tool_page, "map_layers", map_layers)
+    monkeypatch.setattr(tool_page, "outline_of", outline_of)
+    # A record that names no band: route's own default, 0, which fields-edit judges with.
+    # The choice screen's ``band_of`` reads the stand's 800 um of the same record.
+    view = _editing_with_params(page, monkeypatch, {"selector": "low-mag-survey"})
+    geometry = view._choice_scan_of().geometry["A1"]  # type: ignore[union-attr]
+    near_the_wall = (
+        geometry.center_um[0] + geometry.size_um[0] / 2.0 - 400.0,
+        geometry.center_um[1],
+    )
+    _field_edits(
+        page,
+        FieldEdit(
+            kind="add",
+            name="A1_a001",
+            well="A1",
+            utc=STARTED + timedelta(hours=1),
+            to_um=near_the_wall,
+            after="A1_r000",
+        ),
+    )
+    update(view)
+    _the_frame(page, monkeypatch, 1)
+    view.frame_tick()
+
+    assert "A1_a001" not in view.edit_problems_line.object
+    assert bands == {"map": 0.0, "allowed": 0.0}
+
+
+def test_the_excluded_centre_of_the_proposal_reaches_the_problems_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _editing_with_params(
+        page,
+        monkeypatch,
+        {
+            "wall_margin_um": 0.0,
+            "exclude_centre_um": 3000.0,
+            "selector": "low-mag-survey",
+        },
+    )
+
+    # A2's one field overlaps nothing: it is named only for lying in the excluded centre.
+    assert "A2_r002" in view.edit_problems_line.object
 
 
 def test_save_is_refused_when_the_edits_changed_since_the_tab_drew(

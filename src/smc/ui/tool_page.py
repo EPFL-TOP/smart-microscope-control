@@ -3889,7 +3889,7 @@ class ToolView:
         geometry = None if scan is None else scan.geometry.get(visit.well)
         good = self._route_good
         edge = (
-            outline_of(geometry, margin_um=good.band_um)
+            outline_of(geometry, margin_um=self._edit_bounds[0])
             if geometry is not None and good is not None
             else []
         )
@@ -3962,7 +3962,9 @@ class ToolView:
         problems = field_problems(
             route,
             {w: g for w, g in scan.geometry.items()},
-            band_um=good.band_um if good is not None else 0.0,
+            # The band and the excluded centre fields-edit judges with at Save (D7): the
+            # choice screen's own ``band_of`` reads 800 um of a record that names none.
+            band_um=self._edit_bounds[0],
             exclude_centre_um=self._edit_bounds[1],
         )
         _say(self.edit_problems_line, problems_line(problems))
@@ -4054,7 +4056,7 @@ class ToolView:
             route,
             problems,
             well=well,
-            band_um=good.band_um,
+            band_um=self._edit_bounds[0],
             current=None if visit is None else visit.name,
             stage_um=stage,
         )
