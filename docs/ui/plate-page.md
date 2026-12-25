@@ -1766,7 +1766,10 @@ Observer 7: `Autofocus.can_engage()` is `False`), there is nothing to switch on:
 on** is disabled, and the note under the controls says `autofocus: the autofocus holds focus
 one shot at a time, so there is nothing to switch on`. A click that reaches the page all the
 same is refused with that text and starts nothing (`smc autofocus engage` exits 1 and adds
-what to use instead: `smc z move`, or by hand). **Autofocus off** stays available: it
+what to use instead: `smc z move`, or by hand). The page holds the stand, so a refusal it
+shows names its own controls instead of a command: `focus with the Z buttons, or by hand`,
+and, for a scan refused by that periodic mode, `press Autofocus off on the bench`.
+**Autofocus off** stays available: it
 switches off a periodic mode that another program switched on. The strip's `autofocus` field
 may then read `autofocus locked` (that mode is on), which is no lock to keep: the notes that
 advise locking the autofocus again (after *Measure the time*, and before a scan that wants a

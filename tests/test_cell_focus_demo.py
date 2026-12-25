@@ -33,6 +33,7 @@ from smc.hardware.capabilities import (
 )
 from smc.hardware.errors import (
     AutofocusUnsupportedError,
+    HardwareError,
     MicroscopeHaltedError,
     SafetyRefusedError,
 )
@@ -44,6 +45,9 @@ from smc.plugins.cell_focus.plugin import FocusOnCellsParams, FocusOnCellsPlugin
 from smc.plugins.slots import CellFocusResult
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.run.files import temporary_path
+from smc.testing import fake_mtb as fake_mtb_module
+from smc.testing.fake_mtb import FakeMTB
+from smc.testing.fixtures import demo_zeiss_toml
 
 pytestmark = pytest.mark.demo
 
@@ -419,17 +423,12 @@ def test_relock_false_leaves_it_off_at_the_best_plane(
     assert result.assumed == ("the autofocus was left off, at the best plane",)
 
 
-@pytest.mark.parametrize("engaged", [False, True], ids=["off", "periodic-mode-on"])
 def test_focus_on_cells_on_a_one_shot_autofocus_reports_none_and_never_relocks(
-    open_stand: Callable[..., Microscope], run_doc: Path, engaged: bool
+    open_stand: Callable[..., Microscope], run_doc: Path
 ) -> None:
-    """DF2 holds focus one shot at a time: it is no lock to switch off or to take again (m4 §11.9 D3).
-
-    A periodic mode that another program left on is not refused here: the Z
-    interlock suspends it at each move of the sweep (m4 §11.6).
-    """
+    """DF2 holds focus one shot at a time: it is no lock to switch off or to take again (m4 §11.9 D3)."""
     stand = open_stand()
-    af = _Autofocus(engaged=engaged, locked=engaged, can_engage=False)
+    af = _Autofocus(engaged=False, locked=False, can_engage=False)
     stand.override(Autofocus, af)
 
     result = _result(_run(stand, run_doc))
@@ -439,8 +438,132 @@ def test_focus_on_cells_on_a_one_shot_autofocus_reports_none_and_never_relocks(
     assert result.pfs_offset is None
     assert result.relocked is None
     assert result.assumed == ()
-    # Not read, not switched off, not engaged: it is no lock for this tool.
-    assert af.calls == []
+    # Read once for a periodic mode another program left on; not switched off, not engaged.
+    assert af.calls == ["is_engaged"]
+
+
+#: What ``assumed`` says of a periodic mode that was on before the sweep, words pinned (#1115).
+_SWITCHED_OFF = (
+    "the autofocus's periodic mode, which another program had switched on, was switched "
+    "off during the focus sweep; smc does not switch it on again"
+)
+_STILL_ON = (
+    "the autofocus's periodic mode, which another program switched on, still reads on "
+    "after the focus sweep: switch it off before imaging"
+)
+
+
+def _unread(error: str) -> str:
+    return (
+        "whether the periodic mode of the autofocus is off could not be read "
+        f"({error}): another program may have switched it on; the sweep's Z moves "
+        "switch off one that reads on"
+    )
+
+
+@pytest.fixture
+def zeiss_demo(
+    mm_available: bool, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Microscope, FakeMTB]]:
+    """``demo-zeiss`` with the ``FakeMTB`` that serves it: DF2 and the real Z interlock."""
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    made: list[FakeMTB] = []
+
+    class Recorded(FakeMTB):
+        def __init__(self, **kwargs: float) -> None:
+            super().__init__(**kwargs)
+            made.append(self)
+
+    # ``fake_mtb_session`` builds its fake from this module's name at call time.
+    monkeypatch.setattr(fake_mtb_module, "FakeMTB", Recorded)
+    stand = Microscope.open(Profile.load(demo_zeiss_toml()))
+    try:
+        yield stand, made[0]
+    finally:
+        stand.close()
+
+
+@pytest.mark.parametrize("left_on", [True, False], ids=["left-on", "left-off"])
+def test_focus_on_cells_says_the_periodic_mode_it_switched_off(
+    zeiss_demo: tuple[Microscope, FakeMTB], run_doc: Path, left_on: bool
+) -> None:
+    """Another MTB client's periodic mode is switched off by the Z interlock during the sweep, and said (#1115)."""
+    stand, fake = zeiss_demo
+    # After the open, whose initialisation switches it off.
+    fake.stabilizer.periodic_on = left_on
+
+    result = _result(_run(stand, run_doc))
+
+    stopped = [c for c in fake.calls if c[1] == "stop_periodic"]
+    assert result.assumed == ((_SWITCHED_OFF,) if left_on else ())
+    assert result.autofocus == "none"
+    assert fake.stabilizer.periodic_on is False
+    assert bool(stopped) is left_on
+
+
+def test_focus_on_cells_says_a_periodic_mode_that_reads_on_after_the_sweep(
+    open_stand: Callable[..., Microscope], run_doc: Path
+) -> None:
+    """The line says what the read after the sweep found, never what was meant to happen (FM-155).
+
+    This autofocus has no Z interlock, so nothing switches its mode off.
+    """
+    stand = open_stand()
+    af = _Autofocus(engaged=True, locked=True, can_engage=False)
+    stand.override(Autofocus, af)
+
+    result = _result(_run(stand, run_doc))
+
+    assert result.assumed == (_STILL_ON,)
+    assert af.calls == ["is_engaged", "is_engaged"]
+
+
+class _UnreadableMode(_Autofocus):
+    """A one-shot autofocus whose periodic mode cannot be read at the reads named, counted from 1."""
+
+    def __init__(self, fault: Exception, *, at: tuple[int, ...]) -> None:
+        super().__init__(engaged=True, locked=True, can_engage=False)
+        self._fault = fault
+        self._at = at
+
+    def is_engaged(self) -> bool:
+        on = super().is_engaged()
+        if len(self.calls) in self._at:
+            raise self._fault
+        return on
+
+
+@pytest.mark.parametrize("at", [(1,), (2,)], ids=["before", "after"])
+def test_focus_on_cells_says_a_periodic_mode_it_could_not_read(
+    open_stand: Callable[..., Microscope], run_doc: Path, at: tuple[int, ...]
+) -> None:
+    """An unknown is said as unknown, with the read's error; the sweep's result is kept (FM-19)."""
+    stand = open_stand()
+    af = _UnreadableMode(HardwareError("DF2 did not answer\nand a trace"), at=at)
+    stand.override(Autofocus, af)
+
+    result = _result(_run(stand, run_doc))
+
+    assert result.sweep.outcome == "peak"
+    assert result.assumed == (_unread("HardwareError: DF2 did not answer"),)
+
+
+def test_a_halt_from_the_read_of_the_periodic_mode_passes(
+    open_stand: Callable[..., Microscope], run_doc: Path
+) -> None:
+    """A halt is not an unknown periodic mode (FM-64), and nothing moves after it."""
+    stand = open_stand()
+    fault = MicroscopeHaltedError()
+    stand.override(Autofocus, _UnreadableMode(fault, at=(1,)))
+    z = _Z(stand.require(ZStage))
+    stand.override(ZStage, z)
+
+    with pytest.raises(MicroscopeHaltedError) as raised:
+        _run(stand, run_doc)
+
+    assert raised.value is fault
+    assert z.moves == []
 
 
 def test_a_relock_that_does_not_lock_is_said_and_not_a_failure(

@@ -12,7 +12,8 @@ kept as a TIFF with its Z, so a run at a stand is a stack that
   limits. A refusal moves nothing and writes nothing.
 * **The autofocus is off for the sweep** (D1), switched off explicitly and
   read back, and locked again at the end only when the run ends normally and
-  ``relock`` asks for it.
+  ``relock`` asks for it. An autofocus that holds focus one shot at a time is
+  never used; a periodic mode another program left on is said in ``assumed``.
 * **A failure keeps the frames** (each is written as it is taken) and says
   where the sweep ended, whether the autofocus was left off, and that Z was
   left where it stopped. Nothing moves to put something back (FM-88), and a
@@ -241,6 +242,9 @@ class FocusOnCellsPlugin:
                 assumed=tuple(assumed),
             )
 
+        # Before the first move: the Z interlock switches off a periodic mode that
+        # reads on, so a read after it would find it off (#1115).
+        periodic = _periodic_mode(af)
         written: list[str] = []
         plane_no = 0
 
@@ -359,6 +363,12 @@ class FocusOnCellsPlugin:
             else:
                 assumed.append(f"the autofocus was left off, {at}")
 
+        if periodic is not False:
+            # One that read on is read again: the line says what the stand says
+            # now, not what the interlock was meant to do (FM-155).
+            after = _periodic_mode(af) if periodic is True else periodic
+            assumed.append(_periodic_mode_line(after))
+
         return CellFocusResult(
             folder=folder,
             objective=objective,
@@ -394,7 +404,8 @@ def _check_autofocus(
     An autofocus that cannot engage (DF2 holds focus one shot at a time) is none
     for the sweep, answered before any read: it is never used and never relocked.
     A periodic mode that another program left on is not refused here: the Z
-    interlock suspends it at each of the sweep's moves (m4 §11.6, §11.9 D3).
+    interlock suspends it at each of the sweep's moves (m4 §11.6, §11.9 D3),
+    and ``_periodic_mode`` reads it so that the result can say so.
     """
     if af is None or not af.can_engage():
         return False, "none", None
@@ -407,6 +418,51 @@ def _check_autofocus(
             "it off to sweep around the Z where it is",
         )
     return True, "locked", af.offset_native()
+
+
+def _periodic_mode(af: Autofocus | None) -> bool | str:
+    """Whether the periodic mode of an autofocus that cannot engage reads on, or why it could not be read.
+
+    ``is_engaged()`` of such an autofocus is its periodic mode, which smc never
+    switches on (m4 §11.6): one that reads on is another program's. ``False``
+    for any other autofocus: one that engages is the run's own to switch off,
+    and the run says that itself. A read that fails is unknown, returned as its
+    text (FM-19); the sweep's own moves read the mode again. A halt or a stop
+    passes (FM-64).
+    """
+    if af is None or af.can_engage():
+        return False
+    try:
+        return af.is_engaged()
+    except (MicroscopeHaltedError, MotionStoppedError):
+        raise
+    except HardwareError as exc:
+        unread = _one_line(exc)
+    # Returned outside the handler (FM-98).
+    return unread
+
+
+def _periodic_mode_line(after: bool | str) -> str:
+    """The ``assumed`` line for a periodic mode that read on before the sweep, or could not be read.
+
+    ``after`` is what ``_periodic_mode`` read once the sweep was done, or the
+    error of the read before it.
+    """
+    if isinstance(after, str):
+        return (
+            "whether the periodic mode of the autofocus is off could not be read "
+            f"({after}): another program may have switched it on; the sweep's Z moves "
+            "switch off one that reads on"
+        )
+    if after:
+        return (
+            "the autofocus's periodic mode, which another program switched on, still "
+            "reads on after the focus sweep: switch it off before imaging"
+        )
+    return (
+        "the autofocus's periodic mode, which another program had switched on, was "
+        "switched off during the focus sweep; smc does not switch it on again"
+    )
 
 
 def _relock(af: Autofocus) -> tuple[bool, str | None]:
