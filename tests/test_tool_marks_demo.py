@@ -39,6 +39,7 @@ from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
 from smc.recipes.shape import MARKS_ASK
 from smc.run import Mark, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
+from smc.ui.marks import FIRST_STEP
 from smc.ui.plate_page import plate_drawing
 from smc.ui.tool import LABEL_CONNECT, LABEL_MARKED
 from smc.ui.tool_page import ToolView
@@ -169,7 +170,7 @@ def test_marks_in_two_wells_survive_a_restart_of_the_page(
     assert marks[0].z_um == _frame_z(page, b2_field)
     assert marks[1].z_um == _frame_z(page, b3_field)
     view.tick()
-    assert view.marks_line.object == "B3: B3_1"
+    assert _cards(view) == ["B2_1", "B3_1"]
     assert view.image_view.spots_source.data["text"] == ["B3_1"]
     assert not view.button.disabled
     assert view.button.label == LABEL_MARKED
@@ -195,7 +196,8 @@ def test_marks_in_two_wells_survive_a_restart_of_the_page(
     _show_well(view, "B2")
     view.tick()
     assert view.image_view.spots_source.data["text"] == ["B2_1"]
-    assert view.marks_line.object == "B2: B2_1"
+    assert _cards(view) == ["B2_1", "B3_1"]
+    assert view.mark_note.object == FIRST_STEP
     # A new mark in B2 is the next number, and the document holds all three.
     _tap_field(view, "B2", dx_um=-200.0, dy_um=150.0)
     assert [m.name for m in RunDocument.load(run_doc).marks] == ["B2_1", "B3_1", "B2_2"]
@@ -231,6 +233,55 @@ def test_a_drive_to_a_mark_ends_with_the_stage_at_its_x_y_z(
     assert result["z_um"] == pytest.approx(mark.z_um, abs=0.5)
     # The drive moved nothing of the marks.
     assert page.marks() == (mark,)
+
+
+def test_the_keys_walk_the_marks_and_a_done_drive_says_no_assumed_words(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # The stand's outcome of a drive with the autofocus engaged ends with what was assumed
+    # ("assumed: ..."); the marks screen says where the stage is instead (timelapse §4.6 D69).
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    _to_the_marks(view)
+    _show_well(view, "B2")
+    _tap_field(view, "B2", dx_um=30.0, dy_um=-20.0)
+    _show_well(view, "B3")
+    _tap_field(view, "B3")
+    view.tick()
+    b2, _b3 = page.marks()
+
+    _key(view, "n")
+    assert "assumed:" in (page.status().outcome or "")
+    assert view.mark_note.object == "B2_1: 1 of 2, to image"
+    _key(view, "n")
+    assert view._mosaic_well == "B3"
+    assert view.mark_note.object == "B3_1: 2 of 2, to image"
+    _key(view, "d")
+    assert [(m.name, m.ticked) for m in page.marks()] == [
+        ("B2_1", True),
+        ("B3_1", False),
+    ]
+    _key(view, "p")
+    assert view.message.object == ""
+    record = RunDocument.load(page.run_doc).stages["goto-point"]
+    assert record.status is StageStatus.done, record.error
+    assert record.result is not None
+    assert record.result["x_um"] == pytest.approx(b2.x_um, abs=1.0)
+    assert record.result["y_um"] == pytest.approx(b2.y_um, abs=1.0)
+    assert record.result["z_um"] == pytest.approx(b2.z_um, abs=0.5)
+
+
+def _key(view: ToolView, key: str) -> None:
+    """The browser's message for one key, then the drive it may start waited out and drawn."""
+    view.keys._handle_msg({"key": key, "shift": False})
+    assert view.page.join(WAIT_S), "goto-point did not end"
+    view.tick()
+
+
+def _cards(view: ToolView) -> list[str]:
+    """The marks' names in the sheet's order, read from each card's checkbox label."""
+    return [card[1].label.removesuffix(": image it") for card in view.sheet.objects]
 
 
 def _tap_at(view: ToolView, mark: Mark) -> bool:

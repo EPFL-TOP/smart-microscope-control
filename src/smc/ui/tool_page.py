@@ -98,7 +98,7 @@ from smc.recipes.plate_to_timelapse import (
 )
 from smc.recipes.times import smc_seconds, wells_answered
 from smc.run import Mark, RunDocument, StageRecord, StageStatus, ordered_marks
-from smc.run.document import AskText, RecipeEvent, RecipeTimeline
+from smc.run.document import AskText, RecipeEvent, RecipeTimeline, well_sort_key
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.field_editor import (
     ADD_LABEL,
@@ -161,6 +161,7 @@ from smc.ui.guide import (
     files_html,
     pace_left_s,
     run_file_line,
+    tool_title,
     well_label,
     well_under,
 )
@@ -185,7 +186,19 @@ from smc.ui.look import (
     TRANSITION,
     WARNING,
 )
-from smc.ui.marks import MARK_RADIUS_PX, THUMB_PX, mark_near, neighbour, thumbnail
+from smc.ui.marks import (
+    FIRST_STEP,
+    MARK_KEYS,
+    MARK_KEYS_LINE,
+    MARK_RADIUS_PX,
+    NO_MARK_TO_VISIT,
+    THUMB_PX,
+    drive_end_words,
+    mark_near,
+    mark_standing_line,
+    neighbour,
+    thumbnail,
+)
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
     FOLDER_SAME,
@@ -261,10 +274,12 @@ from smc.ui.well_choice import (
     BAND_COLOUR,
     BAND_STEP_UM,
     CELL_COLOUR,
+    CHOICE_KEYS_LINE,
     CHOICE_LAYERS,
     FIELD_COLOUR,
     MAX_BAND_UM,
     ROUTE_COLOUR,
+    WELL_KEYS,
     WellChoice,
     band_of,
     band_rings,
@@ -304,16 +319,13 @@ __all__ = [
     "FOCUS_AGAIN_LABEL",
     "FOCUS_AGAIN_NAME",
     "LAST_MARK",
-    "MARKS_HINT",
-    "MARK_AT",
     "MARK_UNTICKED_COLOUR",
     "MOSAIC_TITLE",
-    "NEXT_LABEL",
     "NEXT_NAME",
-    "PREVIOUS_LABEL",
     "PREVIOUS_NAME",
     "RIGHT_VIEWS",
     "SHEET_NAME",
+    "SHEET_STYLES",
     "TICKED_LINE",
     "WALK_BUTTON_NAME",
     "ToolView",
@@ -512,31 +524,28 @@ MOSAIC_FIELD_TITLE = (
 )
 MOSAIC_NO_FIELD = "no field under the click"
 
-#: The marks screen (timelapse D27, D49): the hint under the button, the Drive toggle, what a tap
-#: off every mark says while Drive is armed, the list of the shown well's marks, and the
-#: colour of a mark's circle on the mosaic (light on the mosaic's greys), cyan for an object
-#: to image and amber (D53) for one that is not ticked.
-MARKS_HINT = "Tick the objects to image: a click on the mosaic adds one, a click on a circle removes it."
+#: The marks screen (timelapse D27, D49): the Drive toggle, what a tap off every mark says
+#: while Drive is armed, and the colour of a mark's circle on the mosaic (light on the mosaic's
+#: greys), cyan for an object to image and amber (D53) for one that is not ticked.
 DRIVE_LABEL = "Drive (a click on a mark moves the stage there)"
 DRIVE_ON = "Drive is on: click a mark to go to it"
-MARKS_LIST = "{well}: {names}"
-MARKS_NONE = "{well}: no mark yet"
 GOING_TO_MARK = "Going to {name}"
+#: The activity of a drive to a mark (``PlatePage.goto_mark``), whose title the drive's
+#: outcome starts with.
+GOTO_POINT: Final = "goto-point"
+#: How the session's refusal of a change of the marks ends (``StandSession._write_marks``):
+#: words that promise an end, which the marks screen's line drops once nothing runs (D69).
+_MARK_WHEN_IT_ENDS: Final = ": mark when it ends"
 MARK_SPOT_COLOUR = "#00c8ff"
 MARK_UNTICKED_COLOUR = "#ffb000"
-#: The visits (D52): the two buttons, the line that says where the stage is among the marks
-#: (``state`` is ``MARK_TO_IMAGE`` or ``MARK_NOT_TO_IMAGE``), what an end of the list says
-#: (the buttons do not wrap), and what Next says when no mark exists.
-PREVIOUS_LABEL = "Previous"
-NEXT_LABEL = "Next"
-MARK_TO_IMAGE = "to image"
-MARK_NOT_TO_IMAGE = "not to image"
-MARK_AT = "{name}: {i} of {n}, {state}"
+#: The visits (D52): what an end of the list says (*Previous* and *Next* do not wrap). Their
+#: labels are the field editor's, which name the keys (timelapse §4.6 D65); the status line's
+#: other words are ``smc.ui.marks``'.
 FIRST_MARK = "{name} is the first one"
 LAST_MARK = "{name} is the last one"
-NO_MARK_TO_VISIT = "no object to go to yet: click the mosaic to add one"
-#: The sheet of cards under the mosaic (D53): the line over it, a card's checkbox and button,
-#: and what a card says when its well has no picture. The classes are what ``/ui-check`` finds.
+#: The sheet of cards in the left column (D53, §4.6 D64): the line over it, a card's checkbox
+#: and button, and what a card says when its well has no picture. The classes are what
+#: ``/ui-check`` finds.
 TICKED_LINE = "{k} of {n} ticked: the time-lapse images them in this order"
 CARD_TICK = "{name}: image it"
 CARD_GO = "Go to {name}"
@@ -546,15 +555,17 @@ NEXT_NAME = "smc-tool-next"
 SHEET_NAME = "smc-tool-sheet"
 CARD_NAME = "smc-card"
 CURRENT_CARD_NAME = "smc-current"
-#: The cards' width is the thumbnail's and a margin; the sheet scrolls past this height, so that
-#: forty-eight cards do not push the page down (D53).
+#: The cards' width is the thumbnail's and a margin.
 CARD_WIDTH_PX = THUMB_PX + 30
-SHEET_MAX_HEIGHT_PX = 300
-#: How much shorter the picture's box is on the marks screen, so that the line over the sheet
-#: and the first row of cards (a thumbnail, a box and a button, 210 px) start inside the window
-#: at 1280 x 800 instead of under it (``ImageView.make_room_for_sheet``, D53, measured by
-#: ``/ui-check``'s ``tool-marks``, #1068).
-SHEET_ROOM_PX = 260
+#: The sheet scrolls on its own, so that forty-eight cards do not push the page down (D53), and
+#: takes what the window leaves under the marks screen's controls, 250 px at least (timelapse
+#: §4.6 D64). Set whole and never changed (FM-161, FM-337). Panel's ``max_height`` with
+#: ``scroll`` bounds nothing: it resolves to ``min(300px, 100%)`` (measured: 2150 px of 48
+#: cards), so the bound is in the style.
+SHEET_STYLES: Final = {
+    "max-height": "max(250px, calc(100vh - 380px))",
+    "overflow-y": "auto",
+}
 
 #: The choice screen (m5 §34, #947). The left column is ``CHOICE_LEFT_PX`` wide, a column of its
 #: own shown in place of the screens' (§34.2 D9): the right half takes the rest of the window.
@@ -733,6 +744,17 @@ def _say(pane: TextPane, text: str) -> None:
     """Put ``text`` on a line made by ``_prose``, as words, and take no height while it is empty."""
     pane.object = text
     pane.visible = bool(text)
+
+
+def _set_options(select: Any, options: tuple[tuple[str, str], ...]) -> None:
+    """Write a select's ``(label, value)`` options so that the browser gets them whatever changed.
+
+    Param takes a dict whose keys only changed places for no change, so Panel would send
+    nothing and the browser would keep the old order (timelapse §4.6 D70: the marks screen's
+    plate order over the scan's), while ``N`` and ``P`` walk the server's (FM-161).
+    """
+    select.options = dict(options)
+    select.param.trigger("options")
 
 
 #: The chip's CSS name and its width (the longest words, ``smc is waiting for you``, at 1em bold),
@@ -1452,32 +1474,43 @@ class ToolView:
         )
         self.condenser_line = _prose()
         self.condenser_line.visible = False
-        # The marks screen's rows (timelapse D27): Drive, per tab (FM-151) and disarmed after
-        # each drive; the shown well's marks; the last click's outcome.
+        # The marks screen's rows (timelapse D27, §4.6 D65, D69): Drive (per tab, FM-151, and
+        # disarmed after each drive) with Previous and Next on one row, the keys, and the one
+        # status line.
         self.drive_toggle = pn.widgets.Toggle(label=DRIVE_LABEL, value=False)
         # The visits (timelapse D52): Next and Previous take the stage to the mark after or
         # before the current one, in the order the sheet shows and the time-lapse images in.
         self.previous_button = pn.widgets.Button(
-            label=PREVIOUS_LABEL, width=110, css_classes=[PREVIOUS_NAME]
+            label=EDIT_PREVIOUS_LABEL, width=110, css_classes=[PREVIOUS_NAME]
         )
         self.next_button = pn.widgets.Button(
-            label=NEXT_LABEL, width=110, css_classes=[NEXT_NAME]
+            label=EDIT_NEXT_LABEL, width=110, css_classes=[NEXT_NAME]
         )
-        self.visit_row = pn.Row(self.previous_button, self.next_button)
-        self.mark_at_line = _prose()
-        self.marks_line = _prose()
-        self.mark_note = _prose()
-        self.marks_screen = pn.Column(
+        # One row at the stand's 1280 px; a narrower window wraps it, rather than the
+        # column hiding *Next* under the picture.
+        self.visit_row = pn.Row(
             self.drive_toggle,
+            self.previous_button,
+            self.next_button,
+            styles={"flex-wrap": "wrap"},
+        )
+        self.mark_keys_line = _prose(MARK_KEYS_LINE)
+        self.mark_note = _prose()
+        #: The last action's words on the status line (D69), ``""`` when the line says where
+        #: the stage is; ``_mark_words_of_the_drive`` says they go once nothing runs (*Going
+        #: to*, *Still going to*, a refusal that says ``mark when it ends``).
+        self._mark_words = ""
+        self._mark_words_of_the_drive = False
+        self.marks_screen = pn.Column(
             self.visit_row,
-            self.mark_at_line,
-            self.marks_line,
+            self.mark_keys_line,
             self.mark_note,
             sizing_mode="stretch_width",
             visible=False,
         )
-        # The sheet (D53): one card of a thumbnail, a checkbox and a button per mark, in the
-        # order of the visits, under the well's mosaic. It scrolls: a plate may hold 48.
+        # The sheet (D53, §4.6 D64): one card of a thumbnail, a checkbox and a button per mark,
+        # in the order of the visits, in the left column under the marks screen's controls. It
+        # scrolls on its own: a plate may hold 48.
         self.ticked_line = _prose()
         self.sheet = pn.FlexBox(
             css_classes=[SHEET_NAME], flex_wrap="wrap", sizing_mode="stretch_width"
@@ -1486,8 +1519,7 @@ class ToolView:
             self.ticked_line,
             self.sheet,
             sizing_mode="stretch_width",
-            max_height=SHEET_MAX_HEIGHT_PX,
-            scroll=True,
+            styles=SHEET_STYLES,
             visible=False,
         )
 
@@ -1596,7 +1628,6 @@ class ToolView:
             fit_window_below_px=FRAME_BELOW_PX,
             range_padding=0.0,
             room_below_px=SHIFT_ROOM_BELOW_PX,
-            sheet_room_px=SHEET_ROOM_PX,
         )
         self.image_view.clear(NO_FRAME_YET)
         # The strip is under the enlarged image, so the enlarged bar has a STOP of its own
@@ -1746,6 +1777,10 @@ class ToolView:
         self.band_line = _prose()
         self.choice_line = _prose()
         self.shift_line = _prose()
+        #: ``N`` and ``P`` go through the wells of the select (timelapse §4.6 D67), said while
+        #: there are two of them and the select is shown.
+        self.choice_keys_line = _prose(CHOICE_KEYS_LINE)
+        self.choice_keys_line.visible = False
         # The field editor at the 40x (m5 §36): a mode of the choice screen, its own column shown in
         # place of the choice's, the 40x frame on the right half and the well's picture on top.
         self.walk_button = pn.widgets.Button(
@@ -1764,6 +1799,7 @@ class ToolView:
             self.band_line,
             self.choice_line,
             self.shift_line,
+            self.choice_keys_line,
             width=CHOICE_LEFT_PX,
             visible=False,
         )
@@ -1996,9 +2032,11 @@ class ToolView:
             self.plate_screen,
             self.ended_screen,
             self.done_screen,
-            # Above the maps, which stay last (D24): Drive and the list stay in the stand's
-            # 620 px window, where the maps take what is left under them.
+            # Above the maps, which stay last (D24): Drive and the sheet stay in the stand's
+            # 620 px window, where the maps take what is left under them (§4.6 D64: the sheet
+            # is here, so that nothing but Live is under the mosaic).
             self.marks_screen,
+            self.sheet_box,
             self.maps,
             sizing_mode="stretch_width",
         )
@@ -2018,7 +2056,6 @@ class ToolView:
                 below=[
                     self.controls,
                     self.arrows,
-                    self.sheet_box,
                     self.choice_below,
                 ],
             ),
@@ -2782,24 +2819,21 @@ class ToolView:
         moves nothing and says so. A drive that is refused (Live goes, another activity, a
         closed stand: ``goto_mark`` raises the session's words) is the guard's line and leaves
         Drive armed: the operator clicks the mark again. A drive that starts is followed to its
-        end, whose line (done, stopped, failed and why) replaces *Going to* (``_follow_drive``).
-        The marks are read again on the server for both (FM-169).
+        end (``_follow_drive``): the line then says where the stage is, or why the mark was
+        not reached. The marks are read again on the server for both (FM-169).
         """
         if not self.drive_toggle.value:
-            _say(
-                self.mark_note,
-                self.page.click_mark(well, x_um, y_um, radius_um=radius_um),
-            )
+            self._say_mark(self.page.click_mark(well, x_um, y_um, radius_um=radius_um))
             self.tick()
             return
         mark = mark_near(self.page.marks(), well, x_um, y_um, radius_um)
         if mark is None:
-            _say(self.mark_note, DRIVE_ON)
+            self._say_mark(DRIVE_ON)
             return
         self.page.visit_mark(mark.name)
         self.drive_toggle.value = False
         self._driving = mark.name
-        _say(self.mark_note, GOING_TO_MARK.format(name=mark.name))
+        self._say_mark(GOING_TO_MARK.format(name=mark.name), of_the_drive=True)
         self.tick()
 
     def on_mark_step(self, step: Literal[-1, 1]) -> None:
@@ -2809,10 +2843,13 @@ class ToolView:
         document's now, and the current mark is the page's. At an end nothing moves and the
         line says which end it is; with no mark at all it says there is none. A visit the
         guard refuses (Live goes, another activity, a closed stand) is the page's line, and
-        the current mark does not change (``PlatePage.visit_mark``).
+        the current mark does not change (``PlatePage.visit_mark``). While a drive goes,
+        nothing is queued and the line says so (``_say_still_going``).
         """
-        _status, _timeline, state = self._read()
-        if state.screen != "marks":
+        if self._shown == "marks" and self._say_unreadable():
+            return
+        status, _timeline, state = self._read()
+        if state.screen != "marks" or self._say_still_going(status):
             return
         order = [m.name for m in ordered_marks(self.page.marks())]
         current = self.page.current_mark()
@@ -2821,10 +2858,34 @@ class ToolView:
             self._visit(target)
             return
         if not order:
-            _say(self.mark_note, NO_MARK_TO_VISIT)
+            self._say_mark(NO_MARK_TO_VISIT)
         else:
             words = FIRST_MARK if step < 0 else LAST_MARK
-            _say(self.mark_note, words.format(name=current))
+            self._say_mark(words.format(name=current))
+
+    def _say_unreadable(self) -> bool:
+        """Whether the run document cannot be read, said on the marks screen's status line or else the warning line.
+
+        An unreadable document reads as an empty one, whose screen is the plate's: a key or a
+        button of the screen the tab shows would be dropped with no word, and the operator
+        would believe it was taken (FM-24, FM-229).
+        """
+        _doc, unreadable = self.page.session.document()
+        if unreadable is None:
+            return False
+        if self._shown == "marks":
+            self._say_mark(_unreadable_line(unreadable))
+        else:
+            self._warn(_unreadable_line(unreadable))
+        return True
+
+    def _say_still_going(self, status: PageStatus) -> bool:
+        """Whether a drive to a mark goes, whoever started it, and the line says so: a key or a button that comes meanwhile is dropped, not queued (timelapse §4.6 D66, m5 §36 D9)."""
+        if status.running != GOTO_POINT:
+            return False
+        name = self.page.current_mark() or self._driving or "the mark"
+        self._say_mark(BUSY.format(name=name), of_the_drive=True)
+        return True
 
     def _visit(self, name: str) -> None:
         """Take the stage to the mark ``name`` and show its well: Next, Previous and a card's *Go to* (timelapse D52, D53).
@@ -2839,7 +2900,7 @@ class ToolView:
         self.page.visit_mark(name)
         self._driving = name
         self._pick_well(mark.well)
-        _say(self.mark_note, GOING_TO_MARK.format(name=name))
+        self._say_mark(GOING_TO_MARK.format(name=name), of_the_drive=True)
         self.tick()
 
     def _on_card_tick(self, name: str, ticked: bool) -> None:
@@ -2849,22 +2910,102 @@ class ToolView:
         built again from the document at the next draw whatever the line says, so that a box
         the browser flipped for a refused tick is put back.
         """
-        _say(self.mark_note, self.page.tick_mark(name, ticked))
+        self._say_mark(self.page.tick_mark(name, ticked))
         self._sheet_key = None
         self.tick()
 
+    def _on_mark_key(self, action: str) -> None:
+        """An action of ``MARK_KEYS`` on the marks screen (timelapse §4.6 D66).
+
+        ``leave`` is never dropped: no mark is current any more, Drive goes off and nothing
+        moves. ``next`` and ``previous`` are the buttons'. ``keep`` and ``drop`` tick and
+        untick the current mark and do not go on to the next one, and never remove a mark;
+        with none current they write nothing and say to press ``N``.
+        """
+        if action == "leave":
+            self.page.clear_current_mark()
+            self.drive_toggle.value = False
+            self._say_mark("")
+            self.tick()
+            return
+        if action in ("next", "previous"):
+            self.on_mark_step(1 if action == "next" else -1)
+            return
+        if self._say_still_going(self.page.status()):
+            return
+        current = self.page.current_mark()
+        if current is None or current not in {m.name for m in self.page.marks()}:
+            self._say_mark(FIRST_STEP)
+            return
+        self._on_card_tick(current, action == "keep")
+
+    def _on_well_key(self, press: KeyPress) -> None:
+        """``N`` or ``P`` on the choice screen with the editor closed: the next or previous well of the well select, in its order (timelapse §4.6 D67).
+
+        At an end nothing changes, as the editor's ``N`` at its last field. In *The shift*,
+        whose well select is hidden, a key would change a well nobody sees: it does nothing.
+        """
+        action = WELL_KEYS.get(press.key)
+        if action is None or self._shift_view:
+            return
+        step: Literal[-1, 1] = 1 if action == "next" else -1
+        wells = [well for _label, well in self._choice_options]
+        target = neighbour(wells, self._choice_well, step)
+        if target is not None:
+            self.on_choice_well(target)
+
+    def _say_mark(self, words: str, *, of_the_drive: bool = False) -> None:
+        """Keep the last action's words on the marks screen's one status line (timelapse §4.6 D69); ``""`` lets it say where the stage is again.
+
+        ``of_the_drive`` marks *Going to* and *Still going to*, which the line drops once
+        nothing runs: a drive that ended done leaves the line saying where the stage is. A
+        refusal that says ``mark when it ends`` (a tick or a click while an activity goes) is
+        dropped the same way, known by its own words and not by a status read, which an
+        activity that ends during the press would get wrong.
+        """
+        self._mark_words = words
+        self._mark_words_of_the_drive = of_the_drive or words.endswith(
+            _MARK_WHEN_IT_ENDS
+        )
+        self._draw_mark_line()
+
+    def _draw_mark_line(self) -> None:
+        """The marks screen's one line: the last action's words, else where the stage is among the marks (D69)."""
+        text = self._mark_words or mark_standing_line(
+            self._view_marks(), self.page.current_mark()
+        )
+        if self.mark_note.object != text or self.mark_note.visible != bool(text):
+            _say(self.mark_note, text)
+
+    def _follow_mark_line(self, status: PageStatus, state: ToolState) -> None:
+        """``_draw_mark_line`` for a tick on the marks screen: a drive's own words go once nothing runs."""
+        if state.screen != "marks":
+            return
+        if self._mark_words_of_the_drive and status.running is None:
+            self._mark_words, self._mark_words_of_the_drive = "", False
+        self._draw_mark_line()
+
+    def _forget_the_mark_line(self) -> None:
+        """No action's words and no drive followed: a new document, or the screen left (D69)."""
+        self._driving = None
+        self._mark_words = ""
+        self._mark_words_of_the_drive = False
+        _say(self.mark_note, "")
+
     def _follow_drive(self, status: PageStatus) -> None:
-        """Say how a drive to a mark ended, on the marks screen's line, at the first tick that finds it over (timelapse D27).
+        """Say why a drive to a mark did not get there, on the marks screen's line, at the first tick that finds it over (timelapse D27, §4.6 D69).
 
         The marks screen draws no outcome of the strip's, and a drive that failed after it
         started (a soft limit, an autofocus that stays on, a STOP) would leave *Going to* for
-        a stage that did not go there. The line is the run's own outcome, said once.
+        a stage that did not go there. A drive that ended done says nothing: the line then
+        says where the stage is (``drive_end_words``). Said once.
         """
         if self._driving is None or status.running is not None:
             return
-        self._driving = None
-        if status.outcome:
-            _say(self.mark_note, status.outcome)
+        name, self._driving = self._driving, None
+        words = drive_end_words(name, status.outcome, title=tool_title(GOTO_POINT))
+        if words:
+            self._say_mark(words)
 
     def _radius_um(self, picture: WellPicture) -> float:
         """``MARK_RADIUS_PX`` screen pixels in the picture's micrometres, at the zoom the browser shows (timelapse D27).
@@ -2973,6 +3114,10 @@ class ToolView:
             ended = mosaics.ended()
             wells = mosaics.wells()
             imaging = mosaics.imaging()
+            if state.screen == "marks":
+                # The plate's order, the sheet's and *Next*'s (D51, timelapse §4.6 D70): the
+                # builder's is the scan's, B3 before B2.
+                wells = tuple(sorted(wells, key=well_sort_key))
             if mosaics.run_id != self._mosaic_run:
                 self._mosaic_run = mosaics.run_id
                 self._mosaic_chosen = False
@@ -3001,6 +3146,10 @@ class ToolView:
             )
             if self._right != wanted:
                 self._show_right(wanted)
+        if state.screen == "marks" and wells and not self._mosaic_chosen:
+            # The sheet starts at the plate's first well, and so does the picture until the
+            # operator chooses a well (D70), over the zoom's or the one the scan ended on.
+            self._mosaic_well = wells[0]
         halves = state.screen in ("focus", "going", "marks")
         offered = halves and ended is not None and (ended == "running" or bool(wells))
         self.right_view.visible = offered and state.screen != "marks"
@@ -3033,7 +3182,7 @@ class ToolView:
         try:
             if options != self._mosaic_options:
                 self._mosaic_options = options
-                self.mosaic_well.options = dict(options)
+                _set_options(self.mosaic_well, options)
             if self._mosaic_well is not None and (
                 self.mosaic_well.value != self._mosaic_well
                 and self._mosaic_well in wells
@@ -3225,7 +3374,11 @@ class ToolView:
             width=CHOICE_LEFT_PX,
             visible=False,
         )
-        self.keys = KeyListener(keys=list(EDIT_KEYS))
+        # One listener a view (m5 §36 D9): the keys of the editor, of the marks screen and of
+        # the choice's wells; the server acts by the screen it reads (``on_key``).
+        self.keys = KeyListener(
+            keys=list(dict.fromkeys([*EDIT_KEYS, *MARK_KEYS, *WELL_KEYS]))
+        )
         self.keys.on_key(self._guarded(self.on_key))
         self.walk_button.on_click(self._guarded(lambda event: self.on_walk()))
         self.back_button.on_click(self._guarded(lambda event: self.on_back()))
@@ -3287,11 +3440,27 @@ class ToolView:
             self._warn(status.outcome)
 
     def on_key(self, press: KeyPress) -> None:
-        """A key of D9's table: its action, in the editor only (D9)."""
-        action = EDIT_KEYS.get(press.key)
-        if action is None or not (self._editing and self._shown == "choice"):
+        """A key, by the screen: the editor's table in the editor, the wells' on the choice screen, the marks' on the marks screen (m5 §36.2 D9, timelapse §4.6 D66, D67).
+
+        Outside the editor the screen is read again on the server (FM-169): a tab whose screen
+        changed under it acts on what is there now, and a key of another screen's table does
+        nothing.
+        """
+        if self._editing and self._shown == "choice":
+            action = EDIT_KEYS.get(press.key)
+            if action is not None:
+                self.on_action(action, shift=press.shift)
             return
-        self.on_action(action, shift=press.shift)
+        table = {"choice": WELL_KEYS, "marks": MARK_KEYS}.get(self._shown or "", {})
+        if press.key in table and self._say_unreadable():
+            return
+        _status, _timeline, state = self._read()
+        if state.screen == "choice":
+            self._on_well_key(press)
+        elif state.screen == "marks":
+            mark_action = MARK_KEYS.get(press.key)
+            if mark_action is not None:
+                self._on_mark_key(mark_action)
 
     def on_action(self, action: str, *, shift: bool) -> None:
         """One action of the table, from a key or a button: dropped while a field goes (D9)."""
@@ -3922,7 +4091,7 @@ class ToolView:
         try:
             if options != self._choice_options:
                 self._choice_options = options
-                self.choice_well.options = dict(options)
+                _set_options(self.choice_well, options)
             if (
                 self._choice_well is not None
                 and self.choice_well.value != self._choice_well
@@ -4024,6 +4193,8 @@ class ToolView:
             self.choice_layers.visible = False
         if screen == "choice":
             self._draw_band(status, counts)
+            listed = picture and len(wells) >= 2 and not shift_view
+            _say(self.choice_keys_line, CHOICE_KEYS_LINE if listed else "")
         if screen == "choice" and self._editing:
             # The editor's right half is the 40x frame (m5 §36.2 D1): no select, no toggle of the
             # choice's picture, and the picture is drawn again on the way back.
@@ -4577,9 +4748,7 @@ class ToolView:
         # Drive is a choice made on one plate's marks (timelapse D27), and the sheet is built from
         # one plate's marks and pictures (D53).
         self.drive_toggle.value = False
-        self._driving = None
-        _say(self.mark_note, "")
-        _say(self.mark_at_line, "")
+        self._forget_the_mark_line()
         _say(self.ticked_line, "")
         self._sheet_key = None
         self._thumbs.clear()
@@ -4733,9 +4902,10 @@ class ToolView:
         self._draw_marks(status)
         self._draw_cross(status)
         self._draw_mosaics(state)
-        self._draw_mark_list(state)
         self._draw_sheet(state)
         self._follow_drive(status)
+        # After the drive's end: its words, or the line saying where the stage is (D69).
+        self._follow_mark_line(status, state)
         self._report_the_lock()
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
@@ -4889,14 +5059,12 @@ class ToolView:
         self.maps.visible = halves
         self.marks_screen.visible = screen == "marks"
         self.sheet_box.visible = screen == "marks"
-        self.image_view.make_room_for_sheet(screen == "marks")
+        # The line's words are the marks screen's alone: left, they are not the next visit's.
+        if changed and previous == "marks":
+            self._forget_the_mark_line()
         _say(
             self.focus_line,
-            FOCUS_HINT
-            if screen == "focus" and shows_the_hint(state.ask)
-            else MARKS_HINT
-            if screen == "marks"
-            else "",
+            FOCUS_HINT if screen == "focus" and shows_the_hint(state.ask) else "",
         )
         if asked_anew:
             # The frame the page holds when the question appears is the last field's, or the
@@ -5588,22 +5756,8 @@ class ToolView:
         if self._right == "frames":
             self.image_view.clear(words)
 
-    def _draw_mark_list(self, state: ToolState) -> None:
-        """The marks screen's list: the shown well's marks by name, in the order placed (timelapse D27)."""
-        well = self._mosaic_well
-        if state.screen != "marks" or well is None:
-            _say(self.marks_line, "")
-            return
-        names = [m.name for m in self._view_marks() if m.well == well]
-        _say(
-            self.marks_line,
-            MARKS_LIST.format(well=well, names="  ".join(names))
-            if names
-            else MARKS_NONE.format(well=well),
-        )
-
     def _draw_sheet(self, state: ToolState) -> None:
-        """The sheet of cards and the two lines over the visits, built again only when what they show changed (timelapse D52, D53, FM-145).
+        """The sheet of cards and the line over it, built again only when what they show changed (timelapse D52, D53, FM-145).
 
         What they show is the marks in the order of the visits with their ticks, the current
         mark, the pictures and the flips: the pictures are read once, in memory, and never a
@@ -5641,18 +5795,6 @@ class ToolView:
             TICKED_LINE.format(k=sum(m.ticked for m in marks), n=len(marks))
             if marks
             else "",
-        )
-        at = next((k for k, m in enumerate(marks) if m.name == current), None)
-        _say(
-            self.mark_at_line,
-            ""
-            if at is None
-            else MARK_AT.format(
-                name=marks[at].name,
-                i=at + 1,
-                n=len(marks),
-                state=MARK_TO_IMAGE if marks[at].ticked else MARK_NOT_TO_IMAGE,
-            ),
         )
 
     def _card(

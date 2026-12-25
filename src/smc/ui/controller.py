@@ -2196,6 +2196,10 @@ class PlatePage:
         """
         return self._current_mark
 
+    def clear_current_mark(self) -> None:
+        """Leave the review: no mark is current any more, and nothing moves (timelapse §4.6 D66)."""
+        self._current_mark = None
+
     def visit_mark(self, name: str) -> None:
         """Take the stage to the mark ``name`` and make it the current one: what Next, Previous, a card's *Go to* and Drive's tap do (timelapse D52, D53).
 
