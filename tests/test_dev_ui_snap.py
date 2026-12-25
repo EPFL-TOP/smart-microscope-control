@@ -7320,6 +7320,7 @@ def test_the_shift_states_say_the_names_and_the_lines_the_page_does(snap) -> Non
 def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
     # The script imports nothing of smc at import: its copies of the editor's labels, class names
     # and lines are pinned here (m5 §36 D1, D9, D10, D15, #1074).
+    from smc.plugins.fields_edit.algorithm import FieldProblem
     from smc.ui import field_editor, tool, tool_page
 
     assert snap.TOOL_WALK == field_editor.WALK_LABEL
@@ -7390,8 +7391,15 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
     lines = {
         "field": field_editor.FIELD_LINE.format(name="B2_r003", k=4, n=14, well="B2"),
         "problems": field_editor.NO_PROBLEM,
-        "problems left": field_editor.PROBLEMS_LEFT.format(
-            overlaps=1, outside=0, names="B2_r004 and B2_a001"
+        # One overlap (the singular) and two (the plural) are both the problems' line.
+        "problems left": field_editor.problems_line(
+            (FieldProblem("B2_r004", "overlap", "B2_a001"),)
+        ),
+        "problems left, plural": field_editor.problems_line(
+            (
+                FieldProblem("B2_r004", "overlap", "B2_a001"),
+                FieldProblem("B2_r005", "overlap", "B2_a001"),
+            )
         ),
         "time": field_editor.TIME_TARGET,
         "light": field_editor.LIGHT_LINE.format(channel="BF"),
@@ -7401,6 +7409,7 @@ def test_the_edit_states_say_the_names_and_the_lines_the_page_does(snap) -> None
         "field": snap.TOOL_EDIT_FIELD_LINE,
         "problems": snap.TOOL_EDIT_PROBLEMS,
         "problems left": snap.TOOL_EDIT_PROBLEMS,
+        "problems left, plural": snap.TOOL_EDIT_PROBLEMS,
         "time": snap.TOOL_EDIT_TIME,
         "light": snap.TOOL_EDIT_LIGHT,
         "focus": snap.TOOL_EDIT_FOCUS,

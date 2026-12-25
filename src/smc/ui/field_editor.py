@@ -224,7 +224,10 @@ NOT_REACHED: Final = (
     "the stage stopped {miss:.1f} um from the field: no edit was written"
 )
 BUSY: Final = "Still going to {name}"
-PROBLEMS_LEFT: Final = "{overlaps} overlaps and {outside} fields outside the allowed area are left: {names}"
+#: ``{overlaps}`` and ``{outside}`` come with their word, in the number's form.
+PROBLEMS_LEFT: Final = (
+    "{overlaps} and {outside} outside the allowed area are left: {names}"
+)
 NO_PROBLEM: Final = "No overlap; every field inside the allowed area"
 FIELD_TITLE: Final = "{name}, field {k} of {n} in {well}: {state}"
 STATE_PROPOSED: Final = "as proposed"
@@ -506,8 +509,15 @@ def problems_line(problems: Sequence[FieldProblem]) -> str:
     if len(named) > _NAMES_SHOWN:
         shown += f" and {len(named) - _NAMES_SHOWN} more"
     return PROBLEMS_LEFT.format(
-        overlaps=len(overlaps), outside=len(outside), names=shown
+        overlaps=_counted(len(overlaps), "overlap"),
+        outside=_counted(len(outside), "field"),
+        names=shown,
     )
+
+
+def _counted(n: int, word: str) -> str:
+    """``1 overlap``, ``0 overlaps``: the word follows the count."""
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def light_line(
