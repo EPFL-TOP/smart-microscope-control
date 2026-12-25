@@ -38,12 +38,34 @@ def dark() -> ModuleType:
     return module
 
 
-def test_the_glass_is_the_one_the_demo_walks_read_as_smooth(dark: ModuleType) -> None:
-    # The walks adjust the sample in-process (``test_recipe_ten_x_end_demo``); the shim does the
-    # same for a server, so the two must not drift apart.
-    walks = pytest.importorskip("test_recipe_ten_x_end_demo")
+def test_the_glass_is_the_one_the_demo_walks_read_as_smooth(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The walks draw through the shim (``test_recipe_ten_x_end_demo._draw_the_walks_glass``), so
+    # there is one definition of the glass. What is pinned here is that each objective's frames of
+    # a walk get the glass it reads: the 10x's the survey's, which reads as smooth, and the 40x's
+    # the demo's own, over which the check of the kept calibration has room. Over the survey's
+    # glass for both, a walk failed on 5 draws of 48 (FM-368, #1119).
+    import numpy as np
 
-    assert (dark.TEXTURE_STD, dark.NOISE_STD) == (walks.TEXTURE_STD, walks.NOISE_STD)
+    from smc.testing import sample_stand
+
+    walks = pytest.importorskip("test_recipe_ten_x_end_demo")
+    seen: list[tuple[float, float, float]] = []
+
+    def spy(self: Any, *args: Any, pixel_size_um: float, **kwargs: Any) -> Any:
+        seen.append((pixel_size_um, self.texture_std, self.noise_std))
+        return np.zeros((2, 2), dtype=np.uint16)
+
+    monkeypatch.setattr(sample_stand.PlateSample, "render", spy)
+    walks._draw_the_walks_glass(monkeypatch)
+    sample = sample_stand.PlateSample("96-well")
+
+    for pixel_um in (1.0, 0.25):
+        sample.render(0.0, 0.0, 0.0, shape=(8, 8), pixel_size_um=pixel_um)
+
+    assert seen == [(1.0, 20.0, 55.0), (0.25, 40.0, 20.0)]
+    assert sample_stand.CELL_INTENSITY == walks.DARK_INTENSITY
     assert (dark.TEXTURE_STD, dark.NOISE_STD) == (20.0, 55.0)
 
 

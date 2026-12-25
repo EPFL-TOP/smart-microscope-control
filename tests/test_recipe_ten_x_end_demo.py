@@ -21,13 +21,14 @@ tool's one button as
 
 from __future__ import annotations
 
-import functools
+import importlib.util
 import math
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -73,6 +74,9 @@ from smc.ui.tool_page import ToolView
 pytestmark = pytest.mark.demo
 
 DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
+DARK_SCRIPT = (
+    Path(__file__).resolve().parents[1] / "scripts" / "dev" / "ui_snap_dark.py"
+)
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
 #: Bounded waits (FM-44).
@@ -80,9 +84,6 @@ WAIT_S = 600.0
 #: The demo's cells as dark round things at the 10x (m5 §30.12.1, the plan's measured values).
 DARK_INTENSITY = -2500.0
 DARK_RADIUS_UM = 6.0
-#: The glass the survey does not read as rough (``_a_sample_the_survey_reads``).
-TEXTURE_STD = 20.0
-NOISE_STD = 55.0
 #: The 40x images the plate shifted by this, the 10x not at all: each axis over half the demo's
 #: 40x field (512 px at 0.25 µm, 64 µm), so that a list not corrected misses the cells on both.
 FORTY_SHIFT_UM = (80.0, -90.0)
@@ -147,34 +148,46 @@ def _keep_calibrations(profile: Path, scratch: Path) -> None:
         stand.close()
 
 
-@pytest.fixture(autouse=True)
-def _a_sample_the_survey_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The demo's cells drawn dark and its glass smoother, before any stand opens.
+def _dark_script() -> ModuleType:
+    """``scripts/dev/ui_snap_dark.py``, the one definition of the walks' glass (FM-368).
 
-    ``scatter_cells`` reads ``CELL_INTENSITY`` when it draws. The texture: low-mag-survey bans a
-    field whose tiles are rough, a tile's roughness being its structure at the scale of dried
-    droplets over its own pixel noise, rough above 0.32 (``max_texture``, measured at the Ti2-E).
-    The demo's glass (texture 40 over noise 20, in 4 µm tiles) reads 0.87 on a 10x frame, every
-    tile of both wells rough and no field kept; texture 20 over noise 60 reads 0.25 (pure noise
-    is 0.17) and the camera's calibration still correlates, which it no longer does at texture 3
-    over noise 20 (measured for #946). The sample is adjusted, never the algorithm's defaults.
+    Loaded under a name of the walks' own, so that a test module that loads the script for itself
+    is not handed this one.
+    """
+    spec = importlib.util.spec_from_file_location("ui_snap_dark_walks", DARK_SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
-    The noise is 55 because every snap draws the next noise of one generator, and a walk must not
-    pass on one draw only (#1044: a well swept with one snap fewer failed the calibration at 60,
-    its peaks 1.5 times the next for 1.5 asked). Measured over offsets of the draws (extra snaps
-    before the calibration): this module at 45 fails the survey (B2's fields rough) on 6 of 8, at
-    50 on none of 21, at 55 on 1 of 14, at 60 on 4 of 13; ``test_tool_choice_demo``, which shares
-    the glass, fails at 50 on offset 0 and at 60 on offset 2, and at 55 on none of 0 to 4.
-    ``scripts/dev/ui_snap_dark.py`` draws the same glass.
+
+def _draw_the_walks_glass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The demo's cells drawn dark and its glass as ``/ui-check`` draws it, before any stand opens; undone at the end of the test.
+
+    ``scatter_cells`` reads ``CELL_INTENSITY`` when it draws. The glass is two, chosen by the
+    pixel size of the frame (``ui_snap_dark.smooth_glass``): the 10x's frames, which
+    low-mag-survey reads, over texture 20 and noise 55, and the 40x's over the demo's own,
+    texture 40 over noise 20. On the demo's own glass every tile of a 10x frame reads rough
+    (above ``max_texture``, 0.32) and no field is kept, while texture 20 over noise 60 reads 0.25
+    (measured for #946). Over the survey's glass the check of the scan objective's kept
+    calibration could not tell its two peaks apart on some draws: every snap draws the next noise
+    of one generator, and 5 walks of 48 failed over offsets of it, against 0 of 80 over the demo's
+    own glass for the 40x (#1119). The survey's own margin, over 48 offsets: the 800 µm choice
+    keeps 3 to 6 fields in B2 and 5 to 10 in B3. The sample is adjusted, never the algorithm's
+    defaults.
     """
     monkeypatch.setattr(sample_stand, "CELL_INTENSITY", DARK_INTENSITY)
-    monkeypatch.setattr(
-        sample_stand,
-        "PlateSample",
-        functools.partial(
-            sample_stand.PlateSample, texture_std=TEXTURE_STD, noise_std=NOISE_STD
-        ),
-    )
+    # ``smooth_glass`` assigns the name itself: set to itself here, it is put back after the test.
+    monkeypatch.setattr(sample_stand, "PlateSample", sample_stand.PlateSample)
+    _dark_script().smooth_glass()
+
+
+@pytest.fixture(autouse=True)
+def _a_sample_the_survey_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walks' glass, before any stand opens (``_draw_the_walks_glass``)."""
+    _draw_the_walks_glass(monkeypatch)
 
 
 @pytest.fixture

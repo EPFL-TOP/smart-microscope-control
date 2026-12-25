@@ -12,7 +12,6 @@ the choice the screen showed.
 
 from __future__ import annotations
 
-import functools
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -21,10 +20,8 @@ from typing import Any
 import pytest
 
 from test_recipe_ten_x_end_demo import (
-    DARK_INTENSITY,
-    NOISE_STD,
-    TEXTURE_STD,
     WAIT_S,
+    _a_sample_the_survey_reads,
     _keep_calibrations,
     _open,
     _profile,
@@ -47,7 +44,6 @@ from smc.plugins.route import plugin as route_plugin
 from smc.plugins.slots import NisExportResult, RouteResult
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM
 from smc.run import RunDocument, StageRecord, StageStatus
-from smc.testing import sample_stand
 from smc.ui.controller import PlatePage
 from smc.ui.tool import LABEL_CONNECT, LABEL_SAVE_LIST
 from smc.ui.tool_page import (
@@ -63,18 +59,9 @@ from smc.ui.well_choice import CHOICE_LAYERS
 
 pytestmark = pytest.mark.demo
 
-
-@pytest.fixture(autouse=True)
-def _a_sample_the_survey_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The demo's cells drawn dark and its glass smoother, before any stand opens (as ``test_recipe_ten_x_end_demo``: the sample is adjusted, never the algorithm's defaults)."""
-    monkeypatch.setattr(sample_stand, "CELL_INTENSITY", DARK_INTENSITY)
-    monkeypatch.setattr(
-        sample_stand,
-        "PlateSample",
-        functools.partial(
-            sample_stand.PlateSample, texture_std=TEXTURE_STD, noise_std=NOISE_STD
-        ),
-    )
+#: The walks' autouse fixture, the dark cells and the glass: imported above, so that it applies
+#: here too, and the walks of the editor and of the cells import it from this module.
+__all__ = ["_a_sample_the_survey_reads"]
 
 
 @pytest.fixture
@@ -112,10 +99,12 @@ def make_view(
             stand.close()
 
 
-#: A band that leaves a disc of 700 um in a 6.4 mm well: the demo's cells are spread over the
-#: well, and the survey keeps one field in B2 and none in B3 (measured for #947, the cells at
-#: ``DARK_RADIUS_UM``); 1500 um keeps the 800 um choice's fields.
-WIDER_UM = 2500.0
+#: A band that leaves a disc of 1400 um in a 6.4 mm well: the demo's cells are spread over the
+#: well. Over 48 offsets of the sample's noise (#1119, the cells at ``DARK_RADIUS_UM``) it keeps 3
+#: to 8 fields, at least 5 fewer than the 800 um choice, and 6 to 10 of the 800 um choice's stops
+#: have a corner in it; 2500 um, which this was, kept no field at all on 5 of those 48 draws.
+WIDER_UM = 1800.0
+#: The band the STOP walk types: it asks only that the route it runs again ends done.
 SAME_FIELDS_UM = 1500.0
 
 
