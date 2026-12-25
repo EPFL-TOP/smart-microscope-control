@@ -46,6 +46,7 @@ from smc.plugins.slots import (
     WellTiming,
     well_geometry,
 )
+from smc.run.files import RESERVED_NAMES
 
 __all__ = [
     "CALIBRATION_TOLERANCE",
@@ -69,16 +70,10 @@ __all__ = [
     "wells_to_scan",
 ]
 
-#: What a well, a field's name or a token may be to become part of a path.
+#: What a well, a field's name or a token may be to become part of a path. No part
+#: may be a Windows device name either (``RESERVED_NAMES``, from ``smc.run.files``,
+#: which every reader of a record's file name asks too).
 FRAME_PART = re.compile(r"[A-Za-z0-9_-]+")
-#: The names Windows keeps for devices, in upper case: a file named ``NUL.tif``
-#: is the null device there, so no part of a frame's path may be one (FM-24).
-#: The list is its own: ``PurePath.is_reserved`` is deprecated in Python 3.13.
-RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{n}" for n in range(10)}
-    | {f"LPT{n}" for n in range(10)}
-)
 #: How far the camera's pixel size may be from a plan made from the profile,
 #: and from the size read at the start of the scan: the lever is 50 %, a
 #: rounding in a profile far below 1 %.

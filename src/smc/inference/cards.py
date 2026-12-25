@@ -62,8 +62,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 #: The names Windows keeps for devices, in upper case: a file named ``NUL.pth`` or
 #: ``con.toml`` is a device there, and Git for Windows cannot check it out, so a card
 #: made on a Mac with one passes every test but the Windows job's checkout (FM-24).
-#: The list is its own, as ``smc.plugins.scan`` has: ``smc.inference`` imports nothing
-#: of ``smc.plugins``, and ``PurePath.is_reserved`` is deprecated in Python 3.13.
+#: The list is its own: ``smc.inference`` imports nothing of ``smc.plugins``, and
+#: ``PurePath.is_reserved`` is deprecated in Python 3.13.
 _DEVICE_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{n}" for n in range(10)}

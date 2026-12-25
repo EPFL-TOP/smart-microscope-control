@@ -110,6 +110,7 @@ from smc.recipes.shape import CHOICE_ASK, MARKS_ASK, action_name
 from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
 from smc.run.document import (
     AskText,
+    ReadRecord,
     RecipeEvent,
     RunDocument,
     RunDocumentError,
@@ -8093,8 +8094,9 @@ def _write_shift(
     measured: ObjectiveShiftResult,
     *,
     started: datetime = STARTED - timedelta(hours=1),
+    reads: dict[str, ReadRecord | None] | None = None,
 ) -> None:
-    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice (``started`` another time: another measure)."""
+    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice (``started`` another time: another measure; ``reads``: the attempts it read)."""
     write_stage(
         page.run_doc,
         StageRecord(
@@ -8108,7 +8110,28 @@ def _write_shift(
             dry_run=False,
             smc_version="0",
             params={},
+            reads={} if reads is None else reads,
             result=measured.model_dump(mode="json"),
+        ),
+    )
+
+
+def _write_walls(page: PlatePage, attempt: str) -> None:
+    """A record of a stage whose slot another stage read: a new ``attempt`` of it leaves that other stage stale."""
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="walls-stub",
+            provides="walls-stub",
+            attempt=attempt,
+            status=StageStatus.done,
+            started_utc=STARTED - timedelta(hours=2),
+            finished_utc=STARTED - timedelta(hours=2),
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={},
         ),
     )
 
@@ -8792,6 +8815,50 @@ def test_a_new_document_forgets_the_shift_view_with_the_rest(
     for widget in (view.shift_switch, view.shift_edge, view.shift_applied):
         assert not widget.visible
     assert view.shift_words.object == ""
+
+
+def test_a_new_document_forgets_the_shift_record_of_the_last(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, fixed_day: date
+) -> None:
+    # The view parses a record again only when its stamps change (D6), so a new plate whose
+    # record has the stamps of the last one's would show the last plate's shift.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    assert view._shift_result is not None
+
+    page.new_plate()
+    page.run_doc.write_text("{not json", encoding="utf-8")
+    view.refresh()
+    assert view._shift_result is None
+
+    page.run_doc.unlink()
+    other = record.model_copy(update={"shift_xy_um": (99.0, -99.0)})
+    _write_shift(page, other)
+    view.refresh()
+
+    assert view._shift_result is not None
+    assert view._shift_result.shift_xy_um == (99.0, -99.0)
+
+
+def test_a_shift_record_gone_stale_with_the_same_stamps_hides_the_second_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a record says of itself is its status and its two times; whether this stand can still
+    # use it is not in them: a stage it read from that has run again leaves them as they were.
+    view, record, _seed = _the_shift(page, monkeypatch)
+    _write_walls(page, "w1")
+    _write_shift(
+        page,
+        record,
+        reads={"walls-stub": ReadRecord(plugin="walls-stub", attempt="w1")},
+    )
+    update(view)
+    assert view.shift_switch.visible
+
+    _write_walls(page, "w2")
+    update(view)
+
+    assert view._shift_result is None
+    assert not view.shift_switch.visible
 
 
 def test_a_press_from_a_tab_whose_screen_is_not_the_choice_sets_nothing(

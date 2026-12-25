@@ -704,6 +704,37 @@ def test_a_frame_that_is_not_a_2d_picture_is_refused_with_its_shape(
     assert "not a 2-D picture" in drawn.words
 
 
+def test_a_record_that_names_a_windows_device_as_a_frame_is_words_and_not_a_read(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-125, FM-24: on Windows, opening `COM3.tif` waits on a serial port and `CON` on the
+    # console, so the view would hang. The name is refused before anything is opened.
+    opened: list[object] = []
+    monkeypatch.setattr(
+        tifffile, "imread", lambda *args, **kwargs: opened.append(args) or None
+    )
+    edge = _record((_well("B2", (_edge("+Y"),)),)).wells[0].edges[0]
+    assert edge.origin is not None
+    for name in ("COM3.tif", "CON"):
+        origin = edge.origin.model_copy(update={"file": name})
+        crafted = _record((_well("B2", (edge.model_copy(update={"origin": origin}),)),))
+
+        drawn = draw_edge(
+            crafted,
+            run_dir,
+            "B2",
+            "+Y",
+            applied=True,
+            flips=NOFLIP,
+            list_adds_xy_um=None,
+        )
+
+        assert drawn.image is None
+        assert drawn.words.startswith("The frames of this edge could not be read: ")
+        assert "names a Windows device" in drawn.words
+    assert opened == []
+
+
 def test_a_frame_name_that_leaves_the_run_folder_is_refused(
     run_dir: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
