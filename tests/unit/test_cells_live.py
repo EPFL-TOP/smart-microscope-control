@@ -719,6 +719,17 @@ def test_a_frame_past_the_backlog_bound_is_missed_full_without_waiting(
     live = _live(tmp_path, plan).start()
     live.put(_shown(plan, 0))
     assert gate.entered.wait(5.0)  # frame 0 is in flight, the backlog is empty
+    # A wait for room of one slice would fit in the deadline below, so the condition's
+    # own wait is counted: the worker is held in the gate and finish() is not called
+    # yet, so only a put can call it.
+    waited: list[float | None] = []
+    real_wait = live._wake.wait
+
+    def counted_wait(timeout: float | None = None) -> bool:
+        waited.append(timeout)
+        return real_wait(timeout)
+
+    monkeypatch.setattr(live._wake, "wait", counted_wait)
 
     def put_the_other_frames() -> None:
         for position in range(1, len(plan.fields)):
@@ -740,6 +751,7 @@ def test_a_frame_past_the_backlog_bound_is_missed_full_without_waiting(
     assert (snapshot.handed, snapshot.waiting) == (24, 3)
     assert snapshot.missed[0].message.startswith("the backlog held 2 frames (")
     assert snapshot.missed[0].message.endswith(" MiB) waiting for the detector")
+    assert waited == []
     # The worker's digest of the frame in flight and nothing else: no hash and no
     # encoding on the scan's thread.
     assert ran_on == {"frame_digest": ["smc-live-cells"]}

@@ -1210,8 +1210,9 @@ class LiveCells:
   (the detector called exactly that many times); a model that cannot be resolved; a full
   backlog (`LIVE_MAX_BACKLOG_BYTES` set small), whose `full` branch, the one most `put` calls of
   a long scan with a slow model take, is covered: the puts past the bound run on a thread
-  with a deadline, with `frame_digest` and `encode_record` spied, so that none waits and
-  neither runs on that thread (#1118; a cost under about 0.2 s there is not seen);
+  with a deadline, with `frame_digest`, `encode_record` and the condition's `wait` spied, so
+  that none waits and neither step runs on that thread (#1118; another cost there under about
+  0.2 s is not seen);
   `finish` after the backlog, at its timeout and at a stop, and no line written after it; the
   read-only view; a store that cannot be written; `cells_since`'s stage µm; a served model's
   check as the `message`
