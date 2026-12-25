@@ -64,7 +64,7 @@ from smc.recipes.plate_to_nis import (
     WALL_MARGIN_UM,
 )
 from smc.run import RunDocument, StageStatus
-from smc.testing import sample_stand
+from smc.testing import sample_stand, synthetic
 from smc.ui.controller import PlatePage
 from smc.ui.guide import SCAN_HALTED
 from smc.ui.plate_page import plate_drawing
@@ -454,6 +454,28 @@ def test_a_well_with_no_object_is_named_and_the_other_wells_list_is_written(
     assert again.endswith(
         f"; left out of the list: {left_out}; start a new plate on the operator's tool"
     ), again
+
+
+def test_the_walks_draw_each_objectives_frames_over_the_glass_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Under the walks' own autouse fixture, which this calls no helper of: the 10x's frames (1 um
+    # a pixel) over the survey's glass, the 40x's (0.25 um) over the demo's own, where the check of
+    # the kept calibration has room, and the cells dark. One glass for both passed on the draw of
+    # the noise it had (FM-368, #1119: 5 walks of 48 over offsets). No stand is opened.
+    drawn: list[tuple[float, float, float]] = []
+
+    def spy(self: Any, *args: Any, pixel_size_um: float, **kwargs: Any) -> None:
+        drawn.append((pixel_size_um, self.texture_std, self.noise_std))
+
+    monkeypatch.setattr(synthetic.PlateSample, "render", spy)
+    sample = sample_stand.PlateSample("96-well")
+
+    for pixel_um in (1.0, 0.25):
+        sample.render(0.0, 0.0, 0.0, shape=(8, 8), pixel_size_um=pixel_um)
+
+    assert drawn == [(1.0, 20.0, 55.0), (0.25, 40.0, 20.0)]
+    assert sample_stand.CELL_INTENSITY == DARK_INTENSITY
 
 
 # --- the algorithm itself ------------------------------------------------------------------
