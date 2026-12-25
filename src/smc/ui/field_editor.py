@@ -66,6 +66,8 @@ __all__ = [
     "FRAME_CHANGED",
     "LIGHT_LEFT",
     "LIGHT_LINE",
+    "LIGHT_LIVE",
+    "LIGHT_UNKNOWN",
     "LIVE_ENDED_TITLE",
     "LIVE_FRAME_CLICK",
     "LIVE_LABEL",
@@ -235,6 +237,15 @@ LIGHT_LEFT: Final = (
     "Light: the auto shutter is off, so the light stays as the stand has it; channel "
     "{channel}"
 )
+#: With the auto shutter on, Live's frames hold the shutter open until Live ends.
+LIGHT_LIVE: Final = (
+    "Light: on while Live runs, until L ends it; channel {channel}, as set at the stand"
+)
+#: No shutter role, or its auto shutter could not be read: neither of the two lines above.
+LIGHT_UNKNOWN: Final = (
+    "Light: smc cannot tell whether the shutter opens for each frame only; channel "
+    "{channel}, as set at the stand"
+)
 CHANNEL_UNNAMED: Final = "(not named by the stand)"
 NO_SHIFT_LINE: Final = (
     "No measured shift between the objectives: the stage goes to each field as chosen, "
@@ -264,7 +275,9 @@ class FieldVisit:
     the stage's target (the stop plus the shift), ``reached_um`` the move's readback, ``None``
     when it did not return one. ``asked_s`` is ``time.monotonic()`` when the key or the click
     was received, so that the view takes key to image from the visit's own stamps (FM-326).
-    ``problem`` is what went wrong, in words; ``""`` for nothing.
+    ``problem`` is what went wrong, in words; ``""`` for nothing. ``auto_shutter`` is whether
+    the core opens the shutter around each exposure, read beside the frame whatever the lamp
+    reads; ``None`` when there is no shutter or the read raised (D12).
     """
 
     name: str | None
@@ -277,6 +290,7 @@ class FieldVisit:
     frame_s: float
     channel: str | None
     problem: str = ""
+    auto_shutter: bool | None = None
 
 
 def nudge_delta(side: Side, step_um: float, *, matrix: Matrix2) -> tuple[float, float]:
@@ -488,12 +502,20 @@ def problems_line(problems: Sequence[FieldProblem]) -> str:
     )
 
 
-def light_line(channel: str | None, auto_shutter: bool | None) -> str:
-    """D12's line: the shutter opens for each frame only, or the light stays as the stand has it, and the channel the frames are taken in."""
+def light_line(
+    channel: str | None, auto_shutter: bool | None, *, live: bool = False
+) -> str:
+    """D12's line: what the light does, and the channel the frames are taken in.
+
+    Read while focusing, so it must not say *for each frame only* when the lamp stays: under
+    Live the light is on, and an auto shutter nobody could read is said as such.
+    """
     named = channel if channel else CHANNEL_UNNAMED
     if auto_shutter is False:
         return LIGHT_LEFT.format(channel=named)
-    return LIGHT_LINE.format(channel=named)
+    if auto_shutter is None:
+        return LIGHT_UNKNOWN.format(channel=named)
+    return (LIGHT_LIVE if live else LIGHT_LINE).format(channel=named)
 
 
 def time_line(times: Sequence[tuple[float, float, float]]) -> str:

@@ -6375,6 +6375,7 @@ class StandSession:
             frame_s=frame_s,
             channel=channel,
             problem=problem,
+            auto_shutter=self._auto_shutter_of(stand),
         )
         with self._lock:
             self._field_visit = visit

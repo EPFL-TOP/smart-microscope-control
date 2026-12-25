@@ -9746,6 +9746,37 @@ def test_walk_shows_the_editor_columns_and_back_the_band(
     assert calls == [("visit_field", "A1_r000")]
 
 
+def test_the_editors_light_line_is_the_visits_and_says_live_while_live_goes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import (
+        LIGHT_LEFT,
+        LIGHT_LINE,
+        LIGHT_LIVE,
+        LIGHT_UNKNOWN,
+    )
+
+    live = {"on": False}
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: live["on"]))
+    held = {"visit": dataclasses.replace(_visit_of("A1_r000"), auto_shutter=False)}
+    view, _calls_made = _editing(page, monkeypatch, held["visit"])
+    monkeypatch.setattr(page, "field_visit", lambda: held["visit"])
+    assert view.light_line.object == LIGHT_LEFT.format(channel="DAPI")
+
+    held["visit"] = dataclasses.replace(held["visit"], auto_shutter=True)
+    update(view)
+    assert view.light_line.object == LIGHT_LINE.format(channel="DAPI")
+
+    live["on"] = True
+    update(view)
+    assert view.light_line.object == LIGHT_LIVE.format(channel="DAPI")
+
+    live["on"] = False
+    held["visit"] = dataclasses.replace(held["visit"], auto_shutter=None)
+    update(view)
+    assert view.light_line.object == LIGHT_UNKNOWN.format(channel="DAPI")
+
+
 def test_the_editor_column_asks_first_then_save_and_the_way_back_then_the_picture(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

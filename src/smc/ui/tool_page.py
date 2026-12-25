@@ -3975,9 +3975,10 @@ class ToolView:
                 + (f"; {visit.problem}" if visit.problem else ""),
             )
         if visit is not None:
+            # From the visit and the page's memory, not a stand read: this runs at each tick.
             _say(
                 self.light_line,
-                light_line(visit.channel, self.page.session.status().auto_shutter),
+                light_line(visit.channel, visit.auto_shutter, live=self.page.is_live),
             )
         if not self._edit_times:
             _say(self.time_line, TIME_TARGET)

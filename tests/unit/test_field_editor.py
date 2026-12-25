@@ -16,6 +16,10 @@ from smc.plugins.slots import RoutePosition, RouteResult, WellGeometry
 from smc.ui.field_editor import (
     CURRENT_COLOUR,
     EDIT_KEYS,
+    LIGHT_LEFT,
+    LIGHT_LINE,
+    LIGHT_LIVE,
+    LIGHT_UNKNOWN,
     NO_PROBLEM,
     OVERLAP_COLOUR,
     TIME_TARGET,
@@ -255,6 +259,23 @@ def test_the_lines_say_the_problems_the_light_and_the_time() -> None:
     )
     assert "Key to image: 0.60 s (move 0.10 s, frame 0.20 s)" in said
     assert "4 fields: the first 0.90 s, then a median of 0.60 s" in said
+
+
+def test_the_light_line_tells_on_off_unknown_and_live_apart() -> None:
+    on = light_line("BF", True)
+    off = light_line("BF", False)
+    unknown = light_line("BF", None)
+    live = light_line("BF", True, live=True)
+
+    assert on == LIGHT_LINE.format(channel="BF")
+    assert off == LIGHT_LEFT.format(channel="BF")
+    # An auto shutter that could not be read is not "on": smc says it cannot tell.
+    assert unknown == LIGHT_UNKNOWN.format(channel="BF")
+    assert live == LIGHT_LIVE.format(channel="BF")
+    assert len({on, off, unknown, live}) == 4
+    # Live changes nothing of what an off or an unread auto shutter says.
+    assert light_line("BF", False, live=True) == off
+    assert light_line("BF", None, live=True) == unknown
 
 
 def test_the_keys_are_the_tables_and_neither_space_nor_enter() -> None:
