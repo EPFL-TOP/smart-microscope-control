@@ -1,15 +1,17 @@
-"""The process frictions of 2026-12-16 and 17 (#1113), read where they were fixed: the skills.
+"""The process frictions of 2026-12-16 and 17 (#1113) and of 2026-12-18 to 23 (#1155), read where they were fixed: the skills.
 
 A skill is a document that a session follows, so what a friction taught is a sentence
 in it. Each test below fails when its sentence is taken out (a mutant was run for each,
 FM-43). The texts are read with their line breaks taken out: the skills are wrapped.
 """
 
+import importlib.util
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / ".claude" / "skills"
@@ -240,3 +242,115 @@ def test_the_allow_list_has_the_two_scripts_every_develop_session_calls() -> Non
     for script in ("wait_for_run.py", "next_fm_id.py"):
         for python in ("python", "python3"):
             assert f"Bash({python} scripts/dev/{script}:*)" in allow
+
+
+# --- #1155: what a lane waits for, the worktree's browser, the counts of /ui-check.
+
+
+def ui_snap() -> ModuleType:
+    """``scripts/dev/ui_snap.py``, whose counts the skills repeat."""
+    path = ROOT / "scripts" / "dev" / "ui_snap.py"
+    spec = importlib.util.spec_from_file_location("ui_snap_for_the_skills", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look themselves up here
+    spec.loader.exec_module(module)
+    return module
+
+
+def ui_check_body() -> str:
+    raw = (SKILLS / "ui-check" / "SKILL.md").read_text(encoding="utf-8")
+    return raw.split("\n---\n", 1)[1]
+
+
+def planned(snap: ModuleType, stand: str) -> int:
+    return sum(p.reachable for p in snap.plan_states(stand, results=True))
+
+
+def test_a_lane_waits_for_the_parallel_repeat_run_and_leaves_the_others() -> None:
+    # #1151's review measured 4.5 to 6 min for the parallel run of 50, which the skill
+    # told a lane never to wait for.
+    develop = skill("develop")
+    assert "`mode=parallel` run of 50 is waited for" in develop
+    # The sentence whole: its verdict is *left*, not *waited for*.
+    assert (
+        "A `mode=serial` run (50 of the `cells_live` walks: 37 to 46 min,"
+        " 2026-12-14), a larger count, or a run still `still` after 20 minutes is"
+        " left: put its URL in the Report under *Not verified* and go on." in develop
+    )
+    assert "gh run rerun <id> --failed" in develop
+
+
+def test_the_ui_check_skill_names_every_state_and_counts_those_of_the_script() -> None:
+    snap = ui_snap()
+    body = " ".join(ui_check_body().split())
+    for name in snap.STATE_NAMES:
+        assert f"| `{name}` |" in body, name
+    tool = len(snap.TOOL_STATES)
+    assert f"The {tool} `tool-*` states" in body
+    assert f"walks {tool} states of it" in body
+    assert f"After the bench's {len(snap.STATE_NAMES) - tool}," in body
+    assert f"The {len(snap.TOOL_DRY_STATES)} dry-run tool states" in body
+    assert f"of the {len(snap.TOOL_SCAN_STATES)} scan `tool-*` states" in body
+    total = len(snap.STATE_NAMES)
+    assert f"({total} states, {planned(snap, 'demo-sample')} reached)" in body
+
+
+def test_the_ui_check_stand_table_says_the_states_each_stand_reaches() -> None:
+    snap = ui_snap()
+    rows = ui_check_body().splitlines()
+    for stand in snap.ALLOWED_STANDS:
+        row = next(line for line in rows if line.startswith(f"| `{stand}` "))
+        found = re.search(r"\| (\d+) of (?:the )?(\d+)( before #\d+)?\b", row)
+        assert found is not None, stand
+        reached, total = int(found.group(1)), int(found.group(2))
+        if found.group(3):
+            # A stand not run since states were added keeps its measure and says which
+            # issue it is older than: a new count here would be one that nobody read.
+            assert reached < total < len(snap.STATE_NAMES), stand
+            assert "not run with the" in row, stand
+            continue
+        assert total == len(snap.STATE_NAMES), stand
+        # The rough Zeiss's walk answers the misbehaviour it meets with one more state
+        # not reached (measured 2026-12-24), which no plan of the states says.
+        walk = 1 if stand == "demo-zeiss-rough" else 0
+        assert reached == planned(snap, stand) - walk, stand
+
+
+def test_develop_step_11_counts_the_zeiss_stand_as_the_script_does() -> None:
+    snap = ui_snap()
+    reached = planned(snap, "demo-zeiss")
+    total = len(snap.STATE_NAMES)
+    develop = skill("develop")
+    assert (
+        f"{reached} of the {total} states reached, the {total - reached} others"
+        in develop
+    )
+
+
+def test_the_ui_check_skill_gives_a_worktree_its_own_browsers_folder() -> None:
+    # A newer Playwright installs into the shared cache and removes the build that
+    # the other worktrees use.
+    text = skill("ui-check")
+    assert "a worktree never installs into the shared cache" in text
+    command = "env PLAYWRIGHT_BROWSERS_PATH=<worktree>/.venv/ms-playwright"
+    assert text.count(command) == 2  # the install and the run
+    assert "$env:PLAYWRIGHT_BROWSERS_PATH" in text
+
+
+def test_the_skills_wait_for_a_ui_check_on_its_progress_log() -> None:
+    snap = ui_snap()
+    ui_check = skill("ui-check")
+    log = f"<out>/{snap.PROGRESS_LOG}"
+    assert f"wait_for_run.py --log {log}" in ui_check
+    assert snap.END_LINE.format(code="<code>") in ui_check
+    assert "rm -f <out>/progress.log" in ui_check
+    for name in ("develop", "hardware-session"):
+        assert snap.PROGRESS_LOG in skill(name), name
+
+
+def test_the_skills_compare_two_runs_with_the_script_that_does_it() -> None:
+    assert (ROOT / "scripts" / "dev" / "ui_compare.py").is_file()
+    for name in ("ui-check", "develop"):
+        assert "ui_compare.py" in skill(name), name

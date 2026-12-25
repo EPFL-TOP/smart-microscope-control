@@ -25,14 +25,17 @@ track*.
 1. **Facts.** First the checkout (the Point of 2026-12-16 ran from a main
    checkout 47 commits behind `origin/main`: its list of ADRs not accepted was
    empty while two were proposed, and the skill it followed was the old text, #1055).
-   When `git branch --show-current` prints `main` and `git status --porcelain`
-   prints nothing, bring the main checkout to `origin/main`: `git fetch
+   When `git branch --show-current` prints `main` and `git status --porcelain
+   --untracked-files=no` prints nothing, bring the main checkout to
+   `origin/main`: `git fetch
    https://github.com/EPFL-TOP/smart-microscope-control.git main`, then `git
    merge --ff-only FETCH_HEAD` (the https form, as an agent shell may have no SSH
    key; a fast-forward, never a switch of branch, never a pull that makes a merge
-   commit). If it moved the checkout, read this file again: the text you were
-   given at the start is the old one. In any other state (another branch, a dirty
-   tree, a fast-forward refused) leave the checkout alone.
+   commit). An untracked file (a survey folder, a note) does not stop it: git
+   itself refuses a fast-forward that would overwrite one. If it moved the
+   checkout, read this file again: the text you were given at the start is the
+   old one. In any other state (another branch, a changed tracked file, a
+   fast-forward refused) leave the checkout alone.
    Then run `python scripts/dev/point.py` (`--track analysis` for the
    analysis track) and read only its Markdown. Its **first line**, `Checkout:`,
    says how far the checkout is behind `origin/main`; a line that says BEHIND,

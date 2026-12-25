@@ -370,6 +370,79 @@ def test_each_gh_call_is_given_what_is_left_of_the_timeout_but_not_less_than_a_f
     assert given == [30.0, 30.0, 20.0, wr._GH_FLOOR_S]
 
 
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_a_utf16_log_is_read_for_its_summary(
+    wr, clock, tmp_path, capsys, codec
+) -> None:
+    # Windows PowerShell 5.1 writes `>` as UTF-16 with a byte-order mark: read as UTF-8, a NUL
+    # sits between every two letters and no line is ever a summary (#1113's review).
+    log = tmp_path / "pytest-run.txt"
+    text = chr(0xFEFF) + "." * 72 + " [100%]\r\n" + PASSED + "\r\n"
+    log.write_bytes(text.encode(codec))
+    assert wr.main(["--log", str(log)]) == 0
+    assert capsys.readouterr().out == f"log {log}: {PASSED}\n"
+    log.write_bytes((chr(0xFEFF) + PASSED + "\n").encode(codec))
+    assert wr.main(["--log", str(log)]) == 0
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_the_tail_of_a_big_utf16_log_starts_on_a_whole_code_unit(
+    wr, clock, tmp_path, extra
+) -> None:
+    # A tail that started in the middle of a code unit would read every letter shifted by a
+    # byte. A log that is still being written can end after half of one (`extra`), so the
+    # start is taken from the size's parity, not assumed even.
+    log = tmp_path / "pytest-run.txt"
+    text = chr(0xFEFF) + "x" * wr._TAIL_BYTES + "\n" + PASSED + "\n"
+    log.write_bytes(text.encode("utf-16-le") + b"\x00" * extra)
+    tail = wr._tail(log)
+    assert tail is not None
+    assert PASSED in tail[0]
+    assert len(tail[0]) <= wr._TAIL_BYTES // 2
+    assert tail[1] == log.stat().st_size
+
+
+# --- A ui-check's progress log.
+
+PROGRESS = [
+    "tool-dry-end: reached",
+    "ui-check: 42 of 43 states reached; server: stopped by SIGINT, exit 0 in 0.4 s; "
+    "0 server error line(s); 0 browser error(s); read summary.txt and the PNGs",
+]
+
+
+@pytest.mark.parametrize(("code", "exit_code"), [(0, 0), (3, 1), (1, 1), (130, 1)])
+def test_a_ui_check_log_ends_the_wait_with_its_exit_code_and_counts(
+    wr, clock, tmp_path, capsys, code, exit_code
+) -> None:
+    log = tmp_path / "progress.log"
+    write_log(log, *PROGRESS, f"ui-check: exit {code}")
+    assert wr.main(["--log", str(log)]) == exit_code
+    said = capsys.readouterr().out
+    assert said == f"log {log}: {PROGRESS[1]}\nlog {log}: ui-check: exit {code}\n"
+
+
+def test_a_ui_check_that_ends_before_any_count_is_the_end_line_alone(
+    wr, clock, tmp_path, capsys
+) -> None:
+    log = tmp_path / "progress.log"
+    write_log(log, "empty: reached", "ui-check: exit 1")
+    assert wr.main(["--log", str(log)]) == 1
+    assert capsys.readouterr().out == f"log {log}: ui-check: exit 1\n"
+
+
+def test_a_ui_check_still_walking_is_waited_for_and_says_its_last_state(
+    wr, clock, tmp_path, capsys
+) -> None:
+    # A state's line that only holds the words is not the end of the run.
+    log = tmp_path / "progress.log"
+    write_log(log, "tool-marks: not reached: ui-check: exit 1 was never written")
+    assert wr.main(["--log", str(log), "--timeout", "10", "--every", "5"]) == 2
+    err = capsys.readouterr().err
+    assert "still running after 10 s" in err
+    assert "last line: tool-marks: not reached" in err
+
+
 def test_a_log_with_bytes_that_are_not_utf8_is_still_read(wr, clock, tmp_path) -> None:
     # A Windows console writes cp1252; the summary is ASCII and the rest is not decoded
     # strictly.
@@ -454,7 +527,24 @@ def test_develop_plan_and_lane_name_the_bounded_call() -> None:
 
 def test_develop_carries_the_measured_suite_time_with_its_date() -> None:
     develop = skill_texts()[".claude/skills/develop/SKILL.md"]
-    assert "3 to 4 minutes" not in develop
-    assert "478.90 s" in develop
-    assert "7 min 59 s" in develop
-    assert "2026-12-17" in develop
+    assert "4 to 8 minutes" not in develop
+    assert "5 to 20 minutes" in develop
+    assert "plan for 20" in develop
+    assert "873 s to 1042 s" in develop
+    assert "1101 s" in develop
+    assert "2026-12-24" in develop
+
+
+def test_develop_says_how_to_tell_a_slow_suite_from_a_dead_one() -> None:
+    # #1111 and #1113 read the silent end of a suite as a hang (#1155).
+    develop = skill_texts()[".claude/skills/develop/SKILL.md"]
+    assert "Slow is not stuck" in develop
+    assert "lsof pytest-run.txt" in develop
+    assert "silent, not yet dead" in develop
+    # The two verdicts of the check, each whole: running goes on, gone says so.
+    assert "A `pytest` process still holds the file: it runs, go on calling." in develop
+    assert (
+        "Nothing does: the run died with no summary line to wait for: say so, no"
+        " further call." in develop
+    )
+    assert "never a third call" not in develop
