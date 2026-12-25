@@ -3394,9 +3394,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # D52), then the field editor's eleven (m5 §36): *Look at the fields at the 40x*, its eight
     # buttons, its *Save* and *Back to the band*. The sheet's cards are built at a draw and
     # walked by their own test. The four XY arrows of ``find-plate`` and the ended screen's own
-    # *Start a new plate* (timelapse §4.5 D62) are the last five.
+    # *Start a new plate* (timelapse §4.5 D62) are the last five. The editor's *Cells* and *All
+    # right* (m5 §41 D4, D5) are two more.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 52
+    assert len(ours) == 54
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -10026,6 +10027,202 @@ def test_each_key_of_the_table_reaches_its_handler_and_none_off_the_editor(
     ]
     view.keys._handle_msg({"key": "Escape", "shift": False})
     assert not view.edit_column.visible
+
+
+def _cells_of(number: int, *, state: str = "done") -> Any:
+    from smc.inference.detector import Detection
+    from smc.plugins.cells.propose import FrameProposal
+    from smc.ui.field_cells import FieldCells
+
+    found = (Detection(100.0, 100.0, 200.0, 200.0, "single", 0.93),)
+    proposal = FrameProposal(
+        number=number,
+        state=cast("Any", state),
+        classes=("single", "doublet", "debris"),
+        cells=found if state == "done" else (),
+        after_s=0.84,
+    )
+    return FieldCells(proposal=proposal, check=None, before=False)
+
+
+def _the_frame(page: PlatePage, monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    """The visit's frame: number ``number``, of the list's own shape, 0.25 um a pixel."""
+    shown = Frame(
+        number=number,
+        image=np.zeros(SEED_SHAPE, dtype=np.uint16),
+        bit_depth=12,
+        exposure_ms=None,
+        pixel_size_um=0.25,
+        xy_um=None,
+        taken_utc=datetime.now(timezone.utc),
+        summary="",
+    )
+    monkeypatch.setattr(page, "frame", lambda: shown)
+
+
+def _cells_editor(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, *, state: str = "done"
+) -> tuple[ToolView, list[tuple[Any, ...]], list[Any]]:
+    """The editor on frame 7 with its cells drawn, and what it asked of the page."""
+    started: list[str] = []
+    monkeypatch.setattr(page, "start_cells", lambda: started.append("start_cells"))
+    cells = [_cells_of(7, state=state)]
+    monkeypatch.setattr(page, "field_cells", lambda: cells[0])
+    view, calls = _editing(page, monkeypatch, visit=_visit_of("A1_r000", frame=7))
+    assert started == ["start_cells"], "the model is started before the first visit"
+    monkeypatch.setattr(
+        page,
+        "click_cell",
+        lambda row, col, *, frame_number: (
+            calls.append(("click_cell", round(row, 1), round(col, 1), frame_number))
+            or ""
+        ),
+    )
+    monkeypatch.setattr(
+        page,
+        "accept_cells",
+        lambda *, frame_number: calls.append(("accept_cells", frame_number)) or "",
+    )
+    _the_frame(page, monkeypatch, 7)
+    calls.clear()
+    view.frame_tick()
+    return view, calls, cells
+
+
+def _key(view: ToolView, key: str) -> None:
+    view.keys._handle_msg({"key": key, "shift": False})
+
+
+def _boxes(view: ToolView) -> list[str]:
+    return list(view.image_view.boxes_source.data["text"])
+
+
+def test_a_click_in_the_cells_mode_never_moves_the_field(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, calls, _cells = _cells_editor(page, monkeypatch)
+    _key(view, "c")
+    assert view.cells_button.value
+
+    # The frame is 0.25 um a pixel: a click in the figure's units is the frame's pixel times it.
+    view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)
+    view.on_frame_tap(400.0 * 0.25, 300.0 * 0.25)
+    _key(view, "v")
+
+    assert calls == [
+        ("click_cell", 120.0, 150.0, 7),
+        ("click_cell", 300.0, 400.0, 7),
+        ("accept_cells", 7),
+    ]
+
+
+def test_a_click_out_of_the_mode_still_recentres(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, calls, _cells = _cells_editor(page, monkeypatch)
+    view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)
+    _key(view, "v")
+
+    assert [c[0] for c in calls] == ["recentre_field", "accept_cells"]
+    assert calls[0][4] == 7
+
+
+def test_the_field_keys_are_refused_in_the_cells_mode(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_editor import CELLS_MODE_ON
+
+    view, calls, _cells = _cells_editor(page, monkeypatch)
+    view.cells_button.value = True  # the button, as the key
+    for key in ("d", "Delete", "a", "ArrowLeft", "ArrowRight", "ArrowUp", "z", "y"):
+        view.message.object = ""
+        _key(view, key)
+        assert view.message.object == CELLS_MODE_ON, key
+    view.edit_buttons["delete"].clicks += 1
+    assert calls == []
+
+    for key, name in (
+        ("n", "visit_field"),
+        ("t", "retake_field"),
+        ("l", "live"),
+    ):
+        calls.clear()
+        _key(view, key)
+        assert [c[0] for c in calls] == [name], key
+    _key(view, "Escape")
+    assert not view.edit_column.visible
+    assert not view.cells_row.visible
+
+
+def test_the_mode_is_the_views_own(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, calls, _cells = _cells_editor(page, monkeypatch)
+    other = ToolView(page)
+    other.tick()
+    other.walk_button.clicks += 1
+    other.frame_tick()
+    _key(view, "c")
+    calls.clear()
+
+    other.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)
+
+    assert not other.cells_button.value
+    assert [c[0] for c in calls] == ["recentre_field"]
+    # On from field to field, off again when the editor opens.
+    monkeypatch.setattr(page, "field_visit", lambda: _visit_of("A1_r001", frame=8))
+    _the_frame(page, monkeypatch, 8)
+    view.frame_tick()
+    assert view.cells_button.value
+    view.back_button.clicks += 1
+    view.walk_button.clicks += 1
+    assert not view.cells_button.value
+
+
+def test_the_classes_arrive_without_the_picture_sent_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _calls_made, cells = _cells_editor(page, monkeypatch, state="looking")
+    assert view.cells_row.visible
+    assert view.cells_line.object == "Looking for the cells"
+    assert _boxes(view) == []
+    sent: list[str] = []
+    view.image_view.source.on_change("data", lambda a, o, n: sent.append("picture"))
+    title = view.image_view.figure.title.text
+
+    cells[0] = _cells_of(7)
+    view.frame_tick()
+
+    assert _boxes(view) == ["single 0.93"]
+    assert view.cells_line.object.startswith("1 cell: 1 single (the model's, 0.84 s")
+    assert sent == []
+    assert view.image_view.figure.title.text == title
+    # Drawn once: nothing is sent at the next ticks.
+    writes: list[str] = []
+    view.image_view.boxes_source.on_change("data", lambda a, o, n: writes.append("b"))
+    view.frame_tick()
+    view.frame_tick()
+    assert writes == []
+
+
+def test_a_live_frame_has_no_boxes_and_a_click_there_is_not_a_cell(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from smc.ui.field_cells import NO_LIVE_CELLS
+
+    view, calls, _cells = _cells_editor(page, monkeypatch)
+    assert _boxes(view) == ["single 0.93"]
+    _key(view, "c")
+    _the_frame(page, monkeypatch, 9)
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: True))
+    view.frame_tick()
+
+    assert _boxes(view) == []
+    assert view.cells_line.object == ""
+    view.on_frame_tap(150.0 * 0.25, 120.0 * 0.25)
+    _key(view, "v")
+    assert calls == []
+    assert view.message.object == NO_LIVE_CELLS
 
 
 def test_a_key_while_a_field_goes_is_dropped_and_said_busy(
