@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.backends.zeiss_mtb import session
 from smc.hardware.backends.zeiss_mtb.api import MTBError, MTBSessionError
@@ -138,11 +139,17 @@ def _shared_on_a_thread(
 
 
 def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    return [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.ERROR
+    ]
 
 
 def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    return [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno == logging.WARNING
+    ]
 
 
 def _fake_zeiss_profile(tmp_path: Path) -> Profile:

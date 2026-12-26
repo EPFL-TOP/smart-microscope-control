@@ -6,8 +6,7 @@ The fake reproduces it with ``autofocus_target_um`` and
 ``autofocus_drive_after_reads`` (m2 §12.7). Unless a test says otherwise:
 ``z_soft_limits_um = [10, 4350]``, Z at 4269.44 µm (the dish at 10x),
 ``max_engage_excursion_um = 50``, ``settle_s = 0.05``, objective ``10x``,
-``lock_timeout_s = LOCK_TIMEOUT_S`` (the autofocus's default lock wait is
-still shortened to ``LOCK_S``, for a profile that sets none). "Declared" is
+``lock_timeout_s = LOCK_TIMEOUT_S``. "Declared" is
 ``[autofocus] engage_drives_z_to_offset = true``.
 
 A test whose point is that something happens *inside* the settle window
@@ -15,8 +14,9 @@ widens the window, so that a slow poll (Windows sleeps in 15.6 ms steps)
 cannot let the window end first. A test that expects the lock to come waits
 under a deadline of ``LOCK_TIMEOUT_S``, since a runner can be late by 0.15 s
 (measured, #275); a test whose point is the deadline passes
-``lock_timeout_s=LOCK_S``. Threads meet on events (FM-44); messages are
-compared whole (FM-45).
+``lock_timeout_s=LOCK_S``, and one that also needs a poll before it runs on
+a clock it owns. Threads meet on events (FM-44); messages are compared whole
+(FM-45).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -44,6 +45,7 @@ from test_mm_autofocus import (
 )
 
 import smc.hardware.backends.mm as mm
+import smc.hardware.safety as safety
 from log_lines import said
 from smc.drive import DriveResult, set_autofocus_offset
 from smc.hardware.capabilities import ObjectiveTurret, XYStage
@@ -90,12 +92,6 @@ OUTSIDE = "outside the soft limits [10, 4350] µm"
 BEYOND = "more than [safety] max_engage_excursion_um (50 µm) beyond where it started"
 # A deadline a stalled runner cannot reach, as the settle-window tests' 2-3 s (#275).
 LOCK_TIMEOUT_S = 3.0
-
-
-@pytest.fixture(autouse=True)
-def short_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Read at call time (m2 §3.6), as test_mm_autofocus.py shortens it.
-    monkeypatch.setattr(mm, "DEFAULT_LOCK_TIMEOUT_S", LOCK_S)
 
 
 def _unseen(
@@ -667,7 +663,7 @@ def test_a_first_poll_late_by_more_than_lock_s_does_not_end_the_engage(
 
 
 def test_a_lock_whose_z_never_settles_is_given_up_switched_off_and_named(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with _stand(_guarded(lock_timeout_s=LOCK_S)) as stand:
         reads: list[int] = []
@@ -677,7 +673,27 @@ def test_a_lock_whose_z_never_settles_is_given_up_switched_off_and_named(
             return Z0 + 1.0 * len(reads)
 
         stand.core.autofocus_target_um = creeping
-        with caplog.at_level(logging.WARNING):
+        # The wait needs a poll before its 0.2 s deadline, to read "locked, not
+        # settled", and a stalled runner gives none: the clock is the test's and only
+        # the wait's own sleeps move it (FM-44). The name `time` of the two modules
+        # that wait, never the shared `time.monotonic`.
+        now = [0.0]
+        asked: list[float] = []
+
+        def monotonic() -> float:
+            # A wait that spins without a sleep would never reach the deadline:
+            # it fails here instead of hanging.
+            asked.append(now[0])
+            assert len(asked) < 1000, "the wait did not end"
+            return now[0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        with monkeypatch.context() as clock, caplog.at_level(logging.WARNING):
+            owned = SimpleNamespace(monotonic=monotonic, sleep=sleep)
+            clock.setattr(mm, "time", owned)
+            clock.setattr(safety, "time", owned)
             assert stand.af.engage() is False
         assert stand.core.log == [ON, OFF]
         assert stand.af.is_engaged() is False

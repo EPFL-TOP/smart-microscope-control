@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from log_lines import records_of
 from recording_autofocus import RecordingAutofocus
 from smc import drive
 from smc.hardware import Microscope
@@ -102,7 +103,9 @@ def test_a_z_jog_in_doubt_moves_past_limits_of_the_absolute_frame_and_says_so(
         landed = m.require(ZStage).move_by_um(20.0)
     assert landed == pytest.approx(POWER_ON_Z_UM + 20.0, abs=1e-6)  # far from LIMITS
     assert _focus_moves(fake) == [pytest.approx(POWER_ON_Z_UM + 20.0)]
-    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    lines = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.INFO
+    ]
     assert any(
         "z: move_by 20.0 µm to 34.99 µm; the frame of Z is in doubt: the soft limits "
         "are not compared" in line

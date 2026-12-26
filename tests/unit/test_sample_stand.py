@@ -986,7 +986,7 @@ def test_the_stand_camera_warns_once_above_the_textures_tile(
         camera.snap()
         camera.snap()
 
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r for r in records_of(caplog, "smc") if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert "aliased" in warnings[0].getMessage()
 

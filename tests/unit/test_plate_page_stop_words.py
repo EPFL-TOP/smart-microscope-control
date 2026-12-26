@@ -22,6 +22,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from pymmcore_plus import CMMCorePlus
 
+from log_lines import said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera
 from smc.hardware.errors import MicroscopeHaltedError, MotionInProgressError
@@ -189,7 +190,7 @@ def test_stop_during_a_scan_on_a_refusing_stand_says_the_same_and_the_console_sa
         "scan failed: MicroscopeHaltedError: the microscope was stopped; "
         "press Resume to continue"
     ) in caplog.messages
-    for message in caplog.messages:
+    for message in said(caplog, "smc"):
         _says_no_api_call(message)
     # And the record the cards draw says it the same way, with the layer's text kept in
     # the run document.

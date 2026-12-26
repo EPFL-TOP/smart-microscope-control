@@ -21,6 +21,7 @@ from test_mm_channels import FakeClock, Thread, ti2, ti2_core, ti2_profile
 
 import smc.hardware.backends.mm as mm
 import smc.hardware.safety as safety
+from log_lines import records_of
 from smc.hardware.capabilities import XYStage, ZStage
 from smc.hardware.errors import (
     HardwareError,
@@ -57,7 +58,11 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
 
 
 def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
 
 
 def _warnings_of_the_move(caplog: pytest.LogCaptureFixture) -> list[str]:

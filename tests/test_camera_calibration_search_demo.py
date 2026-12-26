@@ -25,6 +25,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Camera, Limits, XYStage
 from smc.hardware.errors import HardwareError
@@ -353,7 +354,7 @@ def test_a_sparse_start_is_passed_over_and_a_dense_field_is_used(
     passed = [r for r in caplog.records if "passed over" in r.getMessage()]
     assert len(passed) == 3
     assert {r.levelno for r in passed} == {logging.INFO}
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING]
 
 
 def test_a_start_that_calibrates_is_the_only_field_tried(
@@ -519,7 +520,11 @@ def test_a_stop_during_the_search_leaves_the_stage_where_it_is_and_says_where_it
     probe = (SECOND[0] + 96.0, SECOND[1])
     _close(_here(microscope), probe)
     assert stage.targets[-1] == pytest.approx(probe, abs=0.05)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
     # The attempt's own, from its field's start, then the search's, from the origin.
     assert any("not returned to (940.0, 0.0) µm" in line for line in warnings)
     assert any("not returned to (0.0, 0.0) µm" in line for line in warnings)
@@ -1009,7 +1014,11 @@ def test_a_stop_names_the_start_the_search_began_at_and_not_the_origin(
     )
 
     assert record.status is StageStatus.stopped
-    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
     assert any("not returned to (1234.5, -678.9) µm" in line for line in warnings)
     assert any("is left at (2270.5, -678.9) µm" in line for line in warnings)
 
@@ -1159,7 +1168,11 @@ def test_a_return_that_the_stage_did_not_make_is_said_in_a_warning(
     assert stage.moves == 8
     # The failure is the search's, as ever; the stage is where it stopped, and says so.
     assert "(2 tried in " in reason
-    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
     assert any(
         "left at (940.0, 0.0) µm, not returned to (0.0, 0.0) µm" in line
         for line in warnings
@@ -1188,7 +1201,7 @@ def test_a_stop_in_the_settle_after_the_return_leaves_no_false_warning(
     # no line says it was not returned there.
     assert record.status is StageStatus.stopped
     _close(_here(microscope), START)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING]
 
 
 def test_the_progress_of_a_bounded_search_counts_the_fields_it_will_try(
@@ -1556,7 +1569,7 @@ def test_a_stop_after_a_field_passed_over_as_weak_sends_no_move(
     assert len(seen) == 1
     assert stage.moves == 0
     _close(_here(microscope), START)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING]
 
 
 # --------------------- where a search ends, a probe in the reach, a dark start (m3 §32.11)
@@ -1594,7 +1607,11 @@ def _scripted(
 
 
 def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
 
 
 def test_a_second_search_starts_where_the_first_one_started(

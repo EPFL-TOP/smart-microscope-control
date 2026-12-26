@@ -46,6 +46,7 @@ from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
 import smc.ui.session as session_module
+from log_lines import STRAY_LOGGER, stray
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     Autofocus,
@@ -4450,27 +4451,51 @@ def test_live_keeps_frames_until_ended_and_says_how_many(
     assert not status.halted
 
 
+#: The loggers of servers and page sessions, whose lines what another test left behind
+#: writes into this one's window (FM-359), and the root of the stray written on purpose.
+#: Every other logger is counted: a line per frame of any library is a console line.
+_OTHERS_LOGGERS = (
+    "asyncio",
+    "bokeh",
+    "panel",
+    "tornado",
+    STRAY_LOGGER.partition(".")[0],
+)
+
+
+def _console_lines(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
+    return [
+        (r.name, r.getMessage())
+        for r in caplog.records
+        if r.name.partition(".")[0] not in _OTHERS_LOGGERS
+    ]
+
+
 def test_live_logs_its_start_and_its_end_and_not_a_line_per_frame(
     page: PlatePage, fake_microscope: Microscope, caplog: pytest.LogCaptureFixture
 ) -> None:
     # FM-62, FM-148: a console that blocks must not hold the worker ten times a second.
-    # The root at DEBUG, as pymmcore-plus leaves it once a core is open: every record
-    # of every logger is a console line, so all of them are counted, not one logger's.
+    # The root at DEBUG, as pymmcore-plus leaves it once a core is open, so a record of
+    # any level reaches the console, so every logger is counted but the servers' and
+    # page sessions' (_OTHERS_LOGGERS): what another test left behind writes in the
+    # window too (FM-359), and the stray lines below stand in for it.
     fake_microscope.override(Camera, FrameCamera(_ramp_frame()))
     caplog.clear()
+    stray(logging.DEBUG, "a server's stats line, before the window")
     with caplog.at_level(logging.DEBUG):
         page.live(True)
         # The first frames may light up what the stand reads lazily, once (a backend
         # says that a light has no intensity property); after them, five more frames
-        # are taken and no record, of any logger, is written for any of them.
+        # are taken and no record, of any of those loggers, is written for any of them.
         _wait_for_frames(page, 3)
-        before = [(r.name, r.getMessage()) for r in caplog.records]
+        before = _console_lines(caplog)
+        stray(logging.WARNING, "a library's warning, inside the window")
         _wait_for_frames(page, 8)
-        after = [(r.name, r.getMessage()) for r in caplog.records]
+        after = _console_lines(caplog)
         page.live(False)
         assert page.join(10.0)
     assert after == before
-    lines = [(r.name, r.getMessage()) for r in caplog.records]
+    lines = _console_lines(caplog)
     assert lines[0] == ("smc.ui.session", "live: started from the plate page")
     assert lines[-1][0] == "smc.ui.session"
     assert re.fullmatch(r"live ended: \d+ frames in \d+\.\d s", lines[-1][1]), lines
@@ -4481,17 +4506,20 @@ def test_live_whose_pixel_size_cannot_be_read_logs_the_failed_read_once(
 ) -> None:
     # #288, FM-62, FM-148: a read of state() that fails was a DEBUG line per frame
     # (13 lines for 10 frames and 3 status ticks, measured). Both writers of the line,
-    # the live worker and the tab's tick, are in the window; every logger is counted.
+    # the live worker and the tab's tick, are in the window; every logger is counted but
+    # the servers' and page sessions' (_OTHERS_LOGGERS, FM-359).
     fake_microscope.override(Camera, FrameCamera(_ramp_frame(), pixel_size_um=None))
     caplog.clear()
+    stray(logging.DEBUG, "a server's stats line, before the window")
     with caplog.at_level(logging.DEBUG):
         page.live(True)
         _wait_for_frames(page, 3)
-        before = [(r.name, r.getMessage()) for r in caplog.records]
+        before = _console_lines(caplog)
+        stray(logging.WARNING, "a library's warning, inside the window")
         _wait_for_frames(page, 8)
         for _ in range(3):
             page.status()
-        after = [(r.name, r.getMessage()) for r in caplog.records]
+        after = _console_lines(caplog)
         page.live(False)
         assert page.join(10.0)
     assert after == before

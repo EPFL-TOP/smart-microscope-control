@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from log_lines import records_of
 from smc.hardware.backends.zeiss_mtb import dotnet
 from smc.hardware.backends.zeiss_mtb.api import (
     STABILIZER_TIMEOUT_MS,
@@ -1041,7 +1042,7 @@ def test_coreclr_that_connect_loaded_is_not_loaded_a_second_time(
         f"MTB .NET runtime: coreclr, {config} (already loaded in this process)"
         in caplog.messages
     )
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING] == []
 
 
 def test_coreclr_that_something_else_set_up_is_left_alone_and_said_so(
@@ -1080,7 +1081,7 @@ def test_another_runtime_config_after_coreclr_was_loaded_warns_naming_both(
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
         dotnet.connect(dll, runtime_config=other)
-    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    [warning] = [r for r in records_of(caplog, "smc") if r.levelno == logging.WARNING]
     assert str(first) in warning.getMessage()
     assert str(other) in warning.getMessage()
     assert [c for c in calls if c.startswith("pythonnet.load")] == [

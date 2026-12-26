@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from log_lines import records_of
+
 if os.environ.get("SMC_REQUIRE_UI"):
     import panel  # noqa: F401  # CI must fail, not skip, when the extra is missing
 else:
@@ -295,7 +297,7 @@ def test_a_store_that_cannot_be_written_leaves_the_recipe_done(
     outcome = _done(page)
 
     assert outcome == expected
-    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    warnings = [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING]
     assert len(warnings) == 1
     assert "was not kept" in warnings[0].getMessage()
 
@@ -332,7 +334,11 @@ def test_a_kept_file_that_cannot_be_used_is_none_and_logged_once(
     assert page.session.recipe_times(PLATE_TO_NIS) is None
     assert page.session.recipe_times(PLATE_TO_NIS) is None
 
-    said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    said = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
     assert len(said) == 1
     assert "recipe-times:demo/plate-to-nis: not JSON" in said[0]
 

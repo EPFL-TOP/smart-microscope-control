@@ -28,7 +28,7 @@ import pytest
 from pymmcore_plus import DeviceType
 
 import smc.hardware.backends.mm as mm
-from log_lines import said
+from log_lines import records_of, said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, ChannelPreset, Channels
 from smc.hardware.errors import (
@@ -380,7 +380,9 @@ def test_a_select_whose_lamp_reads_stale_for_a_while_still_returns_bf(
         with caplog.at_level(logging.INFO):
             assert microscope.require(Channels).select("BF") == "BF"
         assert [
-            r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
+            r.getMessage()
+            for r in records_of(caplog, "smc")
+            if r.levelno >= logging.WARNING
         ] == []
         assert (
             "channels: Channel BF: a setting read its previous value right after the "
