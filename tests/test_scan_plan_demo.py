@@ -23,6 +23,7 @@ import pytest
 import useq
 from pydantic import ValidationError
 
+from log_lines import records_of
 from objective_offsets_stand import (
     FORTY,
     NOT_MEASURED,
@@ -499,7 +500,9 @@ def test_a_calibration_document_wins_over_the_documents_own(
         "the camera is turned 20.0° from the stage axes: at overlap 0.1 the grid "
         "leaves gaps between fields; use overlap=0.69",
     )
-    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    infos = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.INFO
+    ]
     assert (
         f"camera calibration of {IN_PLACE} from {other.as_posix()}, "
         f"measured {SEEDED_AT}" in infos
@@ -555,7 +558,9 @@ def test_a_calibration_of_an_unknown_objective_is_given_to_a_plan_without_a_turr
     assert result.matrix_source == "camera-calibration"
     assert result.calibration_from == other.as_posix()
     # No objective is "None" in a line an operator reads.
-    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    infos = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.INFO
+    ]
     assert (
         f"camera calibration of an unknown objective from {other.as_posix()}, "
         f"measured {SEEDED_AT}" in infos
@@ -1658,7 +1663,11 @@ def test_a_plate_without_objective_is_planned_unshifted_and_says_so(
     assert result.fields == unshifted.fields
     # The frame's line comes before the camera's, and is a WARNING too.
     assert result.assumed == (line, NO_CALIBRATION.format(objective=TEN))
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno == logging.WARNING
+    ]
     assert line in warnings
 
 

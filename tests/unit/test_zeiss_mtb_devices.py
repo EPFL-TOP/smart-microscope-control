@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from pymmcore_plus import CMMCorePlus
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.backends.zeiss_mtb import session
 from smc.hardware.backends.zeiss_mtb.api import AxisInfo, ChangerElement, MTBError
@@ -561,7 +562,9 @@ def test_unload_darkens_the_light_and_never_raises(
         core.unloadAllDevices()
     assert fake.colibri.lit() == [385]
     assert fake.changers["MTBTLShutter"].position() == 2
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    errors = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.ERROR
+    ]
     assert any(e.startswith("LIGHT MAY STILL BE ON: Colibri:") for e in errors)
     assert core.getLoadedDevices() == ("Core",)
 

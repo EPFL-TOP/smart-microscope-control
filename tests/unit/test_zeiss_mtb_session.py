@@ -116,7 +116,7 @@ def test_unsetting_the_dll_after_login_warns_and_changes_nothing(
         with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
             session.set_api_dll(None)
         assert session._api_dll == dll
-    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    [warning] = [r for r in records_of(caplog, "smc") if r.levelno == logging.WARNING]
     assert str(dll) in warning.getMessage()
     assert "mtb_api_dll (the default MTBApi.dll) takes effect" in warning.getMessage()
 
@@ -133,7 +133,7 @@ def test_a_dll_named_after_a_login_on_the_default_warns_naming_the_default(
         with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
             session.set_api_dll(other)
         assert session._api_dll is None
-    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    [warning] = [r for r in records_of(caplog, "smc") if r.levelno == logging.WARNING]
     assert "MTB already runs on the default MTBApi.dll" in warning.getMessage()
     assert str(other) in warning.getMessage()
     assert "None" not in warning.getMessage()
@@ -306,7 +306,7 @@ def test_a_runtime_config_named_after_a_login_on_the_default_runtime_warns_namin
         with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
             session.set_runtime_config(other)
         assert session._runtime_config is None
-    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    [warning] = [r for r in records_of(caplog, "smc") if r.levelno == logging.WARNING]
     assert "MTB already runs on the default .NET runtime" in warning.getMessage()
     assert str(other) in warning.getMessage()
     assert "None" not in warning.getMessage()
@@ -323,7 +323,7 @@ def test_unsetting_the_runtime_config_after_login_warns_and_changes_nothing(
         with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
             session.set_runtime_config(None)
         assert session._runtime_config == config
-    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    [warning] = [r for r in records_of(caplog, "smc") if r.levelno == logging.WARNING]
     assert str(config) in warning.getMessage()
     assert "mtb_runtime_config (the default .NET runtime) takes effect" in (
         warning.getMessage()
@@ -697,7 +697,9 @@ def test_the_exit_handler_runs_every_darkener_even_when_one_fails_then_logs_out(
     assert ran == ["fails", "B"]
     assert fake.colibri.lit() == []
     assert controller is not None
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    errors = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.ERROR
+    ]
     assert any(
         "LIGHT MAY STILL BE ON: A: the shutter did not move" in e for e in errors
     )
@@ -724,7 +726,7 @@ def test_exit_closes_a_tl_shutter_left_open_through_its_own_darkener(
             session.shared()._close_at_exit()
         assert fake.changers["MTBTLShutter"].position() == 2
         assert fake.colibri.lit() == []
-        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert not [r for r in records_of(caplog, "smc") if r.levelno >= logging.ERROR]
     close_core(core)
 
 
@@ -977,7 +979,9 @@ def process_end(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    return [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.ERROR
+    ]
 
 
 def _switched_off_before_the_logout(fake: FakeMTB) -> bool:
@@ -1214,7 +1218,11 @@ def test_a_logout_thread_the_interpreter_refuses_runs_the_logout_inline(
                 registered[0]()
     assert fake.logouts == 1
     assert process_end == []
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno == logging.WARNING
+    ]
     assert len(warnings) == 1
     assert "could not start a thread for MTB's logout" in warnings[0]
     assert "can't create new thread at interpreter shutdown" in warnings[0]

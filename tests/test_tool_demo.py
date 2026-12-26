@@ -1240,8 +1240,10 @@ def test_the_offline_pace_begins_the_step_before_it_holds_so_that_a_tick_can_see
 def test_the_offline_pace_holds_an_offline_step_only_and_never_on_the_test_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Short, so that a hold the pace should not make ends the test by its own run-out.
-    monkeypatch.setattr(f"{__name__}._HOLD_S", 2.0)
+    # Short, so that a hold the pace should not make ends the test by its own run-out, and
+    # long enough that a stall of the test's thread does not end a hold it should make
+    # (10 s against a stall of 2 s): only a failing test pays it.
+    monkeypatch.setattr(f"{__name__}._HOLD_S", 10.0)
     pace = OfflinePace(monkeypatch)
     for tool in (
         "scan",

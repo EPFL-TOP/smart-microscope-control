@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Channels, LightSource, ObjectiveTurret
 from smc.hardware.core import close_core, open_core
@@ -61,7 +62,7 @@ def test_a_turn_on_the_demo_reads_z_around_it_and_reports_no_move(
         f"objective_turret: turned to '{label}'; Z is 0.00 µm, as before"
         in caplog.messages
     )
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING] == []
     assert turret.current() == label
 
 

@@ -29,6 +29,7 @@ import numpy.typing as npt
 import pytest
 import useq
 
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, XYStage
 from smc.hardware.errors import MicroscopeHaltedError, SafetyRefusedError
@@ -664,7 +665,11 @@ def test_every_well_lost_ends_with_one_line_and_one_next_action_and_the_stage_st
     b1 = (EXACT[0], EXACT[1] - PITCH_UM)
     assert math.dist(last, b1) < 4800.0 + 1.0
     assert _here(stand) == pytest.approx(last, abs=0.1)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno == logging.WARNING
+    ]
     assert len(warnings) == 1
     assert warnings[0].startswith(
         "plate-walls stopped at B1's +X wall: the stage is left at ("
