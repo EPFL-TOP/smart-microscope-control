@@ -202,7 +202,8 @@ docstring-code-format = true
 # ----------------------------------------------------------------------------
 [tool.mypy]
 # No python_version pin: numpy's stubs use 3.12 syntax, and CI runs mypy on 3.12.
-files = ["src/smc"]
+# The one script of `scripts/` that the pytest walks import (#1119).
+files = ["src/smc", "scripts/dev/ui_snap_dark.py"]
 strict = true
 warn_unreachable = true
 pretty = true

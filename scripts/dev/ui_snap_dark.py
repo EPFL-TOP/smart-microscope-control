@@ -4,13 +4,15 @@ The operator's tool stops at the choice of the fields only when ``dark-objects``
 ``low-mag-survey`` keeps a field among them. On the demo's own sample it does neither: the cells
 are bright, and the glass (texture 40 over noise 20) reads rough on every tile of a 10x frame, so
 the survey bans every field (measured for #947: ``chose no field in any well (21 dark-object cells
-found)``). ``tests/test_recipe_ten_x_end_demo.py`` adjusts the sample, never the algorithm's
-defaults: the cells dark (the profile's ``[sample] cell_intensity``) and the glass smoother
-(``texture_std`` 20 over ``noise_std`` 55, which the profile cannot say) on the 10x's frames, the
-only ones the survey reads; the 40x's frames keep the demo's own glass, over which the recipe's
-check of the scan objective's kept calibration reads the field with room (#1025). The server and
-the seed of the camera calibrations that ``ui_snap`` runs for its scan states are started through
-this file so that the glass is the same in both, and in the calibrations the recipe checks.
+found)``). The sample is adjusted, never the algorithm's defaults: the cells dark (the profile's
+``[sample] cell_intensity``) and the glass smoother (``texture_std`` 20 over ``noise_std`` 55,
+which the profile cannot say) on the 10x's frames, the only ones the survey reads; the 40x's
+frames keep the demo's own glass, over which the recipe's check of the scan objective's kept
+calibration reads the field with room (#1025). The server and the seed of the camera calibrations
+that ``ui_snap`` runs for its scan states are started through this file, so that the glass is the
+same in both and in the calibrations the recipe checks; the pytest walks of the tool
+(``tests/test_recipe_ten_x_end_demo.py`` and those that share its sample) call ``smooth_glass``,
+so that they draw the same glass (#1119).
 
     python scripts/dev/ui_snap_dark.py serve <smc.cli arguments>
     python scripts/dev/ui_snap_dark.py seed <profile> <scratch.json>
@@ -37,9 +39,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-#: The glass the survey reads as smooth (``tests/test_recipe_ten_x_end_demo.py``'s ``TEXTURE_STD``
-#: and ``NOISE_STD``: a texture of 20 over a noise of 60 reads 0.25 against the 0.32 limit; the
-#: walks draw 55 since #1044, which their docstring explains). The survey reads the 10x's frames.
+#: The glass the survey reads as smooth, on the 10x's frames, the only ones it reads: a texture of
+#: 20 over a noise of 60 reads 0.25 against the 0.32 limit (measured for #946). 55 and not 60
+#: since #1044, when a well swept with one snap fewer failed the camera calibration at 60: every
+#: snap draws the next noise of one generator, and no verdict may rest on one draw.
 TEXTURE_STD = 20.0
 NOISE_STD = 55.0
 #: The glass of a frame the survey never reads: a pixel under ``FINE_PIXEL_UM`` is the scan
@@ -81,7 +84,7 @@ def smooth_glass() -> None:
             finally:
                 self.texture_std, self.noise_std = coarse
 
-    sample_stand.PlateSample = functools.partial(  # type: ignore[misc]
+    sample_stand.PlateSample = functools.partial(  # type: ignore[attr-defined,assignment]
         Glass, texture_std=TEXTURE_STD, noise_std=NOISE_STD
     )
 

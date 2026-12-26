@@ -39,11 +39,10 @@ def dark() -> ModuleType:
 
 
 def test_the_glass_is_the_one_the_demo_walks_read_as_smooth(dark: ModuleType) -> None:
-    # The walks adjust the sample in-process (``test_recipe_ten_x_end_demo``); the shim does the
-    # same for a server, so the two must not drift apart.
-    walks = pytest.importorskip("test_recipe_ten_x_end_demo")
-
-    assert (dark.TEXTURE_STD, dark.NOISE_STD) == (walks.TEXTURE_STD, walks.NOISE_STD)
+    # The walks draw through this script (``smooth_glass``), so there is one definition of the
+    # glass; what each objective's frames of a walk get is pinned under the walks' own fixture
+    # (``test_the_walks_draw_each_objectives_frames_over_the_glass_it_reads``). The numbers are
+    # measured (#946, #1044): a change of them is a change of what the walks see.
     assert (dark.TEXTURE_STD, dark.NOISE_STD) == (20.0, 55.0)
 
 

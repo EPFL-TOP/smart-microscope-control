@@ -11,12 +11,9 @@ pressed from the shift's view writes the list of the choice shown, with the shif
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -24,7 +21,6 @@ import pytest
 
 import test_recipe_ten_x_end_demo as walks
 from test_recipe_ten_x_end_demo import (
-    DARK_INTENSITY,
     _keep_calibrations,
     _open,
     _save_the_list,
@@ -42,41 +38,21 @@ from smc.hardware.profile import Profile
 from smc.plugins.nis_export.format import decode
 from smc.plugins.slots import NisExportResult, ObjectiveShiftResult, RouteResult
 from smc.run import RunDocument
-from smc.testing import sample_stand
 from smc.ui.controller import PlatePage
 from smc.ui.shift_overlay import NEUTRAL_GREY, SHIFT_APPLIED, SHIFT_SWITCH
 from smc.ui.tool_page import ToolView
 
 pytestmark = pytest.mark.demo
 
-ROOT = Path(__file__).resolve().parents[1]
 #: The shift the 40x images the plate with: what the Ti2-E measured (m3 §34.8), and what the
 #: served ``/ui-check`` profile gives it (m5 §37 D9).
 SHIFT_UM = (16.0, -40.0)
 
 
-@pytest.fixture(scope="module")
-def dark() -> ModuleType:
-    """``scripts/dev/ui_snap_dark.py``, loaded as ``tests/test_dev_ui_snap_dark.py`` loads it."""
-    spec = importlib.util.spec_from_file_location(
-        "ui_snap_dark_script", ROOT / "scripts" / "dev" / "ui_snap_dark.py"
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.fixture(autouse=True)
-def _the_glass_and_the_shift_of_the_ui_check(
-    monkeypatch: pytest.MonkeyPatch, dark: ModuleType
-) -> None:
-    """The demo's cells dark, the glass ``/ui-check`` draws, and the 40x shifted by the Ti2-E's shift: before any stand opens, undone at the end of the test."""
-    monkeypatch.setattr(sample_stand, "CELL_INTENSITY", DARK_INTENSITY)
-    monkeypatch.setattr(sample_stand, "PlateSample", sample_stand.PlateSample)
-    dark.smooth_glass()
+def _the_glass_and_the_shift_of_the_ui_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walks' glass, which is ``/ui-check``'s, and the 40x shifted by the Ti2-E's shift: before any stand opens, undone at the end of the test."""
+    walks._draw_the_walks_glass(monkeypatch)
     monkeypatch.setattr(walks, "FORTY_SHIFT_UM", SHIFT_UM)
 
 
