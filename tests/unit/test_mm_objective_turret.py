@@ -30,7 +30,7 @@ from test_mm_channels import (
 )
 
 import smc.hardware.backends.mm as mm
-from log_lines import said
+from log_lines import records_of, said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import (
@@ -323,7 +323,9 @@ def test_the_turns_label_is_read_again_until_it_is_the_label_asked_for(
             f"objective_turret 'Nosepiece': read {TEN!r} right after the turn, then "
             f"{FORTY!r}: a read right after a set may be the previous value (FM-188)"
         ]
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING
+        ] == []
 
 
 def test_a_label_that_is_fresh_at_once_is_read_once_and_logs_nothing_about_it(
@@ -539,7 +541,9 @@ def test_a_turn_reads_z_before_and_once_still_after_and_logs_what_the_stand_did(
             "objective_turret: turned to '1-Plan Fluor 4x'; the stand moved Z from "
             "561.52 µm to 570.22 µm (+8.70 µm)"
         ]
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING
+        ] == []
         # No Z move of the layer's: the turn is all it sent.
         assert core.log == [f"setStateLabel('Nosepiece', {FOUR!r})"]
 
@@ -1083,7 +1087,7 @@ def test_a_condenser_fault_after_the_turn_says_the_objective_turned_and_raises(
         # hold its traceback, and the core with it.
         assert not [
             arg
-            for record in caplog.records
+            for record in records_of(caplog, "smc")
             for arg in (record.args if isinstance(record.args, tuple) else ())
             if isinstance(arg, BaseException)
         ]
@@ -1318,7 +1322,9 @@ def test_a_turn_lowers_z_then_turns_then_brings_z_back_by_the_stands_step(
             "objective_turret: Z brought back to 4147.50 µm: 4195.00 µm before the turn "
             "plus the stand's own step of -47.50 µm",
         ]
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING
+        ] == []
 
 
 def test_a_turn_in_segments_turns_between_the_last_segment_down_and_the_first_up(
@@ -2343,7 +2349,9 @@ def test_a_step_inside_its_band_is_used_as_read_and_says_nothing_more(
         with caplog.at_level(logging.INFO):
             microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
         assert core.log == [LOWER, TURN_40, _set_z(4195.0 - 47.4)]
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING
+        ] == []
         assert _mm_lines(caplog, logging.INFO)[-1] == (
             "objective_turret: Z brought back to 4147.60 µm: 4195.00 µm before the turn "
             "plus the stand's own step of -47.40 µm"
@@ -2364,7 +2372,9 @@ def test_a_pair_with_no_band_uses_the_step_read_and_says_so(
             f"setStateLabel('Nosepiece', {FOUR!r})",
             _set_z(4195.0 + 0.74),
         ]
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING
+        ] == []
         assert (
             f"objective_turret: no band in [safety.turn_z_step_um] for {TEN!r} -> "
             f"{FOUR!r}: the step read, +0.74 µm, is used as read"
@@ -2677,7 +2687,11 @@ TURRET_LABELS = (
 
 
 def _facade_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno >= logging.WARNING
+    ]
 
 
 def test_band_labels_the_turret_lacks_are_warned_once_when_the_facade_is_built(

@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from pymmcore_plus import DeviceType
 
+from log_lines import records_of
 from smc.hardware.backends.mm import MMCamera
 from smc.hardware.errors import HardwareError, MicroscopeHaltedError
 from smc.hardware.safety import Executor
@@ -216,7 +217,7 @@ def test_a_failed_close_says_the_light_may_still_be_on_and_returns_no_frame(
     assert "the shutter did not move" in str(info.value)
     # The exposure ran: the frame existed, and is not handed to the caller.
     assert core.log == [OPEN, SNAP, CLOSE]
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    errors = [r for r in records_of(caplog, "smc") if r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert errors[0].getMessage().startswith("LIGHT MAY STILL BE ON: Colibri: ")
     assert "the shutter did not move" in errors[0].getMessage()
@@ -259,7 +260,9 @@ def test_an_interrupt_is_not_turned_into_a_failure_by_a_close_that_fails(
     with pytest.raises(KeyboardInterrupt):
         _camera(core).snap()
     assert core.log == [OPEN, SNAP, CLOSE]
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    errors = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.ERROR
+    ]
     assert len(errors) == 1
     assert errors[0].startswith("LIGHT MAY STILL BE ON: Colibri: ")
 
@@ -273,7 +276,9 @@ def test_a_second_interrupt_during_the_close_says_the_light_may_be_on_and_is_rai
     with pytest.raises(KeyboardInterrupt):
         _camera(core).snap()
     assert core.log == [OPEN, SNAP, CLOSE]
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    errors = [
+        r.getMessage() for r in records_of(caplog, "smc") if r.levelno == logging.ERROR
+    ]
     assert len(errors) == 1
     assert errors[0].startswith("LIGHT MAY STILL BE ON: Colibri: ")
 

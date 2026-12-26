@@ -46,6 +46,7 @@ from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
 import smc.ui.session as session_module
+from log_lines import records_of, stray
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     Autofocus,
@@ -4454,23 +4455,33 @@ def test_live_logs_its_start_and_its_end_and_not_a_line_per_frame(
     page: PlatePage, fake_microscope: Microscope, caplog: pytest.LogCaptureFixture
 ) -> None:
     # FM-62, FM-148: a console that blocks must not hold the worker ten times a second.
-    # The root at DEBUG, as pymmcore-plus leaves it once a core is open: every record
-    # of every logger is a console line, so all of them are counted, not one logger's.
+    # The root at DEBUG, as pymmcore-plus leaves it once a core is open, so a record of
+    # any level reaches the console. Counted are the records of the two loggers that a
+    # frame can write to, smc's and pymmcore-plus's: a server of another test writes in
+    # the window too (FM-359), which the stray lines below stand in for.
     fake_microscope.override(Camera, FrameCamera(_ramp_frame()))
     caplog.clear()
+    stray(logging.DEBUG, "a server's stats line, before the window")
     with caplog.at_level(logging.DEBUG):
         page.live(True)
         # The first frames may light up what the stand reads lazily, once (a backend
         # says that a light has no intensity property); after them, five more frames
-        # are taken and no record, of any logger, is written for any of them.
+        # are taken and no record of those loggers is written for any of them.
         _wait_for_frames(page, 3)
-        before = [(r.name, r.getMessage()) for r in caplog.records]
+        before = [
+            (r.name, r.getMessage()) for r in records_of(caplog, "smc", "pymmcore-plus")
+        ]
+        stray(logging.WARNING, "a library's warning, inside the window")
         _wait_for_frames(page, 8)
-        after = [(r.name, r.getMessage()) for r in caplog.records]
+        after = [
+            (r.name, r.getMessage()) for r in records_of(caplog, "smc", "pymmcore-plus")
+        ]
         page.live(False)
         assert page.join(10.0)
     assert after == before
-    lines = [(r.name, r.getMessage()) for r in caplog.records]
+    lines = [
+        (r.name, r.getMessage()) for r in records_of(caplog, "smc", "pymmcore-plus")
+    ]
     assert lines[0] == ("smc.ui.session", "live: started from the plate page")
     assert lines[-1][0] == "smc.ui.session"
     assert re.fullmatch(r"live ended: \d+ frames in \d+\.\d s", lines[-1][1]), lines
@@ -4481,17 +4492,24 @@ def test_live_whose_pixel_size_cannot_be_read_logs_the_failed_read_once(
 ) -> None:
     # #288, FM-62, FM-148: a read of state() that fails was a DEBUG line per frame
     # (13 lines for 10 frames and 3 status ticks, measured). Both writers of the line,
-    # the live worker and the tab's tick, are in the window; every logger is counted.
+    # the live worker and the tab's tick, are in the window; smc's and pymmcore-plus's
+    # records are counted, and a server of another test writes in it too (FM-359).
     fake_microscope.override(Camera, FrameCamera(_ramp_frame(), pixel_size_um=None))
     caplog.clear()
+    stray(logging.DEBUG, "a server's stats line, before the window")
     with caplog.at_level(logging.DEBUG):
         page.live(True)
         _wait_for_frames(page, 3)
-        before = [(r.name, r.getMessage()) for r in caplog.records]
+        before = [
+            (r.name, r.getMessage()) for r in records_of(caplog, "smc", "pymmcore-plus")
+        ]
+        stray(logging.WARNING, "a library's warning, inside the window")
         _wait_for_frames(page, 8)
         for _ in range(3):
             page.status()
-        after = [(r.name, r.getMessage()) for r in caplog.records]
+        after = [
+            (r.name, r.getMessage()) for r in records_of(caplog, "smc", "pymmcore-plus")
+        ]
         page.live(False)
         assert page.join(10.0)
     assert after == before

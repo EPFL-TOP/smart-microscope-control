@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from log_lines import records_of
 from smc.hardware.core import (
     CoreError,
     close_core,
@@ -1017,7 +1018,11 @@ def test_a_failing_unload_does_not_skip_the_detach_in_microscope_close(
         assert detaches == [microscope.core]
         # An error is the unload's own ERROR line, as before (FM-49); an interrupt
         # is not swallowed, so the facade is not closed and `close()` can be retried.
-        said = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        said = [
+            r.getMessage()
+            for r in records_of(caplog, "smc")
+            if r.levelno >= logging.ERROR
+        ]
         if error is KeyboardInterrupt:
             assert said == []
         else:

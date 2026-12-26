@@ -23,6 +23,7 @@ import numpy.typing as npt
 import pytest
 
 import smc.ui.session as session_module
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera
 from smc.plugins.api import PluginParams, PluginResult, RunContext, ShownFrame
@@ -647,10 +648,10 @@ def test_a_failing_frame_listener_is_logged_once(
         "frames in this run"
     ]
     # The text only (FM-98): no record keeps the exception and its frame's pixels.
-    assert all(r.exc_info is None for r in caplog.records)
+    assert all(r.exc_info is None for r in records_of(caplog, "smc"))
     assert all(
         not isinstance(arg, BaseException)
-        for r in caplog.records
+        for r in records_of(caplog, "smc")
         for arg in (r.args if isinstance(r.args, tuple) else ())
     )
 

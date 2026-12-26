@@ -345,7 +345,11 @@ def test_a_selector_that_breaks_a_rule_is_a_finding_not_an_exception_of_the_list
     assert "another" in listed
     assert entry_name not in listed
     assert "gone" not in listed
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno == logging.WARNING
+    ]
     assert len(warnings) == 2
     assert any(entry_name in w and reason in w for w in warnings), warnings
     assert any("gone" in w and "ModuleNotFoundError" in w for w in warnings)

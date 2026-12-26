@@ -18,7 +18,7 @@ from typing import cast
 
 import pytest
 
-from log_lines import said
+from log_lines import records_of, said
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Camera, Limits, XYStage, ZStage
 from smc.hardware.errors import HardwareError
@@ -618,7 +618,7 @@ def test_a_well_whose_every_try_the_jog_bound_refuses_is_not_scanned_and_names_t
         f"A1: no sweep near its centre could run (4 tried, the first: {refusal}), and "
         "the operator focused in B1: the well was not scanned"
     )
-    assert [r.getMessage() for r in caplog.records].count(line) == 1
+    assert [r.getMessage() for r in records_of(caplog, "smc")].count(line) == 1
     assert state.assumed(dry_run=False, fields=0, step_s=0.0, every=0)[1] == line
 
 
@@ -791,7 +791,7 @@ def test_the_operators_well_whose_tries_all_failed_keeps_the_start_anchor_and_sa
 
     assert anchor.source == "start"
     assert anchor.anchor_um == 0.0
-    assert [r.getMessage() for r in caplog.records].count(
+    assert [r.getMessage() for r in records_of(caplog, "smc")].count(
         "A1: no sweep near its centre could run (4 tried, the first: HardwareError: "
         "stage lost): the operator's focus anchors it, 0.00 µm from the map"
     ) == 1

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from pymmcore_plus import CMMCorePlus
 
 import smc
+from log_lines import records_of
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XYStage, ZStage
 from smc.hardware.errors import HardwareError, SafetyRefusedError
@@ -1601,7 +1602,7 @@ def test_a_failing_frame_callback_is_dropped_and_the_run_goes_on(
     # Text, never the error: the kept log record holds no exception (FM-98).
     assert all(
         not isinstance(arg, BaseException)
-        for r in caplog.records
+        for r in records_of(caplog, "smc")
         for arg in (r.args if isinstance(r.args, tuple) else ())
     )
 

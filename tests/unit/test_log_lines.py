@@ -46,7 +46,7 @@ def test_said_ignores_every_other_logger_at_every_level(
         stray(logging.ERROR, "a thread's error, after the line")
     assert said(caplog, OWN) == ["xy_stage XY: stop failed"]
     # ... and the strays are in the list `caplog` holds, which is why a test reads by name.
-    assert {r.name for r in caplog.records} == {STRAY_LOGGER, OWN}
+    assert {STRAY_LOGGER, OWN} <= {r.name for r in caplog.records}
 
 
 def test_said_reads_the_children_of_a_logger_and_not_a_sibling_with_the_same_prefix(

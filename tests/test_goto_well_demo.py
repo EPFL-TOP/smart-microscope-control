@@ -24,6 +24,7 @@ import pytest
 from pymmcore_plus import DeviceType
 from typer.testing import CliRunner
 
+from log_lines import records_of
 from objective_offsets_stand import (
     FORTY,
     MEASURED,
@@ -497,7 +498,7 @@ def test_goto_well_at_40x_on_a_plate_registered_at_10x_lands_shifted(
         f"the plate registered with {TEN} is moved into the frame of {FORTY} by "
         f"(-37.50, +12.25) µm; offsets measured: {TEN} {MEASURED}, {FORTY} {MEASURED}"
     ) in [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [r for r in records_of(caplog, "smc") if r.levelno >= logging.WARNING] == []
 
 
 @pytest.mark.parametrize(
@@ -568,7 +569,9 @@ def test_goto_well_with_an_unmeasured_offset_moves_unshifted_and_says_so(
         assert result.shift_um is None
         assert result.assumed == (line,)
         warnings = [
-            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+            r.getMessage()
+            for r in records_of(caplog, "smc")
+            if r.levelno == logging.WARNING
         ]
         assert warnings == [line]
 
@@ -785,7 +788,11 @@ def test_goto_well_without_a_plate_drives_to_the_holders_estimate(
         LAYOUT_LINE,
     )
     assert record.reads == {"plate": None}
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+    assert [
+        r.getMessage()
+        for r in records_of(caplog, "smc")
+        if r.levelno == logging.WARNING
+    ] == [
         "goto-well: driving to A1 of the 96-well estimated from the stand's holder, "
         "not registered"
     ]

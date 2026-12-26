@@ -30,6 +30,8 @@ from typing import Any, ClassVar, Literal, cast
 import pytest
 from pymmcore_plus import CMMCorePlus
 
+from log_lines import records_of
+
 if os.environ.get("SMC_REQUIRE_UI"):
     import panel as pn  # CI must fail, not skip, when the extra is missing
 else:
@@ -2111,7 +2113,7 @@ def test_a_raise_in_a_screens_draw_does_not_cost_the_strip(
 
     assert view.status_text.object == good
     assert view.stop_button.disabled is False
-    assert [r.exc_info is not None for r in caplog.records].count(True) == 2
+    assert [r.exc_info is not None for r in records_of(caplog, "smc")].count(True) == 2
     # The same through a redraw, which draws both screens too.
     view.refresh()
 
