@@ -14,10 +14,12 @@ unpacking). And a **comprehension over the records that picks no line** and whos
 **kept** (#1157). A condition picks a line when it reads the logger's name or the line's text:
 a level does not, since a library's warning is a warning (``[r for r in caplog.records if
 r.levelno >= logging.WARNING] == []`` fails on one). Kept is compared, indexed, counted,
-unpacked, tested for being empty, given to ``all``, ``next``, ``list``, ``tuple`` or ``sorted``,
-assigned or returned; a membership, ``any`` and a set of names are left. The scan does not
-follow a name to its uses, so a list that is kept for a membership only is reported too. A
-``for`` loop, and a helper that returns ``caplog`` itself, are not seen.
+unpacked, tested for being empty, given to ``all``, ``sum``, ``next``, ``list``, ``tuple``,
+``set``, ``frozenset``, ``sorted`` or a negated ``any``, assigned or returned; a membership and
+an ``any`` that is not negated are left. ``any`` and ``sum`` ask their question of the element,
+so a name or a text read there picks a line too. The scan does not follow a name to its uses, so
+a list that is kept for a membership only is reported too. A ``for`` loop, and a helper that
+returns ``caplog`` itself, are not seen.
 """
 
 from __future__ import annotations
@@ -62,37 +64,57 @@ def _used_exactly(node: ast.AST, parent: ast.AST) -> bool:
     )
 
 
-def _picks_a_line(node: ast.ListComp | ast.GeneratorExp) -> bool:
-    """Whether a condition of the comprehension reads a line's logger name or its text."""
+def _picks_a_line(
+    node: ast.ListComp | ast.SetComp | ast.GeneratorExp, *, element: bool
+) -> bool:
+    """Whether a condition of the comprehension reads a line's logger name or its text.
+
+    With ``element``, what the comprehension gives is read too: the question of ``any`` and
+    of ``sum`` is there.
+    """
+    # Over ``caplog.messages`` the loop's name is the text itself.
+    text: set[str] = set()
+    asked: list[ast.expr] = [node.elt] if element else []
     for generator in node.generators:
-        # Over ``caplog.messages`` the loop's name is the text itself.
-        text: set[str] = set()
-        if (
-            _is_read(generator.iter)
-            and ast.unparse(generator.iter) == "caplog.messages"
-        ):
-            text = {n.id for n in ast.walk(generator.target) if isinstance(n, ast.Name)}
-        for condition in generator.ifs:
-            for part in ast.walk(condition):
-                if isinstance(part, ast.Attribute) and part.attr in LINE_TELLS:
-                    return True
-                if isinstance(part, ast.Name) and part.id in text:
-                    return True
-    return False
+        if ast.unparse(generator.iter) == "caplog.messages":
+            text |= {
+                n.id for n in ast.walk(generator.target) if isinstance(n, ast.Name)
+            }
+        asked.extend(generator.ifs)
+    return any(
+        (isinstance(part, ast.Attribute) and part.attr in LINE_TELLS)
+        or (isinstance(part, ast.Name) and part.id in text)
+        for expression in asked
+        for part in ast.walk(expression)
+    )
 
 
-def _kept(node: ast.AST, parent: ast.AST) -> bool:
+def _called(node: ast.AST) -> str:
+    """The name of the function a call is made of (``""``: not a call of a plain name)."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id
+    return ""
+
+
+def _kept(node: ast.AST, parent: ast.AST, above: ast.AST) -> bool:
     """Whether what a comprehension gives is used so that a stray line changes the verdict."""
+    if _called(parent) == "any":
+        return isinstance(above, ast.UnaryOp) and isinstance(above.op, ast.Not)
     if _used_exactly(node, parent):
         return True
     if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.Return)):
         return True
     if isinstance(parent, ast.Attribute):
         return parent.attr == "count"
-    return (
-        isinstance(parent, ast.Call)
-        and isinstance(parent.func, ast.Name)
-        and parent.func.id in ("all", "list", "next", "sorted", "tuple")
+    return _called(parent) in (
+        "all",
+        "frozenset",
+        "list",
+        "next",
+        "set",
+        "sorted",
+        "sum",
+        "tuple",
     )
 
 
@@ -107,10 +129,12 @@ def unnamed_reads(source: str) -> list[tuple[int, str]]:
     for node in ast.walk(tree):
         # A comprehension over the records that picks no line, and whose result is kept.
         if (
-            isinstance(node, (ast.ListComp, ast.GeneratorExp))
+            isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp))
             and any(_is_read(g.iter) for g in node.generators)
-            and not _picks_a_line(node)
-            and _kept(node, parents[id(node)])
+            and _kept(node, parents[id(node)], parents[id(parents[id(node)])])
+            and not _picks_a_line(
+                node, element=_called(parents[id(node)]) in ("any", "sum")
+            )
         ):
             found.append((node.lineno, ast.unparse(parents[id(node)])))
             continue
@@ -203,6 +227,28 @@ def test_the_scan_finds_each_shape_it_claims_to() -> None:
         "a comprehension filtered by something else than the line": (
             "assert not [a for r in caplog.records for a in r.args if isinstance(a, int)]"
         ),
+        "a comprehension at a level, a bare assertion": (
+            "assert [r for r in caplog.records if r.levelno == 30]"
+        ),
+        "a comprehension at a level, assigned with its type": (
+            "x: list[int] = [r.levelno for r in caplog.records if r.levelno == 30]"
+        ),
+        "the records at a level, made a list": (
+            "assert list(r.levelno for r in caplog.records if r.levelno == 30)"
+        ),
+        "the records at a level, made a tuple": (
+            "assert tuple(r.levelno for r in caplog.records if r.levelno == 30)"
+        ),
+        "a set of names": "assert {r.name for r in caplog.records} == {'a'}",
+        "a set of levels": (
+            "assert {r.levelname for r in caplog.records if r.levelno >= 30} == set()"
+        ),
+        "a set made of the levels": "assert set(r.levelno for r in caplog.records) == {20}",
+        "a set frozen": "assert frozenset(r.levelno for r in caplog.records) == {20}",
+        "no record at a level": "assert not any(r.levelno >= 30 for r in caplog.records)",
+        "a count of the records at a level": (
+            "assert sum(1 for r in caplog.records if r.levelno >= 30) == 0"
+        ),
     }
     for name, source in shapes.items():
         assert len(unnamed_reads(source)) == 1, name
@@ -231,8 +277,22 @@ def test_the_scan_leaves_the_reads_that_a_stray_record_cannot_change() -> None:
         "a comprehension over a read by name": (
             "assert [r.name for r in records_of(caplog, 'smc')] == ['a']"
         ),
-        "a set of names": "assert {r.name for r in caplog.records} == {'a'}",
+        "a membership in a set": "assert 'a' in {r.name for r in caplog.records}",
         "a membership in a comprehension": "assert 'a' in [m for m in caplog.messages]",
+        "a comprehension filtered by getMessage": (
+            "x = [r for r in caplog.records if r.getMessage() == 'a']"
+        ),
+        "a comprehension filtered by message": (
+            "x = [r for r in caplog.records if r.message == 'a']"
+        ),
+        "a comprehension filtered by msg": "x = [r for r in caplog.records if r.msg == 'a']",
+        "no line of a text": "assert not any('a' in m for m in caplog.messages)",
+        "no record of a logger at a level": (
+            "assert not any(r.name == 'x' and r.levelno >= 30 for r in caplog.records)"
+        ),
+        "a count of one logger's records": (
+            "assert sum(r.name == 'x' for r in caplog.records) == 0"
+        ),
         "another object": "assert other.messages == ['a']",
     }
     for name, source in left.items():
