@@ -1358,6 +1358,146 @@ def test_a_closed_stand_in_the_middle_of_the_recipe_is_reconnected_by_the_press_
     assert view.state is not None
     assert view.state.screen == "focus"
     assert view.button.label == LABEL_FOCUSED
+    # A Connect that works says nothing on the warning line.
+    assert view.message.object == ""
+
+
+#: What a stuck MTB's Connect raises: lines that are pasted one by one (#1102).
+_STUCK_LINES = "MTB STUCK: paste these lines:\n$a | Stop-Service\n$a | x"
+_STUCK_SAID = f"connect: CoreError: {_STUCK_LINES}"
+
+
+@pytest.fixture
+def refusing_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """``page`` on a stand whose every Connect raises, as a stuck MTB's or one that NIS-Elements holds does."""
+
+    def refusing() -> Microscope:
+        raise CoreError(_STUCK_LINES)
+
+    controller = PlatePage.closed(
+        _recipe_profile(), tmp_path / "run.json", opener=refusing
+    )
+    try:
+        yield controller
+    finally:
+        controller.close()
+        controller.release()
+
+
+def _left_in_the_middle(page: PlatePage, screen: str) -> None:
+    """The run document a service that restarted in the middle of the recipe finds, on ``screen``."""
+    if screen == "focus":
+        ask(page, "focus-map", "focus-map")
+    elif screen == "ended":
+        reach(page, "map")
+        stamp(page, "started", "map")
+        stamp(page, "ended", "map", how="failed", text="scan: the stage did not answer")
+    else:
+        cells = [cell_at(well, 0.0, 0.0) for well in CHOICE_WELLS]
+        seed = seed_run(
+            page.run_doc.parent,
+            cells=cells,
+            wells=CHOICE_WELLS,
+            write_frames=False,
+            classes=("single",),
+        )
+        _write_route(page, _route_of(seed, CHOICE_STOPS))
+        ask(page, "choice", CHOICE_ASK, CHOICE_TEXT)
+
+
+@pytest.mark.parametrize("screen", ["focus", "ended", "choice"])
+def test_a_connect_that_fails_in_the_middle_of_the_recipe_is_said_line_for_line(
+    refusing_page: PlatePage, screen: str
+) -> None:
+    # #1177: the press of a restarted service is `page.connect()`, whose outcome no screen
+    # drew: a stuck MTB showed neither its diagnosis nor its commands.
+    page = refusing_page
+    _left_in_the_middle(page, screen)
+    view = shown(page)
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == (screen, LABEL_CONNECT)
+    before = events(page)
+    other = shown(page)
+
+    (view.choice_button if screen == "choice" else view.button).clicks += 1
+    assert page.join(WAIT_S), "the connect did not end"
+    view.tick()
+    other.tick()
+
+    assert view.message.object == _STUCK_SAID, view.message.object
+    assert view.message.visible
+    assert events(page) == before
+    # Only the tab that pressed says it, as it says every other press of its own.
+    assert other.message.object == ""
+    # The next tick does not take it away, and does not say it again either: a line that
+    # something else clears must not come back.
+    view.tick()
+    assert view.message.object == _STUCK_SAID
+    view.message.object = ""
+    view.tick()
+    assert view.message.object == ""
+
+
+def test_a_connect_that_fails_inside_the_press_is_said_and_kept(
+    refusing_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-329: a worker that is over before the handler's own tick has its line said inside
+    # the handler, whose guard takes away the line of a press that wrote none.
+    page = refusing_page
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    connect_of_the_page = page.connect
+
+    def connect_and_wait() -> None:
+        connect_of_the_page()
+        assert page.join(WAIT_S), "the connect did not end"
+
+    monkeypatch.setattr(page, "connect", connect_and_wait)
+
+    press(view)
+
+    assert view.message.object == _STUCK_SAID, view.message.object
+    view.tick()
+    assert view.message.object == _STUCK_SAID
+
+
+def test_the_connect_line_waits_for_the_connect_to_end_and_goes_with_one_that_works(
+    tmp_path: Path,
+) -> None:
+    release = threading.Event()
+    presses: list[None] = []
+
+    def opener() -> Microscope:
+        presses.append(None)
+        if len(presses) == 1:
+            assert release.wait(WAIT_S)
+            raise CoreError(_STUCK_LINES)
+        return Microscope.from_core(
+            cast("Any", FakeCore.demo_like()), _recipe_profile()
+        )
+
+    page = PlatePage.closed(_recipe_profile(), tmp_path / "run.json", opener=opener)
+    try:
+        ask(page, "focus-map", "focus-map")
+        view = shown(page)
+
+        press(view)
+        view.tick()
+        assert view.message.object == "", "said before the connect ended"
+        release.set()
+        assert page.join(WAIT_S), "the connect did not end"
+        view.tick()
+        assert view.message.object == _STUCK_SAID
+
+        press(view)
+        assert page.join(WAIT_S), "the second connect did not end"
+        view.tick()
+        assert page.connected
+        assert view.message.object == ""
+    finally:
+        release.set()
+        page.close()
+        page.release()
 
 
 def test_the_recipe_running_is_the_going_screen_with_the_line_and_no_button(
