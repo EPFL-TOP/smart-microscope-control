@@ -104,6 +104,11 @@ _FIT_CLASS = "smc-image-fit"
 #: The class the root carries while the lines under the picture need more room than the page
 #: reserved (``ImageView.make_room_below``, m5 §37 D9).
 _ROOM_CLASS = "smc-image-room"
+#: The CSS custom property that says how much the lines above the picture take beyond what the
+#: page reserved (``ImageView.make_room_above``, #1169). A property and not one more class: the
+#: amount follows the text. It is set on the root's host and inherits into its shadow root, where
+#: the rules of the box read it (measured in Chromium on Panel 1.12.0).
+_ABOVE_VAR = "--smc-image-above"
 
 #: The enlarged view (D3): the root over the whole window, the figure's box taking what the
 #: bar above it and the controls below it leave. Measured on Panel 1.11.1 (m5 §24.1): a height
@@ -138,12 +143,15 @@ def _fit_css(below_px: int, min_px: int, max_px: int | None = None) -> str:
     Measured in Chromium on Panel 1.11.2: without ``flex: 0 0 auto`` the column's flex rule
     kept the box at its fixed height and the rule did not take. Not while enlarged: the
     overlay's own rule above sizes the box then.
+
+    ``_ABOVE_VAR`` is what the page's lines above the picture take beyond ``below_px``
+    while they are there (``ImageView.make_room_above``), nothing when unset.
     """
     at_most = "" if max_px is None else f"  max-height: {max_px}px;\n"
     return (
         f":host(.{_FIT_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
         "  flex: 0 0 auto;\n"
-        f"  height: calc(100vh - {below_px}px) !important;\n"
+        f"  height: calc(100vh - {below_px}px - var({_ABOVE_VAR}, 0px)) !important;\n"
         f"  min-height: {min_px}px;\n"
         f"{at_most}"
         "}\n"
@@ -160,7 +168,7 @@ def _room_css(below_px: int, room_px: int) -> str:
     """
     return (
         f":host(.{_FIT_CLASS}.{_ROOM_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
-        f"  height: calc(100vh - {below_px + room_px}px) !important;\n"
+        f"  height: calc(100vh - {below_px + room_px}px - var({_ABOVE_VAR}, 0px)) !important;\n"
         "}\n"
     )
 
@@ -318,6 +326,7 @@ class ImageView:
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
         self._room = False
+        self._above_px = 0
         self._stylesheets = [_ENLARGED_CSS]
         if fit_window_below_px is not None:
             self._stylesheets.append(
@@ -812,8 +821,13 @@ class ImageView:
                 sizing_mode="stretch_width",
                 stylesheets=list(self._stylesheets),
                 css_classes=self._classes(bool(self.enlarge_toggle.value)),
+                styles=self._above_styles() if self._above_px else {},
             )
         return self._root
+
+    def _above_styles(self) -> dict[str, str]:
+        """The root's inline styles that tell the box what the lines above it take."""
+        return {_ABOVE_VAR: f"{self._above_px}px"}
 
     def _classes(self, enlarged: bool) -> list[str]:
         """The root's classes: the fit class whenever the view fits the window, the enlarged one while enlarged.
@@ -840,6 +854,22 @@ class ImageView:
         if self._root is not None:
             with pn.io.unlocked():
                 self._root.css_classes = self._classes(bool(self.enlarge_toggle.value))
+
+    def make_room_above(self, px: int) -> None:
+        """Make the box ``px`` shorter while a line above the picture takes that much, so that what is under it stays in the window (#1169).
+
+        The box is sized from the window's height (``fit_window_below_px``), which counts the
+        rows the page always has above it: a line that appears later pushes the row under the
+        picture out of the window. ``0`` gives the room back, and is written as ``0px``: a key
+        removed from a model's styles stays set in the browser (measured). Written only when it
+        changes (FM-145). A view built without ``fit_window_below_px`` keeps its box.
+        """
+        if px == self._above_px:
+            return
+        self._above_px = px
+        if self._root is not None:
+            with pn.io.unlocked():
+                self._root.styles = self._above_styles()
 
     def _enlarge_changed(self, event: Any) -> None:
         """Set the class and the label, then tell the callbacks (the order D3 and the page rely on)."""

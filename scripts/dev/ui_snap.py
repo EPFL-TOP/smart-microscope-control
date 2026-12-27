@@ -22,8 +22,8 @@ and the few it cannot give are named (``STAND_CANNOT``, and the tool's ended scr
 misbehaviour that has a fake switched on at once (m1 §8, #1066, #1070): the same plate, the same dark copy for
 the scan server, and every state ``demo-sample`` reaches. Its XY takes time to travel as the demo's does
 (m1 §8 D23, #1156), so the STOP catches the map's scan. Its first
-lock does not come, so the walk presses *Lock the autofocus* once more where the strip still reads
-``autofocus off`` (``FIRST_LOCK_REFUSED_STANDS``), and its 40x is sharp over a few um only, so at
+lock does not come, so the walk presses *Lock the autofocus* once more where the warning line says
+it did not (``FIRST_LOCK_REFUSED_STANDS``), and its 40x is sharp over a few um only, so at
 the question of the scan objective's focus the walk presses *Z +1* first (``FORTY_SHALLOW_STANDS``);
 a browser walk meets the misbehaviours
 as a person does, and the page's 1 s tick may consume a read that a misbehaviour owes, so a run can
@@ -52,7 +52,10 @@ so the server and every step of the chain keep it in ``<work>/stand-data`` (``SM
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
 The operator's tool, served at ``/`` beside the bench, is walked on three servers of its own after
-the bench's (#859, #888, #927, #861): its nine scan states (``tool-focus-enlarged``, ``tool-ask-plane``,
+the bench's (#859, #888, #927, #861): its ten scan states (``tool-focus-enlarged``,
+``tool-lock-refused``, the focus screen after a lock that did not come with the row under the frame
+read at both heights (#1169, on ``demo-sample-rough`` only, whose first lock does not come),
+``tool-ask-plane``,
 the question of B3's plane at 1280 x 620 before it is confirmed, ``tool-going-scan``,
 ``tool-well-mosaic``, the well on the right half once the map's scan ended, ``tool-going-offline``,
 the fields' going screen that says the stand does not move, the two of the
@@ -227,6 +230,11 @@ FAILED_STATES = ("stand-failed-620",)
 #: screen of the ``fields`` step, while ``route`` runs and the page says the stand does not move,
 #: between ``tool-well-mosaic`` and ``tool-choice``. ``demo-sample`` only (the plain demo
 #: has nothing to register), served with its cells dark (``ui_snap_dark.py``).
+#: ``tool-lock-refused`` (#1169) comes after ``tool-focus-enlarged`` and is reached on a stand of
+#: ``FIRST_LOCK_REFUSED_STANDS`` only: it presses *Lock the autofocus*, waits for the warning line,
+#: reads at 1280 x 800 and at 1280 x 620 whether *Live*, *Z +1* and *Lock the autofocus* are in the
+#: window, photographs the shorter one and only then locks and goes on. On another stand
+#: ``tool-focus-enlarged`` locks and goes on itself.
 TOOL_CHOICE_STATES = ("tool-choice", "tool-choice-band")
 #: The choice screen's second view (m5 §37 D9, #1056), after ``tool-choice-band`` on the same server:
 #: ``tool-shift`` presses *The shift* (1280 x 800) and reads the first edge with its shift applied,
@@ -251,6 +259,7 @@ TOOL_EDIT_STATES = (
 )
 TOOL_SCAN_STATES = (
     "tool-focus-enlarged",
+    "tool-lock-refused",
     "tool-ask-plane",
     "tool-going-scan",
     "tool-well-mosaic",
@@ -314,6 +323,7 @@ TOOL_LAPSE_STATES = (
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
 TOOL_SHORT_STATES = (
+    "tool-lock-refused",
     "tool-ask-plane",
     "tool-shift-620",
     "tool-edit-620",
@@ -330,6 +340,7 @@ TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short", "tool-recipe")
 #: the other ended). A state that is in no key is independent: a failed ``tool-closed-short``
 #: blocks nothing, since ``tool-wells`` connects by itself.
 TOOL_NEEDS = {
+    "tool-lock-refused": "tool-focus-enlarged",
     "tool-ask-plane": "tool-focus-enlarged",
     "tool-going-scan": "tool-ask-plane",
     "tool-well-mosaic": "tool-going-scan",
@@ -391,6 +402,11 @@ LAPSE_REFUSED_STANDS = frozenset({"demo"})
 #: Why ``tool-lacks`` is not reached on ``demo-sample``: its profile and its autofocus give the
 #: recipe everything it needs, so the card is never drawn there.
 NOTHING_LACKS = "demo-sample lacks nothing the recipe needs"
+#: Why ``tool-lock-refused`` is not reached on a stand whose first lock comes: nothing there
+#: refuses a lock, so there is no warning line to photograph.
+LOCK_COMES = (
+    "this stand's first lock comes: there is no refused lock to photograph (#1169)"
+)
 #: Why the tool's three closed screens are not reached on the plain demo: its profile lacks what
 #: the recipe reads, so the page opens on the lacks card, with no *Connect the stand* button for
 #: them to show (``tool-lacks`` photographs that page).
@@ -731,15 +747,11 @@ TOOL_LOCK = "Lock the autofocus"
 #: The strip's autofocus part once the lock took (``microscope.describe_autofocus``):
 #: ``_wait_for_the_lock`` waits for it before *In focus: go on*.
 TOOL_LOCKED = "autofocus locked"
-#: The strip's autofocus part once the autofocus is off (``describe_autofocus``): what
-#: ``_wait_for_the_lock`` reads to press again on ``FIRST_LOCK_REFUSED_STANDS`` (#1070). The tool
-#: also says a press that did not lock on its warning line (#1134), which the walk does not read.
-TOOL_AUTOFOCUS_OFF = "autofocus off"
-#: How long after the press the strip must still read off, never locked, before the walk takes the
-#: first lock of ``FIRST_LOCK_REFUSED_STANDS`` for refused: the rough profile waits
-#: ``lock_timeout_s`` = 2 s for a lock that does not come, and this leaves the live worker, the
-#: page's tick and a slow machine three times that.
-TOOL_LOCK_REFUSED_AFTER_S = 6.0
+#: How the warning line of a lock that did not come begins (``drive.engage_autofocus``, said by the
+#: tool since #1134): what ``_wait_for_the_lock`` reads to press again on
+#: ``FIRST_LOCK_REFUSED_STANDS`` (#1070), and what ``tool-lock-refused`` waits for. A test pins it
+#: against the layer's words.
+TOOL_LOCK_REFUSED_LINE = "autofocus did not lock"
 TOOL_Z_UP_1 = "Z +1"
 #: The controls of the ``find-plate`` question (``tool_page.ARROW_STEP_NAME`` and ``ARROW_STEPS_UM``,
 #: ``tool.xy_arrows`` and ``LABEL_PLATE_SHOWN``, which a test pins these to): the step select's
@@ -1424,6 +1436,8 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
     refused = LAPSE_REFUSED_STANDS if name in TOOL_LAPSE_STATES else REFUSED_STANDS
     if stand in refused:
         return StatePlan(name, False, NEEDS_REFUSED)
+    if name == "tool-lock-refused" and stand not in FIRST_LOCK_REFUSED_STANDS:
+        return StatePlan(name, False, LOCK_COMES)
     return StatePlan(name, True)
 
 
@@ -3634,13 +3648,9 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
     page.locator("button.bk-active").filter(has_text=REDUCE_LABEL).wait_for(
         state="detached"
     )
-    _tool_button(page, TOOL_LOCK).click()
-    # Live runs here, so the lock is handed to the live worker and the button is not disabled
-    # meanwhile: a press of *go on* before the worker took the engage ends Live and drops it
-    # (#1045's review), and the recipe then refuses the answer. Wait for the lock.
-    _wait_for_the_lock(page, stand)
-    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
-    _wait_for_the_plane(page)
+    # On a stand whose first lock does not come, ``tool-lock-refused`` presses the first one.
+    if not stand.first_lock_refused:
+        _lock_and_go_on(page, stand)
     return [
         ("Z +1 in the window", z_row),
         ("Lock the autofocus in the window", lock),
@@ -3649,7 +3659,66 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
     ]
 
 
-def _wait_for_the_lock(page: Any, stand: Stand) -> None:
+def _lock_and_go_on(page: Any, stand: Stand, *, press_again: bool = True) -> None:
+    """*Lock the autofocus*, the wait for the lock, *In focus: go on* and the wait for B3's plane question, which is **not** answered here (``tool-ask-plane`` photographs it first)."""
+    _tool_button(page, TOOL_LOCK).click()
+    # Live runs here, so the lock is handed to the live worker and the button is not disabled
+    # meanwhile: a press of *go on* before the worker took the engage ends Live and drops it
+    # (#1045's review), and the recipe then refuses the answer. Wait for the lock.
+    _wait_for_the_lock(page, stand, press_again=press_again)
+    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+    _wait_for_the_plane(page)
+
+
+def _wait_for_the_warning(page: Any, begins: str) -> str:
+    """The warning line that begins ``begins``, once the page says it; a poll of the page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162)."""
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        for text in _panes(page)[1:]:
+            if text.startswith(begins):
+                return text
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"no warning line beginning {begins!r} within {TOOL_SCAN_TIMEOUT_S} s "
+                "(the panes: " + _ended_words(_panes(page)) + ")"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+
+
+def _act_tool_lock_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Lock the autofocus* refused at the focus question, and the row under the frame read at both heights (#1169).
+
+    The rough stand's first lock does not come (``FIRST_LOCK_REFUSED_STANDS``): the walk waits
+    for the warning line the tool says of it, and reads whether *Live*, *Z +1* and *Lock the
+    autofocus* are wholly inside the window at the run's height and at the stand's 620 px,
+    which is photographed. The page's strip says the refused STOP, three lines at 1280 px, so
+    the warning line is the height the row had to give. Live goes, as ``tool-focus-enlarged``
+    left it.
+    """
+    _tool_button(page, TOOL_LOCK).click()
+    readings = [("warning line", _wait_for_the_warning(page, TOOL_LOCK_REFUSED_LINE))]
+    width = stand.viewport[0]
+    for height in (stand.viewport[1], SHORT_VIEWPORT_HEIGHT_PX):
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        for label in ("Live", TOOL_Z_UP_1, TOOL_LOCK):
+            readings.append(
+                (
+                    f"{label} in the window at {width} x {height}",
+                    _in_view(page, _tool_button(page, label)),
+                )
+            )
+    return readings
+
+
+def _after_tool_lock_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The viewport back, then the second press of *Lock the autofocus*, which takes, and *In focus: go on* (as ``tool-focus-enlarged`` does on a stand whose first lock comes)."""
+    _after_short(page, stand)
+    _lock_and_go_on(page, stand, press_again=False)
+    return []
+
+
+def _wait_for_the_lock(page: Any, stand: Stand, *, press_again: bool = True) -> None:
     """Wait until the press of *Lock the autofocus* was run: the strip reads ``autofocus locked`` (``describe_autofocus``).
 
     A stand whose autofocus holds focus one shot at a time (``ONE_SHOT_STANDS``) never reads
@@ -3660,17 +3729,16 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
     ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
 
     On a stand in ``FIRST_LOCK_REFUSED_STANDS`` the first press does not lock (m1 §8 D12, #1070):
-    the layer waits ``lock_timeout_s`` and switches the autofocus off, and the strip reads
-    ``autofocus off`` again (the tool's warning line says so too, #1134; the walk does not read
-    it). A strip that still reads off ``TOOL_LOCK_REFUSED_AFTER_S`` after the press is that
-    refusal: the walk presses *Lock the autofocus* once more, as the operator does, and never a
-    third time.
+    the layer waits ``lock_timeout_s``, switches the autofocus off and the tool says so on its
+    warning line (#1134). That line is the refusal: the walk presses *Lock the autofocus* once
+    more, as the operator does, and never a third time. ``press_again=False`` when the first
+    press is already made and said (``tool-lock-refused``): the line left of it is not a new
+    refusal.
     """
     if not stand.holds_a_lock:
         return
-    started = time.monotonic()
-    deadline = started + TOOL_SCAN_TIMEOUT_S
-    pressed_again = not stand.first_lock_refused
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    pressed_again = not (press_again and stand.first_lock_refused)
     while True:
         panes = _panes(page)
         strip = panes[0] if panes else ""
@@ -3678,16 +3746,13 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
             return
         if _is_visible(page, TOOL_TRY_AGAIN):
             return
-        now = time.monotonic()
-        if now >= deadline:
+        if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"the strip did not read {TOOL_LOCKED!r} within {TOOL_SCAN_TIMEOUT_S} s "
                 f"after {TOOL_LOCK} (the strip: {strip!r})"
             )
-        if (
-            not pressed_again
-            and TOOL_AUTOFOCUS_OFF in strip
-            and now - started >= TOOL_LOCK_REFUSED_AFTER_S
+        if not pressed_again and any(
+            text.startswith(TOOL_LOCK_REFUSED_LINE) for text in panes[1:]
         ):
             _tool_button(page, TOOL_LOCK).click(timeout=_tool_timeout_ms())
             pressed_again = True
@@ -6064,6 +6129,7 @@ def _act_tool_focus_condenser(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 TOOL_ACTIONS = {
     "tool-focus-enlarged": _act_tool_focus_enlarged,
+    "tool-lock-refused": _act_tool_lock_refused,
     "tool-ask-plane": _act_tool_ask_plane,
     "tool-going-scan": _act_tool_going_scan,
     "tool-well-mosaic": _act_tool_well_mosaic,
@@ -6101,6 +6167,7 @@ TOOL_ACTIONS = {
 #: ones put the viewport back.
 TOOL_AFTER_ACTIONS = {
     "tool-focus-enlarged": _after_tool_focus_enlarged,
+    "tool-lock-refused": _after_tool_lock_refused,
     "tool-ask-plane": _after_tool_ask_plane,
     "tool-going-scan": _after_tool_going_scan,
     "tool-well-mosaic": _after_tool_well_mosaic,

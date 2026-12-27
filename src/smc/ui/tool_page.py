@@ -233,7 +233,7 @@ from smc.ui.plate_page import (
     progress_imaged,
     status_line,
 )
-from smc.ui.session import _file_path
+from smc.ui.session import EngageAnswer, _file_path
 from smc.ui.shift_overlay import (
     SHIFT_APPLIED,
     SHIFT_APPLIED_NAME,
@@ -407,6 +407,15 @@ LEFT_ABOVE_MAPS_PX = (
 )
 #: The window of the stand PC: a 1280 x 800 window gave a page 620 high (m5 §17.2 D12).
 SHORT_WINDOW_PX = 620
+#: What the warning line takes above the two halves while it says something (#1169): a line of
+#: the page's font and the pane's margins around it, 27.1 px for one line, measured on the page.
+#: ``FRAME_BELOW_PX`` does not count it, since the page mostly says nothing; the frame gives it up
+#: while it does (``warning_room_px``). The server has no measure of the browser's wrapping, so a
+#: line longer than ``WARNING_CHARS_PER_LINE`` counts as two, three and so on: the stand's window
+#: is 1280 px wide, and a count one line too high only makes the frame 17 px smaller.
+WARNING_LINE_PX = 17
+WARNING_MARGIN_PX = 10
+WARNING_CHARS_PER_LINE = 150
 
 #: The maps' figure names, by which ``/ui-check`` finds the one it taps (D22).
 BIG_MAP_NAME = "smc-tool-big-map"
@@ -762,6 +771,21 @@ def _say(pane: TextPane, text: str) -> None:
     """Put ``text`` on a line made by ``_prose``, as words, and take no height while it is empty."""
     pane.object = text
     pane.visible = bool(text)
+
+
+def warning_room_px(text: str) -> int:
+    """The pixels the warning line takes above the two halves while it says ``text``, ``0`` for none (#1169).
+
+    The line keeps the text's own breaks (a ``<pre>``'s ``pre-wrap``: a connect's diagnosis is
+    several lines) and wraps the long ones, so both are counted.
+    """
+    if not text:
+        return 0
+    lines = sum(
+        max(1, math.ceil(len(line) / WARNING_CHARS_PER_LINE))
+        for line in text.split("\n")
+    )
+    return lines * WARNING_LINE_PX + WARNING_MARGIN_PX
 
 
 def _set_options(select: Any, options: tuple[tuple[str, str], ...]) -> None:
@@ -1299,6 +1323,9 @@ class ToolView:
         #: The engage answer's number before this view's last *Lock the autofocus* press, until
         #: a newer answer is said or found locked (#1134).
         self._lock_press: int | None = None
+        #: The failed lock this view's warning line says, as ``(number, text)`` of its answer,
+        #: until a later engage locked (from any view) or another line took its place (#1169).
+        self._lock_said: tuple[int, str] | None = None
         #: Whether this view's *Connect the stand* in the middle of a recipe has not yet ended
         #: (#1177): the press that is not the recipe's, whose outcome no screen draws.
         self._connect_pressed = False
@@ -1968,6 +1995,14 @@ class ToolView:
         )
         self.shift_applied.param.watch(
             self._guarded(lambda event: self.on_shift_applied(event.new)), "value"
+        )
+        # The warning line is above both halves, and the frame's box is sized from the window:
+        # while it says something, the frame gives up its height, so that the row under it
+        # stays in the window (#1169). Every writer of the line goes through ``object``. Not
+        # ``_guarded``: the guard of a handler takes the line away, which would undo the write.
+        self.message.param.watch(
+            lambda event: self.image_view.make_room_above(warning_room_px(event.new)),
+            "object",
         )
 
         self.plate_screen = pn.Column(
@@ -5178,16 +5213,35 @@ class ToolView:
         The words are the layer's (``EngageAnswer.text``): the focus screen draws no outcome of
         the strip, so a lock that did not come read as a button that did nothing, with
         ``autofocus off`` on the strip. Only the view that pressed says it, once, and the line
-        stays until the next press that works, as every warning. Through ``_warn``, so that
+        stays until the next press that works, as every warning, or until a later engage
+        locked, from any view (``_withdraw_the_lock_line``). Through ``_warn``, so that
         the guard of a handler that ends in a tick keeps the line (FM-329).
         """
-        asked = self._lock_press
         answer = self.page.engage_answer
+        self._withdraw_the_lock_line(answer)
+        asked = self._lock_press
         if asked is None or answer is None or answer.number <= asked:
             return
         self._lock_press = None
         if not answer.reached:
             self._warn(answer.text)
+            self._lock_said = (answer.number, answer.text)
+
+    def _withdraw_the_lock_line(self, answer: EngageAnswer | None) -> None:
+        """Take away *did not lock* once a later engage locked: the bench's, or another tab's (#1169).
+
+        Decided from ``reached`` of a newer answer, never from the strip's words (FM-155). Only
+        the line this view wrote is taken: once another line, or none, is there, it is
+        forgotten. ``answer`` is ``None`` while an engage is still going, and the line stays.
+        """
+        if self._lock_said is None:
+            return
+        number, text = self._lock_said
+        if self.message.object != text:
+            self._lock_said = None
+        elif answer is not None and answer.number > number and answer.reached:
+            self._lock_said = None
+            _say(self.message, "")
 
     def _report_the_connect(self, status: PageStatus) -> None:
         """Say on the warning line how this view's *Connect* in the middle of a recipe ended, when the stand did not open (#1177).

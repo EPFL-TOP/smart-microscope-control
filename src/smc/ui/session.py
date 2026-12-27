@@ -2611,16 +2611,20 @@ class StandSession:
         """``drive.engage_autofocus``, and how it ended kept for the view that asked (#1134).
 
         A raise is kept as the line the strip says of it, as text (FM-98), and raised again for
-        ``_drive_outcome`` to say.
+        ``_drive_outcome`` to say. Every way out keeps an answer, also one that is no
+        ``Exception``: an engage asked and never answered would leave every later one unsaid,
+        since ``engage_answer`` waits for as many answers as were asked (#1169).
         """
+        reached = False
+        text = f"{ENGAGE_ACTIVITY} did not end"
         try:
             result = drive.engage_autofocus(self._stand())
+            reached, text = result.reached, result.text
         except Exception as exc:
-            self._keep_engage(
-                False, f"{ENGAGE_ACTIVITY}: {type(exc).__name__}: {_one_line(exc)}"
-            )
+            text = f"{ENGAGE_ACTIVITY}: {type(exc).__name__}: {_one_line(exc)}"
             raise
-        self._keep_engage(result.reached, result.text)
+        finally:
+            self._keep_engage(reached, text)
         return result
 
     def _registered_for(self, page: PageHooks, doc: RunDocument) -> PlateResult | None:

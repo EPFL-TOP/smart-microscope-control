@@ -1022,6 +1022,27 @@ def test_an_engage_that_locked_is_kept_as_reached_and_numbered(
     assert page.engage_answer == EngageAnswer(2, True, "autofocus locked")
 
 
+class Interrupted(BaseException):
+    """A way out of an engage that no ``except Exception`` catches."""
+
+
+def test_an_engage_that_raised_past_exception_is_still_answered(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1169: an engage asked and never answered left every later failed lock unsaid, since
+    # ``engage_answer`` waits for as many answers as were asked.
+    def interrupted(stand: object) -> None:
+        raise Interrupted
+
+    monkeypatch.setattr(drive_module, "engage_autofocus", interrupted)
+    with pytest.raises(Interrupted):
+        page.session._engage_and_keep()
+
+    assert page.session.engage_answer == EngageAnswer(
+        1, False, "autofocus engage did not end"
+    )
+
+
 def test_an_engage_that_live_dropped_is_kept_as_not_run(
     page: PlatePage, fake_microscope: Microscope
 ) -> None:
