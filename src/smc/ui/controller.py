@@ -138,6 +138,7 @@ from smc.ui.guide import (
     CAPTURE_WELLS,
     DRY_RUN_NO_FRAME,
     GOTO_ESTIMATED,
+    GOTO_ESTIMATED_SHOWN,
     GOTO_REFUSED_DURING_LIVE,
     GOTO_UNPLACED,
     GOTO_UNPLACED_RESTARTS,
@@ -657,6 +658,10 @@ class MapPose:
     stand's words and not the map's own (m5 §26 D5). ``mirrored`` is the plate's layout:
     a registered plate's or a seed's own, the stand's for an estimate (m3 §35 D9), which
     the title reads to name A1's corner of the map.
+
+    ``shown`` is true for an estimate made from the well the operator showed, and not from the
+    holder; ``from_before`` for a registration made before the held connection of a stand whose
+    XY restarts, and ``restarts`` for an *unplaced* map of such a stand (timelapse §4.5.5 D78).
     """
 
     kind: PoseKind
@@ -666,6 +671,14 @@ class MapPose:
     a1_corner: str = ""
     facing: bool = False
     mirrored: bool = False
+    shown: bool = False
+    from_before: bool = False
+    restarts: bool = False
+
+    @property
+    def hides_the_stage(self) -> bool:
+        """Whether the stage is drawn nowhere on this map: on a stand whose XY restarts, one nothing placed, or placed before the connection (D78)."""
+        return self.from_before or self.restarts
 
 
 @dataclass(frozen=True, slots=True)
@@ -1673,6 +1686,12 @@ class PlatePage:
         self._recipe, self._recipe_problem = _first_recipe(
             session.profile.recipe.default
         )
+        # When each capture was made, by what it is (``_capture_key``) and not by its well, so
+        # that pairs drawn before a recapture, or before a new plate, are still judged as the
+        # captures they hold. One restored from a run document has its run's start. Made once
+        # and never emptied, entries added and never taken out: one assignment each, which two
+        # tabs cannot lose (FM-151).
+        self._captures_made: dict[tuple[str, str, float, float], datetime] = {}
         self._read_document(keep_plate=False)
 
     def _read_document(self, *, keep_plate: bool) -> None:
@@ -1716,11 +1735,6 @@ class PlatePage:
         # place, so that a tab reading it between two writes sees one or the other
         # (FM-151). A capture restored from a run document has no entry: unknown.
         self._capture_objectives: dict[str, str | None] = {}
-        # When each capture was made, by what it is (``_capture_key``) and not by its well, so
-        # that pairs drawn before a recapture are still judged as the captures they hold. One
-        # restored from a run document has its run's start. Entries are added and never taken
-        # out: one assignment each, which two tabs cannot lose (FM-151).
-        self._captures_made: dict[tuple[str, str, float, float], datetime] = {}
         doc, _unreadable = session.document()
         if not keep_plate:
             self._plate, self._plate_chosen = self._initial_plate(doc)
@@ -1876,7 +1890,9 @@ class PlatePage:
         doc, unreadable = self._session.document()
         geometries, pose = self._geometries(doc)
         placed = unreadable is None and (
-            pose.kind in ("registered", "seed")
+            # A plate registered in the stage's frame of before places no wall: a jog judged
+            # to stay in a well would keep the lock over one (FM-223, FM-361).
+            (pose.kind in ("registered", "seed") and not pose.from_before)
             or (pose.kind == "estimated" and self._plate_chosen)
         )
         self._session.jog_xy(dx_um, dy_um, wells=geometries, placed=placed)
@@ -2888,7 +2904,10 @@ class PlatePage:
             self._answer_goto(_well_or_as_given(well), "refused", False, _one_line(exc))
             raise
         self.current = name
-        ended = self._session.say_goto(going, GotoAnswer(name, "going", estimated, ""))
+        shown = estimated and self._session.plate_was_shown
+        ended = self._session.say_goto(
+            going, GotoAnswer(name, "going", estimated, "", shown)
+        )
         try:
             self.run("goto-well", params)
         except RuntimeError as exc:
@@ -2953,7 +2972,7 @@ class PlatePage:
         return (
             name,
             [*params, f"plate={self._plate}", self._orientation_pair()],
-            GOTO_ESTIMATED.format(well=name),
+            (GOTO_ESTIMATED_SHOWN if pose.shown else GOTO_ESTIMATED).format(well=name),
             True,
         )
 
@@ -3131,19 +3150,42 @@ class PlatePage:
         """Those of ``captures`` made before the held connection, on a stand whose XY restarts, as the page names them (timelapse §4.5 D60).
 
         ``()`` on every other stand, in a dry run and on a closed stand. A place this page did
-        not capture (the profile's sample, a reference typed) is not judged. A wall is named by
-        its well alone: its side is the stage's, and the operator's is the image's (FM-189).
+        not capture (a reference typed) is not judged, nor is one of the profile's sample, which
+        a run document gives back with its run's time: it is known, not measured (§4.5.5 D75). A
+        wall is named by its well alone: its side is the stage's, and the operator's is the
+        image's (FM-189).
         """
         since = self._session.places_count_from
         if since is None:
             return ()
-        names: list[str] = []
-        for capture in captures:
-            made = self._captures_made.get(_capture_key(capture))
-            if made is not None and made < since:
-                what = "a wall" if isinstance(capture, WallTouch) else "the centre"
-                names.append(f"{what} of {capture.well}")
-        return tuple(dict.fromkeys(names))
+        old = [
+            capture
+            for capture in captures
+            if (made := self._captures_made.get(_capture_key(capture))) is not None
+            and made < since
+        ]
+        if not old:
+            return ()
+        known = self._sample_keys()
+        return tuple(
+            dict.fromkeys(
+                f"{'a wall' if isinstance(capture, WallTouch) else 'the centre'} of "
+                f"{capture.well}"
+                for capture in old
+                if _capture_key(capture) not in known
+            )
+        )
+
+    def _sample_keys(self) -> frozenset[tuple[str, str, float, float]]:
+        """The keys of the profile's ``[sample]``'s own references, on its own plate; none without a sample."""
+        sample = self._session.profile.sample
+        if sample is None or sample.plate != self._plate:
+            return frozenset()
+        # Imported here, as in ``_registration_step``.
+        from smc.testing.sample_stand import sample_refs
+
+        refs = sample_refs(sample, mirrored=self.holder.stage_mirrored is True)
+        return frozenset(_capture_key(ref) for ref in refs)
 
     @property
     def captures_from_before(self) -> tuple[str, ...]:
@@ -3701,7 +3743,9 @@ class PlatePage:
             problems,
         )
         scan_record = None if scan is None else doc.provider("scan")
-        geometries, pose = self._registered_geometries(registered)
+        geometries, pose = self._registered_geometries(
+            registered, from_before=self._plate_from_before(doc)
+        )
         selected = frozenset(self.selection)
         measured = {} if density is None else {w.well: w for w in density.wells}
         wells: list[WellView] = []
@@ -5059,10 +5103,23 @@ class PlatePage:
     def _geometries(self, doc: RunDocument) -> tuple[tuple[WellGeometry, ...], MapPose]:
         """The wells the map draws for ``doc`` and how they were placed: what ``view`` and ``click`` both use."""
         registered = self._session.slot(doc, "plate", PlateResult, [])
-        return self._registered_geometries(registered)
+        return self._registered_geometries(
+            registered, from_before=self._plate_from_before(doc)
+        )
+
+    def _plate_from_before(self, doc: RunDocument) -> bool:
+        """Whether ``doc``'s plate was registered before the held connection of a stand whose XY restarts: where it lies now is not known (timelapse §4.5.5 D78)."""
+        since = self._session.places_count_from
+        record = doc.provider("plate")
+        return (
+            since is not None
+            and record is not None
+            and record.finished_utc is not None
+            and record.finished_utc < since
+        )
 
     def _registered_geometries(
-        self, registered: PlateResult | None
+        self, registered: PlateResult | None, *, from_before: bool = False
     ) -> tuple[tuple[WellGeometry, ...], MapPose]:
         """The wells of the page's plate and the pose that placed them (m5 §15 D3, §16 D7).
 
@@ -5087,6 +5144,9 @@ class PlatePage:
         The layout is the registered plate's own (``PlateResult.mirrored``), never the
         profile's, so a saved plate is drawn as it was fitted; an estimate and an
         unplaced plate take the stand's.
+
+        ``from_before`` (``_plate_from_before``) is of the registered plate, and changes only
+        what is said and whether the stage is drawn on the map.
         """
         holder = self._session.profile.holder
         stand_mirrored = holder.stage_mirrored is True
@@ -5108,6 +5168,7 @@ class PlatePage:
                     a1_corner=corner,
                     facing=facing,
                     mirrored=mirrored,
+                    from_before=from_before,
                 )
             else:
                 pose = MapPose(
@@ -5116,6 +5177,7 @@ class PlatePage:
                     a1_corner=corner,
                     facing=facing,
                     mirrored=mirrored,
+                    from_before=from_before,
                 )
         else:
             orientation = self._orientation
@@ -5128,6 +5190,7 @@ class PlatePage:
                     orientation=orientation,
                     facing=facing,
                     mirrored=mirrored,
+                    restarts=holder.xy_restarts_at_power_on,
                 )
             else:
                 # The one estimate the drive goes to as well (m3 §5.5 D2).
@@ -5145,6 +5208,7 @@ class PlatePage:
                     ),
                     facing=facing,
                     mirrored=mirrored,
+                    shown=self._session.plate_was_shown,
                 )
         key = (self._plate, a1, rotation, mirrored)
         found = self._geometry.get(key)
@@ -5382,17 +5446,20 @@ class PlatePage:
     def _rename_captures(self) -> None:
         """Rename every capture for the plate turned 180°: the positions stay, the names follow (m5 §16 D6)."""
         plate = self._plate
+        # Each read once: a *Forget* in another tab between two reads would leave the names and
+        # the times of two different lists (FM-151).
+        held_refs, held_walls = self.refs, self.walls
         refs = tuple(
             ref.model_copy(update={"well": _turned_name(plate, ref.well)})
-            for ref in self.refs
+            for ref in held_refs
         )
         walls = tuple(
             touch.model_copy(update={"well": _turned_name(plate, touch.well)})
-            for touch in self.walls
+            for touch in held_walls
         )
         # A turn of the plate makes no capture newer; before the names are shown, so that no
         # tab reads a capture with no time.
-        before: tuple[WellRef | WallTouch, ...] = (*self.refs, *self.walls)
+        before: tuple[WellRef | WallTouch, ...] = (*held_refs, *held_walls)
         after: tuple[WellRef | WallTouch, ...] = (*refs, *walls)
         for old, new in zip(before, after, strict=True):
             made = self._captures_made.get(_capture_key(old))

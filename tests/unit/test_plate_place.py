@@ -7,14 +7,17 @@ page and warned of on the console. Every test here is on the fake core: no adapt
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -23,23 +26,34 @@ import smc
 from smc.drive import recipe_stand_side
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XYStage
-from smc.hardware.profile import HolderSection, Profile
+from smc.hardware.profile import HolderSection, Profile, SampleSection
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.errors import PluginRunError, UpstreamError
 from smc.plugins.goto_point import GotoPointPlugin
 from smc.plugins.goto_well import GotoWellParams, GotoWellPlugin, GotoWellResult
 from smc.plugins.plate_walls import plugin as walls_plugin
+from smc.plugins.plate_walls.choice import chosen_line
 from smc.plugins.plate_walls.plugin import PlateWallsParams
 from smc.plugins.registry import GROUP
 from smc.plugins.runner import NOT_A_PLACE, before_the_connection, run_plugin
 from smc.plugins.slots.plate import well_geometry
-from smc.recipes import PlacePlate, Recipe, Step
+from smc.plugins.timelapse.plan import TimelapseParams
+from smc.plugins.timelapse.plugin import TimelapsePlugin
+from smc.recipes import PlacePlate, Recipe, RecipeFacts, Step
 from smc.recipes.plate_to_timelapse import PLATE_NOT_PLACED, place_is_lost
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
-from smc.run.document import RecipeEvent, RecipeTimeline
+from smc.run.document import RecipeEvent, RecipeTimeline, RunDocumentError
 from smc.testing import FakeCore
+from smc.testing.sample_stand import sample_refs
 from smc.ui.controller import PlatePage
-from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MEASURED_BEFORE, captured_before
+from smc.ui.guide import (
+    GOTO_UNPLACED_RESTARTS,
+    captured_before,
+    goto_row_text,
+    map_title,
+    measured_before,
+    well_under,
+)
 from smc.ui.plate_page import PlatePageView
 from smc.ui.session import StandSession
 
@@ -265,6 +279,17 @@ def make_session(tmp_path: Path) -> Iterator[Callable[..., StandSession]]:
                     group=GROUP,
                 ),
                 EntryPoint(
+                    name="reads-route", value=f"{__name__}:ReadsRoute", group=GROUP
+                ),
+                EntryPoint(
+                    name="makes-route", value=f"{__name__}:MakesRoute", group=GROUP
+                ),
+                EntryPoint(
+                    name="timelapse",
+                    value="smc.plugins.timelapse.plugin:TimelapsePlugin",
+                    group=GROUP,
+                ),
+                EntryPoint(
                     name="goto-point",
                     value="smc.plugins.goto_point:GotoPointPlugin",
                     group=GROUP,
@@ -297,7 +322,7 @@ def test_the_page_refuses_a_plate_registered_before_the_connection(
 
     session.run("reads-plate", [])
 
-    assert MEASURED_BEFORE.format(slot="plate") in _outcome(session)
+    assert measured_before("plate", "Registration", own=False) in _outcome(session)
     assert "reads-plate" not in RunDocument.load(session.run_doc).stages
 
 
@@ -313,7 +338,7 @@ def test_the_page_refuses_a_drive_to_a_mark_of_a_plate_registered_before_the_con
 
     session.goto_point(500.0, 600.0, None)
 
-    assert MEASURED_BEFORE.format(slot="plate") in _outcome(session)
+    assert measured_before("plate", "Registration", own=False) in _outcome(session)
     at = stand.require(XYStage).position_um()
     assert (at.x_um, at.y_um) == (10.0, 20.0)
 
@@ -433,7 +458,7 @@ def test_the_page_refuses_a_resume_from_before_the_connection(
 
     session.run("drives", [], resume=True)
 
-    assert MEASURED_BEFORE.format(slot="drives") in _outcome(session)
+    assert measured_before("drives", "drives", own=True) in _outcome(session)
     kept = RunDocument.load(session.run_doc).stages["drives"]
     assert kept.status is StageStatus.stopped
 
@@ -605,7 +630,9 @@ def test_centres_captured_before_a_reconnection_do_not_register(tmp_path: Path) 
 
         _reconnect(page)
         page.goto("B2")
-        assert MEASURED_BEFORE.format(slot="plate") in _outcome(page.session)
+        assert measured_before("plate", "Registration", own=False) in _outcome(
+            page.session
+        )
         written = page.run_doc.read_bytes()
 
         refusal = captured_before(["the centre of A1", "the centre of D6"])
@@ -888,3 +915,621 @@ def test_an_xy_that_cannot_be_read_places_nothing_and_try_again_reads_it(
         assert ends == ["failed", "done"]
     finally:
         page.close()
+
+
+# --- after a refusal, a reconnection or a new plate (timelapse §4.5.5, #1202) ---------------------
+
+
+def test_a_place_withdrawn_is_nowhere_until_it_is_given_back() -> None:
+    # D73: what smc judged wrong is put aside, and only the operator's *Try again* gives it back.
+    stand = _stand()
+    stand.withdraw_plate_place()  # nothing held, nothing put aside
+    stand.restore_plate_place()
+    assert stand.plate_centre_um is None
+
+    stand.place_plate_um(*SHOWN_UM)
+    assert stand.plate_was_shown
+    stand.withdraw_plate_place()
+    assert stand.plate_centre_um is None
+    assert not stand.plate_was_shown
+    stand.withdraw_plate_place()  # a second one keeps what is aside
+
+    stand.restore_plate_place()
+    assert stand.plate_centre_um == SHOWN_UM
+    assert stand.plate_was_shown
+    stand.close()
+
+
+def test_a_new_place_forgets_the_one_put_aside() -> None:
+    stand = _stand()
+    stand.place_plate_um(1.0, 2.0)
+    stand.withdraw_plate_place()
+    stand.place_plate_um(*SHOWN_UM)
+
+    stand.restore_plate_place()
+
+    assert stand.plate_centre_um == SHOWN_UM
+    stand.close()
+
+
+def test_a_place_withdrawn_where_xy_keeps_its_origin_leaves_the_holders() -> None:
+    stand = _stand(restarts=False)
+    stand.place_plate_um(*SHOWN_UM)
+    stand.withdraw_plate_place()
+    assert stand.plate_centre_um == WRITTEN_UM
+    assert not stand.plate_was_shown
+    stand.close()
+
+
+WRONG_WELL = "smc found no well of row D"
+
+
+def _judged(places: list[tuple[float, float] | None]) -> Recipe:
+    """A recipe of one step whose check refuses the plate's place, and notes the place each press measured from."""
+
+    def closed(facts: RecipeFacts) -> str:
+        places.append(facts.holder_centre_um)
+        return WRONG_WELL
+
+    return Recipe(
+        name="judged",
+        version=1,
+        title="The place judged",
+        steps=(
+            Step(
+                "register",
+                lambda f: "The plate registered",
+                (),
+                closed,
+                misplaced=lambda f: True,
+            ),
+        ),
+    )
+
+
+def test_what_smc_judged_wrong_is_withdrawn_and_the_next_press_measures_from_it_again(
+    tmp_path: Path,
+) -> None:
+    # D73: neither the bench, nor a tool, nor a console may read the place or the record; the
+    # press after it is the operator saying that the well was the right one.
+    stand = _stand()
+    stand.place_plate_um(*SHOWN_UM)
+    run_doc = tmp_path / "run.json"
+    page = PlatePage(stand, run_doc)
+    places: list[tuple[float, float] | None] = []
+    record = _plate_record(stand.opened_utc + timedelta(seconds=1))
+    try:
+        for _press in range(2):
+            write_stage(run_doc, record)
+            page.session.run_recipe(_judged(places), page=page._hooks)
+            assert WRONG_WELL in _outcome(page.session)
+
+            assert stand.plate_centre_um is None
+            left = RunDocument.load(run_doc).provider("plate")
+            assert left == record.model_copy(
+                update={
+                    "status": StageStatus.failed,
+                    "result": None,
+                    "error": WRONG_WELL,
+                }
+            )
+        assert places == [SHOWN_UM, SHOWN_UM]
+    finally:
+        page.close()
+
+
+def test_a_plate_record_that_cannot_be_written_leaves_no_place_in_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The place first: a run document held by a sync client leaves the record, never the place.
+    stand = _stand()
+    stand.place_plate_um(*SHOWN_UM)
+    run_doc = tmp_path / "run.json"
+    write_stage(run_doc, _plate_record(stand.opened_utc + timedelta(seconds=1)))
+    page = PlatePage(stand, run_doc)
+
+    def held(path: Path, _record: StageRecord) -> None:
+        raise RunDocumentError(path, "the file is held")
+
+    monkeypatch.setattr("smc.ui.session.write_stage", held)
+    try:
+        page.session.run_recipe(_judged([]), page=page._hooks)
+
+        assert "the file is held" in _outcome(page.session)
+        assert stand.plate_centre_um is None
+    finally:
+        page.close()
+
+
+def _scan_record(finished: datetime, **changes: Any) -> StageRecord:
+    return _plate_record(
+        finished,
+        **({"plugin": "scan", "provides": "scan", "attempt": "scan-0"} | changes),
+    )
+
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_mark_from_before_the_connection_stays_refused_after_the_plate_is_registered_again(
+    make_session: Callable[..., StandSession], killed: bool
+) -> None:
+    # D75: the mark was placed on the scan's mosaic. A plate registered again made it look
+    # current, and the stage drove to where the object was before the power-on.
+    stand = _stand()
+    stand.require(XYStage).move_to_um(10.0, 20.0)
+    before = stand.opened_utc - timedelta(minutes=5)
+    session = make_session(
+        stand, _plate_record(stand.opened_utc + timedelta(seconds=1))
+    )
+    # A killed scan left no end: its start is as old.
+    write_stage(
+        session.run_doc,
+        _scan_record(before, **({"finished_utc": None} if killed else {})),
+    )
+
+    session.goto_point(500.0, 600.0, None)
+
+    said = measured_before("scan", "Scan", own=False)
+    assert _outcome(session) == f"Go to a mark: {said}"
+    at = stand.require(XYStage).position_um()
+    assert (at.x_um, at.y_um) == (10.0, 20.0)
+
+    write_stage(session.run_doc, _scan_record(stand.opened_utc + timedelta(seconds=2)))
+    session.goto_point(500.0, 600.0, None)
+    _outcome(session)
+    at = stand.require(XYStage).position_um()
+    assert (at.x_um, at.y_um) == (500.0, 600.0)
+
+
+def _lapse_positions(x_um: float) -> str:
+    return json.dumps([{"name": "B2_1", "x_um": x_um, "y_um": 200.0, "z_um": 30.0}])
+
+
+def _lapse_params(x_um: float) -> TimelapseParams:
+    positions = json.loads(_lapse_positions(x_um))
+    return TimelapseParams.model_validate({"positions": tuple(positions)})
+
+
+def _lapse_record(stand: Microscope) -> StageRecord:
+    """A time-lapse done before the connection at x 100 um, its parameters as the runner writes them."""
+    params = _lapse_params(100.0)
+    return _plate_record(
+        stand.opened_utc - timedelta(minutes=5),
+        plugin="timelapse",
+        provides="timelapse",
+        params=params.model_dump(mode="json"),
+    )
+
+
+def _run_lapse_from_the_console(
+    stand: Microscope, x_um: float, run_doc: Path, caplog: pytest.LogCaptureFixture
+) -> list[str]:
+    """What the runner warned of. The run ends at once after it: the stand is halted."""
+    caplog.clear()
+    stand.stop()
+    params = _lapse_params(x_um)
+    with (
+        caplog.at_level(logging.WARNING, logger="smc.plugins.runner"),
+        contextlib.suppress(Exception),
+    ):
+        run_plugin(TimelapsePlugin(), stand, params, run_doc)
+    stand.resume()
+    return [r.getMessage() for r in caplog.records if r.name == "smc.plugins.runner"]
+
+
+def test_a_time_lapse_started_afresh_at_the_old_places_is_refused_on_the_page_and_warned_of_at_the_console(
+    make_session: Callable[..., StandSession],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D75: no slot is read and nothing is resumed, and the stage goes to the same old places.
+    stand = _stand()
+    session = make_session(stand, _lapse_record(stand))
+    written = session.run_doc.read_bytes()
+
+    session.run("timelapse", [f"positions={_lapse_positions(100.0)}"])
+
+    said = measured_before("timelapse", "Time-lapse", own=True)
+    assert _outcome(session).endswith(f": {said}")
+    assert session.run_doc.read_bytes() == written
+
+    run_doc = tmp_path / "console.json"
+    write_stage(run_doc, _lapse_record(stand))
+    warned = _run_lapse_from_the_console(stand, 100.0, run_doc, caplog)
+    assert len([w for w in warned if "before this connection" in w]) == 1
+    assert "register the plate and choose its places again then" in warned[0]
+
+
+def test_a_time_lapse_at_new_places_is_neither(
+    make_session: Callable[..., StandSession],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stand = _stand()
+    session = make_session(stand, _lapse_record(stand))
+    params = _lapse_params(101.0)
+    plugin = cast("Any", TimelapsePlugin())
+    doc = RunDocument.load(session.run_doc)
+    assert (
+        session._measured_before_the_connection(
+            plugin, doc, resume=False, params=params
+        )
+        is None
+    )
+
+    run_doc = tmp_path / "console.json"
+    write_stage(run_doc, _lapse_record(stand))
+    warned = _run_lapse_from_the_console(stand, 101.0, run_doc, caplog)
+    assert [w for w in warned if "before this connection" in w] == []
+
+
+def test_a_name_in_places_in_that_is_no_parameter_is_no_silent_pass() -> None:
+    # A typo would switch the guard off without a word.
+    class Typo(DrivesToItsOwnPlaces):
+        places_in = ("position",)
+
+    stand = _stand()
+    doc = RunDocument(created_utc=stand.opened_utc, stages={"drives": _stopped(stand)})
+    with pytest.raises(AttributeError, match="position"):
+        before_the_connection(cast("Any", Typo()), doc, stand, params=_Params())
+    stand.close()
+
+
+class ReadsRoute(ReadsPlate):
+    """A stand-in for a tool after two others: it reads what one of them made from the plate."""
+
+    name = provides = "reads-route"
+    reads = ("route",)
+
+
+class MakesRoute(ReadsPlate):
+    name = "makes-route"
+    provides = "route"
+
+
+def test_each_refusal_names_what_unblocks_it(
+    make_session: Callable[..., StandSession],
+) -> None:
+    # D74: the words are followed, and the tool then runs. Each used to end "register the plate
+    # again", which unblocks the first case only.
+    stand = _stand()
+    before = stand.opened_utc - timedelta(minutes=5)
+    after = stand.opened_utc + timedelta(seconds=1)
+
+    plate = make_session(stand, _plate_record(before))
+    plate.run("reads-plate", [])
+    assert _outcome(plate) == (
+        "reads-plate: the stand was connected again since the plate was measured: it may "
+        "have been switched off, and the plate's place is not known any more. Register the "
+        "plate again, or start a new plate on the operator's tool"
+    )
+    write_stage(plate.run_doc, _plate_record(after))
+    plate.run("reads-plate", [])
+    assert "done" in _outcome(plate)
+
+    route = make_session(stand, _plate_record(before))
+    write_stage(
+        route.run_doc,
+        _plate_record(before, plugin="makes-route", provides="route", attempt="r-0"),
+    )
+    refusal = (
+        "reads-route: the stand was connected again since the route was measured: it may "
+        "have been switched off, and the plate's place is not known any more. Register the "
+        "plate again, then run again each tool after it, up to makes-route; or start a new "
+        "plate on the operator's tool"
+    )
+    route.run("reads-route", [])
+    assert _outcome(route) == refusal
+    # The plate alone does not unblock it, and the words do not say that it does.
+    write_stage(route.run_doc, _plate_record(after))
+    route.run("reads-route", [])
+    assert _outcome(route) == refusal
+    route.run("makes-route", [])
+    assert "done" in _outcome(route)
+    route.run("reads-route", [])
+    assert "done" in _outcome(route)
+
+    own = make_session(stand, _stopped(stand))
+    own.run("drives", [], resume=True)
+    assert _outcome(own) == (
+        "drives: the stand was connected again since drives ran: it may have been switched "
+        "off, and the places it was given are not known any more. It cannot be continued: "
+        "start a new plate on the operator's tool, or register the plate again and choose "
+        "its places again"
+    )
+
+
+def test_captures_are_named_with_the_view_that_can_forget_them() -> None:
+    # *Forget* is drawn in the expert view only.
+    assert captured_before(["the centre of A1"]) == (
+        "captured before the stand was connected again: the centre of A1. It may have been "
+        "switched off since, and XY then counts from another place: capture them again, or "
+        "turn on Expert view and press Forget there"
+    )
+
+
+@pytest.mark.parametrize(
+    ("shown", "source", "estimate"),
+    [
+        (True, "the well shown", "the estimate from the well shown"),
+        (False, "the stand's holder", "the holder's estimate"),
+    ],
+)
+def test_goto_well_says_the_well_was_shown_and_the_holder_on_a_stand_that_keeps_its_origin(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    shown: bool,
+    source: str,
+    estimate: str,
+) -> None:
+    # D78: "the holder's estimate" of a place the operator showed sends a reader to the holder.
+    stand = _stand(restarts=shown)
+    if shown:
+        stand.place_plate_um(*SHOWN_UM)
+    x_um, y_um = SHOWN_UM if shown else WRITTEN_UM
+
+    with caplog.at_level(logging.WARNING):
+        record = run_plugin(
+            GotoWellPlugin(),
+            stand,
+            GotoWellParams(well="A1", plate="96-well"),
+            tmp_path / "run.json",
+        )
+
+    result = GotoWellResult.model_validate(record.result)
+    assert result.assumed[0] == (
+        f"target estimated from {source}, not registered: the 96-well centred at stage "
+        f"({x_um:.0f}, {y_um:.0f}) \N{MICRO SIGN}m, not turned"
+    )
+    assert (
+        f"no objective offset applied: {estimate} names no objective" in result.assumed
+    )
+    [said] = [
+        r.getMessage() for r in caplog.records if "not registered" in r.getMessage()
+    ]
+    assert said.endswith(
+        f"driving to A1 of the 96-well estimated from {source}, not registered"
+    )
+    with pytest.raises(PluginRunError) as wall:
+        run_plugin(
+            GotoWellPlugin(),
+            stand,
+            GotoWellParams(well="A1", plate="96-well", side="+X"),
+            tmp_path / "run.json",
+        )
+    assert estimate in str(wall.value)
+    stand.close()
+
+
+def test_the_wells_smc_chose_are_said_to_come_from_the_well_shown_or_the_holder() -> (
+    None
+):
+    assert chosen_line(["A1", "D6"], shown=True) == (
+        "wells chosen by smc from the well shown, not centred by eye: A1, D6"
+    )
+    assert chosen_line(["A1", "D6"]) == (
+        "wells chosen by smc from the holder's estimate, not centred by eye: A1, D6"
+    )
+
+
+def test_the_bench_says_the_well_was_shown_on_its_map_its_drive_and_its_row(
+    tmp_path: Path,
+) -> None:
+    for restarts, source, at in (
+        (True, "the well shown", "At A1, estimated from the well shown: centre it"),
+        (False, "the stand's holder", "At A1, the holder's estimate: centre it"),
+    ):
+        stand = _stand(restarts=restarts)
+        if restarts:
+            stand.place_plate_um(*SHOWN_UM)
+        page = PlatePage(stand, tmp_path / f"{restarts}.json")
+        try:
+            page.choose_plate("96-well")
+            view = page.view()
+            assert view.pose.shown is restarts
+            title = map_title(view.plate, view.pose)
+            assert title.startswith(
+                f"96-well: estimated from {source}, not registered: "
+            )
+            _, _, going, estimated = page._goto_params("A1", "centre")
+            assert estimated
+            assert going == (
+                "going to A1: estimated from the well shown, not registered; centre it by "
+                "eye"
+                if restarts
+                else "going to A1: the holder's estimate, not registered; centre it by eye"
+            )
+            page.goto("A1")
+            assert page.join(WAIT_S)
+            assert goto_row_text(page.goto_answer, "A1").startswith(at)
+        finally:
+            page.close()
+
+
+def _cross_of(view: PlatePageView) -> dict[str, list[Any]]:
+    """The cross and its label with the stage on A1 of the place written."""
+    view.tick()
+    view._draw_cross((0.0, 0.0))
+    return {key: list(value) for key, value in view.stage_source.data.items()}
+
+
+NO_CROSS: dict[str, list[Any]] = {"x": [], "y": [], "text": []}
+
+
+def test_the_bench_draws_no_cross_on_a_plate_nothing_has_placed_or_placed_before_the_connection(
+    tmp_path: Path,
+) -> None:
+    # D78: a cross on a well of a map that says nothing of the stage is steered by.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        view = PlatePageView(page)
+        assert _cross_of(view) == NO_CROSS
+        drawn = page.view()
+        assert map_title(drawn.plate, drawn.pose) == (
+            "24-well: not registered, and this stand's XY restarts at each power-on: "
+            "nothing says where the plate is, so the stage is not shown on it"
+        )
+
+        _capture(page, "A1")
+        _capture(page, "D6")
+        assert "Registration done" in _register(page)
+        assert _cross_of(view) == {"x": [0.0], "y": [0.0], "text": ["over A1"]}
+
+        _reconnect(page)
+        # The tab drew the map before the connection: its tick draws it again.
+        assert _cross_of(view) == NO_CROSS
+        drawn = page.view()
+        assert drawn.pose.from_before
+        assert map_title(drawn.plate, drawn.pose).startswith(
+            "24-well: registered before the stand was connected again"
+        )
+        assert well_under(drawn.wells, drawn.pose, (0.0, 0.0)) is None
+    finally:
+        page.close()
+
+
+def test_a_stand_that_keeps_its_origin_draws_its_cross_as_before(
+    tmp_path: Path,
+) -> None:
+    page = _capture_page(tmp_path / "run.json", restarts=False)
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        assert "Registration done" in _register(page)
+        _reconnect(page)
+
+        view = PlatePageView(page)
+        assert _cross_of(view) == {"x": [0.0], "y": [0.0], "text": ["over A1"]}
+        assert not page.view().pose.from_before
+    finally:
+        page.close()
+
+    unwritten = Profile.demo().model_copy(update={"holder": HolderSection()})
+    stand = Microscope.from_core(cast("Any", FakeCore.demo_like()), unwritten)
+    bare = PlatePage(stand, tmp_path / "bare.json")
+    try:
+        bare.choose_plate("24-well")
+        assert bare.view().pose.kind == "unplaced"
+        assert _cross_of(PlatePageView(bare))["x"] == [0.0]
+    finally:
+        bare.close()
+
+
+def test_a_plate_from_before_the_connection_places_no_wall_and_no_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A jog judged to stay in a well of the frame before would keep the autofocus lock over a
+    # wall (FM-223), and a capture of the frame now would be called another well's place.
+    page = _capture_page(tmp_path / "run.json")
+    placed: list[bool] = []
+    monkeypatch.setattr(
+        page.session, "jog_xy", lambda _x, _y, *, wells, placed: judged(placed)
+    )
+
+    def judged(value: bool) -> None:
+        placed.append(value)
+
+    row = cast("Any", SimpleNamespace(captured=True, well="A1"))
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        assert "Registration done" in _register(page)
+        page.jog_xy(10.0, 0.0)
+        _reconnect(page)
+        page.jog_xy(10.0, 0.0)
+        assert placed == [True, False]
+
+        view = PlatePageView(page)
+        _capture(page, "A1", moved_um=30_000.0)
+        drawn = page.view()
+        assert view._capture_note_of(row, drawn) == ""
+        # The same capture on a plate placed on this connection is far from its well.
+        here = replace(drawn, pose=replace(drawn.pose, from_before=False))
+        assert view._capture_note_of(row, here) != ""
+    finally:
+        page.close()
+
+
+def test_pairs_drawn_before_a_new_plate_keep_their_age(tmp_path: Path) -> None:
+    # A tab that has not redrawn sends the pairs of the plate before: a new run document used to
+    # empty the captures' times, and a place with no time is not judged.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        drawn = page.page_params("plate-registration")
+        _reconnect(page)
+        page.new_plate()
+        assert page.refs == ()
+
+        refusal = captured_before(["the centre of A1", "the centre of D6"])
+        assert _register(page, drawn) == f"Registration: {refusal}"
+    finally:
+        page.close()
+
+
+def test_a_forget_in_another_tab_during_a_turn_raises_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-151: *Forget* between two reads of the captures gave two lists of two lengths.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        held = {"refs": page.refs}
+
+        def forgotten_after_one_read(_page: PlatePage) -> Any:
+            refs, held["refs"] = held["refs"], ()
+            return refs
+
+        def keep(_page: PlatePage, refs: Any) -> None:
+            held["refs"] = refs
+
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                PlatePage,
+                "refs",
+                property(forgotten_after_one_read, keep),
+                raising=False,
+            )
+            page._rename_captures()
+
+        assert [ref.well for ref in held["refs"]] == ["D6", "A1"]
+        _reconnect(page)
+        page.refs = held["refs"]
+        assert page.captures_from_before == ("the centre of D6", "the centre of A1")
+    finally:
+        page.close()
+
+
+def test_the_samples_own_references_have_no_age(tmp_path: Path) -> None:
+    # D75: the profile says where they are; a run document gives them back with its run's time.
+    sample = SampleSection(plate="24-well")
+    known = sample_refs(sample)
+    typed = known[0].model_copy(update={"x_um": known[0].x_um + 1.0})
+    profile = _profile(restarts=True).model_copy(update={"sample": sample})
+    for name, refs, old in (
+        ("known", known, ()),
+        ("typed", (typed, *known[1:]), (f"the centre of {typed.well}",)),
+    ):
+        run_doc = tmp_path / name / "run.json"
+        run_doc.parent.mkdir()
+        params = {
+            "plate": "24-well",
+            "refs": [ref.model_dump(mode="json") for ref in refs],
+            "walls": [],
+        }
+        write_stage(
+            run_doc,
+            _plate_record(
+                datetime(2026, 12, 1, 1, tzinfo=timezone.utc),
+                plugin="plate-registration",
+                params=params,
+            ),
+        )
+        stand = Microscope.from_core(cast("Any", FakeCore.demo_like()), profile)
+        page = PlatePage(stand, run_doc)
+        try:
+            assert [ref.well for ref in page.refs] == [ref.well for ref in refs]
+            assert page.captures_from_before == old
+        finally:
+            page.close()

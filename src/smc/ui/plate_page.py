@@ -4245,9 +4245,15 @@ class PlatePageView:
         empty lists). The label is computed from the last drawn view, which is ``None``
         before the first refresh (the label is then empty): it never asks the controller for
         a new one (FM-145).
+
+        No cross on a map that does not say where the stage is over it, on a stand whose XY
+        restarts (``MapPose.hides_the_stage``, timelapse §4.5.5 D78): read from the view too.
         """
         self._cross_xy = xy_um
         view = self._view
+        if view is not None and view.pose.hides_the_stage:
+            self.plate_map.draw_cross(None, "")
+            return
         label = "" if view is None else stage_label(view.wells, view.pose, xy_um)
         self.plate_map.draw_cross(xy_um, label)
 
@@ -4319,6 +4325,9 @@ class PlatePageView:
             # The place the recipe found places the map, and a Disconnect loses it (timelapse
             # §4.5 D57).
             page.session.plate_centre_um,
+            # A connection makes the registration one of before it, with no cross on its map
+            # (timelapse §4.5.5 D78).
+            page.session.places_count_from,
             # A mark the tool placed or removed ends no activity (timelapse D28): one ``stat`` a
             # tick, the marks read again only when the file changed (FM-145).
             page.marks(),
@@ -4887,9 +4896,10 @@ class PlatePageView:
 
         The expected place is the centre the map draws for that well in the pose drawn
         (registered, seed or estimated), and none on an *unplaced* map, which puts no well
-        anywhere: then only two captures at one place can be said. The pitch is the plate's,
-        from ``useq``, as the map and the frame use it. A capture the controller no longer
-        holds (another tab forgot it) has no note.
+        anywhere, nor on a plate registered before the connection of a stand whose XY restarts,
+        whose wells are drawn where they were: then only two captures at one place can be said.
+        The pitch is the plate's, from ``useq``, as the map and the frame use it. A capture the
+        controller no longer holds (another tab forgot it) has no note.
         """
         if not row.captured or view is None:
             return ""
@@ -4898,7 +4908,8 @@ class PlatePageView:
         if place is None:
             return ""
         centres = {well.well: well.center_um for well in view.wells}
-        expected = None if view.pose.kind == "unplaced" else centres.get(row.well)
+        nowhere = view.pose.kind == "unplaced" or view.pose.from_before
+        expected = None if nowhere else centres.get(row.well)
         pitch_um = max(useq.WellPlate.from_str(view.plate).well_spacing) * 1000.0
         others = {well: xy for well, xy in held.items() if well != row.well}
         return capture_note(row.well, place, expected, pitch_um, others)
