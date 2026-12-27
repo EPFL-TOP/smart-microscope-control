@@ -213,11 +213,13 @@ def test_the_facts_stand_side_carries_the_five_facts_the_needs_read() -> None:
 
 def test_a_recipe_declares_no_need_and_a_step_skips_nothing_until_told() -> None:
     # A recipe of a third party, or of before #868, is judged as it was (m5 §35 D1), and a
-    # step skips whole only with its own ``skip_when`` (D8): both are the last field.
+    # step skips whole only with its own ``skip_when`` (D8). Nor does its refusal withdraw the
+    # plate's place until told (timelapse D73): each is the last field of its day.
     assert RECIPE.needs == ()
     assert all(step.skip_when is None for step in RECIPE.steps)
     assert [f.name for f in fields(Recipe)][-1] == "needs"
-    assert [f.name for f in fields(Step)][-1] == "skip_when"
+    assert all(step.misplaced is None for step in RECIPE.steps)
+    assert [f.name for f in fields(Step)][-2:] == ["skip_when", "misplaced"]
 
 
 def test_merge_pairs_lets_the_later_layer_win_and_keeps_order() -> None:

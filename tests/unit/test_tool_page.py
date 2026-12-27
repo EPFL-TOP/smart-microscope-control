@@ -72,6 +72,7 @@ from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     NisExportResult,
     ObjectiveShiftResult,
+    PlateResult,
     RoutePosition,
     RouteResult,
     ScanFrame,
@@ -123,6 +124,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.field_editor import SAVE_LABEL
 from smc.ui.frames import Frame
 from smc.ui.guide import (
+    NEW_PLATE_LEAVES,
     RECIPE_CHOICE_FOLLOWS,
     RUN_THE_RECIPE,
     SCAN_HALTED,
@@ -12169,3 +12171,184 @@ def test_no_turn_is_told_from_a_document_that_cannot_be_read(
     update(view)
 
     assert [turn[1] for turn in written] == ["smc: stopped"]
+
+
+# --- a second click before a tool that can go on is left (timelapse §4.5.5 D76, #1202) -----------
+
+
+def _stopped_lapse(page: PlatePage, **changes: Any) -> None:
+    """A time-lapse stopped with a checkpoint, and its step ended: *Try again* continues it."""
+    then = datetime.now(timezone.utc)
+    record = StageRecord(
+        plugin="timelapse",
+        provides="timelapse",
+        attempt="t1",
+        status=StageStatus.stopped,
+        started_utc=then,
+        finished_utc=then,
+        profile=page.session.profile.microscope.name,
+        dry_run=False,
+        smc_version="0",
+        params={},
+        checkpoint={"at": 1},
+    )
+    write_stage(page.run_doc, record.model_copy(update=changes))
+    last = LAPSE_KEYS[-1]
+    reach_lapse(page, last)
+    stamp_lapse(page, "started", last)
+    stamp_lapse(page, "ended", last, how="stopped", text="stopped")
+
+
+LEAVES_THE_LAPSE = (
+    "Time-lapse stopped and can go on with Try again. Press Start a new plate again within "
+    "10 s to leave it there"
+)
+
+
+def test_a_new_plate_over_a_tool_that_can_go_on_asks_twice(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    view = shown(page)
+    clock = [100.0]
+    view._monotonic = lambda: clock[0]
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    old = page.run_doc
+    written = old.read_bytes()
+
+    view.ended_new_plate_button.clicks += 1
+
+    assert page.run_doc == old
+    assert old.read_bytes() == written
+    assert view.message.object == LEAVES_THE_LAPSE
+    assert view.message.object == NEW_PLATE_LEAVES.format(tool="Time-lapse")
+
+    clock[0] += 10.0
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+    assert page.run_doc != old
+    assert old.read_bytes() == written
+
+
+def test_the_second_click_after_ten_seconds_asks_again(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    view = shown(page)
+    clock = [100.0]
+    view._monotonic = lambda: clock[0]
+    old = page.run_doc
+    view.ended_new_plate_button.clicks += 1
+
+    clock[0] += 10.1
+    view.ended_new_plate_button.clicks += 1
+    assert page.run_doc == old
+    assert view.message.object == LEAVES_THE_LAPSE
+
+    clock[0] += 1.0  # armed again by the late click
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+    assert page.run_doc != old
+
+
+@pytest.mark.parametrize("case", ["lost", "no-checkpoint", "done"])
+def test_a_lost_place_or_nothing_to_go_on_with_asks_once(
+    zeiss_page: PlatePage, fixed_day: date, case: str
+) -> None:
+    # A place lost is the way out of a stand that may have been switched off: its checkpoint is
+    # of the frame before. No checkpoint, or a tool that ended, leaves nothing behind.
+    page = zeiss_page
+    changes: dict[str, Any] = {
+        "lost": {},
+        "no-checkpoint": {"checkpoint": None},
+        "done": {"status": StageStatus.done},
+    }[case]
+    if case != "lost":
+        connect(page)
+    _stopped_lapse(page, **changes)
+    if case == "lost":
+        connect(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert (view.ended_title.object == PLACE_LOST_TITLE) == (case == "lost")
+    old = page.run_doc
+
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+
+    assert page.run_doc != old
+
+
+def test_the_done_screens_new_plate_asks_once_whatever_was_left(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    # D76: the recipe ended, so there is no *Try again* to go on with.
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    finish_lapse(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+    old = page.run_doc
+
+    view.on_new_plate()
+    assert page.join(WAIT_S)
+
+    assert page.run_doc != old
+
+
+def test_the_tool_draws_no_cross_on_a_plate_registered_before_the_connection(
+    zeiss_page: PlatePage,
+) -> None:
+    page = zeiss_page
+    page.choose_plate("24-well")
+    result = PlateResult.model_validate(
+        {
+            "plate": "24-well",
+            "a1_center_xy_um": (0.0, 0.0),
+            "rotation_deg": 0.0,
+            "method": "wall-images",
+            "residual_um": 0.02,
+            "scale_error": 0.0,
+            "n_refs": 2,
+            "refs": [
+                {"well": "A1", "x_um": 0.0, "y_um": 0.0},
+                {"well": "D6", "x_um": 95_000.0, "y_um": -57_000.0},
+            ],
+            "objective": TEN,
+        }
+    )
+    connect(page)
+
+    def cross(finished: datetime) -> list[float]:
+        record = StageRecord(
+            plugin="plate-walls",
+            provides="plate",
+            attempt=f"p-{finished.isoformat()}",
+            status=StageStatus.done,
+            started_utc=finished,
+            finished_utc=finished,
+            profile=page.session.profile.microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=result.model_dump(mode="json"),
+        )
+        write_stage(page.run_doc, record)
+        view = shown(page)
+        update(view)
+        assert page.view().pose.kind == "registered"
+        return list(view.big_map.stage_source.data["x"]) or list(
+            view.plate_map.stage_source.data["x"]
+        )
+
+    now = datetime.now(timezone.utc)
+    assert cross(now) == [0.0]
+    assert cross(now - timedelta(hours=1)) == []

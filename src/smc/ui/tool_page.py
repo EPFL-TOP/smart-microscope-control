@@ -165,6 +165,7 @@ from smc.ui.field_editor import PREVIOUS_LABEL as EDIT_PREVIOUS_LABEL
 from smc.ui.frames import Frame, Spot
 from smc.ui.guide import (
     CONDENSER_TITLE,
+    NEW_PLATE_LEAVES,
     RECIPE_TIMELINE_UNKNOWN,
     SCAN_HALTED,
     SET_CONDENSER,
@@ -1273,6 +1274,8 @@ class ToolView:
         self.turn_notice = TurnNotice()
         self._view: PlateView | None = None
         self._seen: tuple[Any, ...] | None = None
+        # When *Start a new plate* was pressed over a tool that could go on (timelapse D76).
+        self._new_plate_armed_s: float | None = None
         self._seen_frame: int | None = None
         self._shown: ToolScreen | None = None
         #: A press on the focus screen that found Live going: Live is told to end, and the
@@ -2355,7 +2358,9 @@ class ToolView:
         document also forgets the count a press keeps (``_press``).
 
         On a stand whose XY restarts the ended screen offers it too (timelapse §4.5 D62). A halted
-        stand there is resumed first: the new plate's question could not be posted.
+        stand there is resumed first: the new plate's question could not be posted. There, when
+        a stopped or failed tool could still be continued, the first press says which one and
+        starts nothing, and a second within ``CONFIRM_S`` starts the plate (§4.5.5 D76).
         """
         status, _timeline, state = self._read()
         if state.screen != "done" and not self._new_plate_offered(state):
@@ -2365,6 +2370,15 @@ class ToolView:
         if state.screen == "ended" and status.halted:
             self._warn(SCAN_HALTED)
             return
+        left = self.page.session.checkpoint_left() if state.screen == "ended" else None
+        if left is not None:
+            now = self._monotonic()
+            armed = self._new_plate_armed_s
+            if armed is None or now - armed > CONFIRM_S:
+                self._new_plate_armed_s = now
+                self._warn(NEW_PLATE_LEAVES.format(tool=tool_title(left[0])))
+                return
+        self._new_plate_armed_s = None
         self.page.new_plate()
         self.refresh()
         self._post_the_question()
@@ -5890,7 +5904,8 @@ class ToolView:
         the well changed, and only while it is shown (a map framed while hidden is never
         framed: the change of screen frames it).
 
-        No cross on a map that nothing placed, nor while the question is ``find-plate``
+        No cross on a map that nothing placed, or placed before the connection of a stand whose
+        XY restarts (timelapse §4.5.5 D78), nor while the question is ``find-plate``
         (timelapse §4.5), where the place still held is the last plate's: the operator would
         drive the cross onto the well drawn, and the stage is anywhere but there. Nor does the
         zoom follow the stage then: it would name a well of the last plate's place.
@@ -5911,7 +5926,10 @@ class ToolView:
         )
         well = scan_well if scan_well is not None else stage_well
         shown = self._map_of(self._shown)
-        unplaced = finding or (view is not None and view.pose.kind == "unplaced")
+        unplaced = finding or (
+            view is not None
+            and (view.pose.kind == "unplaced" or view.pose.hides_the_stage)
+        )
         for plate_map in shown:
             plate_map.draw_cross(None if unplaced else status.xy_um, label)
         if well is not None:

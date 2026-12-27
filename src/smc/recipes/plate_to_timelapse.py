@@ -116,6 +116,7 @@ __all__ = [
     "edges_missed",
     "place_is_lost",
     "plate_centre_shown",
+    "question_well",
     "timelapse_companion",
     "timelapse_notes",
 ]
@@ -188,7 +189,8 @@ MAP_EYE_AGAIN: Final = (
 #: The key of the step, and of its ask, at which the operator shows the plate (D58): the tool
 #: draws its focus screen with the XY arrows for it.
 FIND_PLATE: Final = "find-plate"
-#: The question of ``find-plate`` (D58). ``{well}`` is the first well clicked.
+#: The question of ``find-plate`` (D58). ``{well}`` is the first well clicked. The headline is
+#: read back for the well it named (``question_well``, D77).
 ASK_FIND_PLATE: Final = AskTemplate(
     "Bring {well} under the objective",
     (
@@ -444,6 +446,39 @@ def _well(facts: RecipeFacts) -> str:
     return facts.wells[0] if facts.wells else "the first well clicked"
 
 
+def _asked_well(facts: RecipeFacts) -> str | None:
+    """The well the latest question of ``find-plate`` named, read from the timeline; ``None`` with no such question, or a headline that is not the template's."""
+    timeline = facts.document.recipe
+    if timeline is None:
+        return None
+    for event in reversed(timeline.events):
+        if event.step == FIND_PLATE and event.kind == "asked":
+            return None if event.ask is None else _well_named(event.ask.headline)
+    return None
+
+
+def _well_named(headline: str) -> str | None:
+    """The well in a ``find-plate`` headline, ``None`` when it is not the template's with the name of a well (a row, then a column)."""
+    before, after = ASK_FIND_PLATE.headline.split("{well}")
+    if not (headline.startswith(before) and headline.endswith(after)):
+        return None
+    well = headline.removeprefix(before).removesuffix(after)
+    column = well.lstrip(_LETTERS)
+    row = well.removesuffix(column)
+    named = row and column and not column.strip(_DIGITS)
+    return well if named else None
+
+
+def question_well(facts: RecipeFacts) -> str:
+    """The well the operator was asked to bring under the objective (D77): the question's, else the first one clicked.
+
+    The selection can change between the question and the answer, and the well under the
+    objective is the one the question named: the first well of the new selection would place the
+    plate whole pitches off.
+    """
+    return _asked_well(facts) or _well(facts)
+
+
 def _focus_not_at_the_map(facts: RecipeFacts) -> str | None:
     """Why *go on* at ``focus-eye`` is refused, read at the click (D39, FM-169); ``None``: the answer is taken.
 
@@ -482,7 +517,9 @@ def _plate_not_at_the_map(facts: RecipeFacts) -> str | None:
     why = None if facts.dry_run else _why_not_at_the_map(facts)
     if why is None:
         return None
-    return PLATE_NOT_AT_THE_MAP.format(why=why, well=_well(facts), map=_map(facts))
+    return PLATE_NOT_AT_THE_MAP.format(
+        why=why, well=question_well(facts), map=_map(facts)
+    )
 
 
 def _placed(facts: RecipeFacts) -> str | None:
@@ -493,20 +530,20 @@ def _placed(facts: RecipeFacts) -> str | None:
 def plate_centre_shown(
     facts: RecipeFacts, x_um: float, y_um: float
 ) -> tuple[float, float] | str:
-    """The centre of the plate's grid when the first well clicked is under the objective at ``(x_um, y_um)`` (D58); a ``str`` refuses.
+    """The centre of the plate's grid when the well the question named is under the objective at ``(x_um, y_um)`` (D58, D77); a ``str`` refuses.
 
     The position minus that well's centre on the plate laid about (0, 0) as the stand lays it
     (orientation and layout), so that ``holder_estimate`` at the centre puts the well there.
     """
     if facts.plate is None:
         return NO_PLATE
-    if not facts.wells:
+    if not facts.wells and _asked_well(facts) is None:
         return NO_WELLS
     try:
         plan = holder_estimate(
             facts.plate, (0.0, 0.0), facts.orientation, mirrored=facts.mirrored
         )
-        offset = well_geometry(plan, facts.wells[0]).center_um
+        offset = well_geometry(plan, question_well(facts)).center_um
     except ValueError as exc:
         return str(exc)
     return (x_um - offset[0], y_um - offset[1])
@@ -542,23 +579,45 @@ def _registered_whole(facts: RecipeFacts) -> str | None:
     problem = _shared("register").closed(facts)
     if problem is not None or facts.dry_run or not facts.xy_restarts:
         return problem
+    missed = _missed_by_the_record(facts)
+    if isinstance(missed, str):
+        return missed
+    if not missed:
+        return None
+    return EDGE_MISSED.format(edges=" or ".join(missed), well=question_well(facts))
+
+
+def _misplaced(facts: RecipeFacts) -> bool:
+    """``register``'s ``misplaced`` (D73): the plate registered, on a stand whose XY restarts, with an edge no measured well lies on.
+
+    Not a registration that failed: it judged no place.
+    """
+    if (
+        _shared("register").closed(facts) is not None
+        or facts.dry_run
+        or not facts.xy_restarts
+    ):
+        return False
+    missed = _missed_by_the_record(facts)
+    return not isinstance(missed, str) and bool(missed)
+
+
+def _missed_by_the_record(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """The edges of the plate that the ``plate`` record measured no well of; a ``str`` when the record cannot be read."""
     record = facts.document.provider("plate")
     try:
         found = PlateResult.model_validate(None if record is None else record.result)
-        missed = edges_missed(found.plate, [ref.well for ref in found.refs])
+        return edges_missed(found.plate, [ref.well for ref in found.refs])
     except ValueError as exc:
         # Read as data (FM-125); pydantic's ValidationError is a ValueError.
         return f"the registered plate cannot be read: {str(exc).splitlines()[0]}"
-    if not missed:
-        return None
-    return EDGE_MISSED.format(edges=" or ".join(missed), well=_well(facts))
 
 
 def _registration_failed(facts: RecipeFacts, words: str) -> str:
     """The words of a registration that failed: the plugin's, and on a stand whose XY restarts the well to check (D59)."""
     if not facts.xy_restarts:
         return words
-    return SHOWN_WELL.format(words=words, well=_well(facts))
+    return SHOWN_WELL.format(words=words, well=question_well(facts))
 
 
 def place_is_lost(
@@ -671,7 +730,8 @@ def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
 _FOCUS_MAP: Final = replace(_shared("focus-map"), skip_when=_one_shot)
 _MAP: Final = replace(_shared("map"), skip_when=_one_shot)
 #: ``PLATE_TO_NIS``'s ``register`` with D59's check and words, the walls measured again after a
-#: refusal of the check. Off a stand whose XY restarts the check and the words are the shared ones.
+#: refusal of the check, which withdraws the place and the record (D73). Off a stand whose XY
+#: restarts the check and the words are the shared ones.
 _REGISTER: Final = replace(
     _shared("register"),
     actions=(
@@ -682,6 +742,7 @@ _REGISTER: Final = replace(
         ),
     ),
     closed=_registered_whole,
+    misplaced=_misplaced,
 )
 
 PLATE_TO_TIMELAPSE = Recipe(

@@ -16,6 +16,7 @@ or loosened to pass.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -29,11 +30,12 @@ from smc.plugins.plate_walls import plugin as walls_plugin
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import PlateResult, ScanResult
 from smc.recipes import PLATE_TO_TIMELAPSE
+from smc.recipes import plate_to_timelapse as recipe_module
 from smc.recipes.plate_to_timelapse import ASK_FIND_PLATE, ASK_FOCUS_EYE, PLACE_LOST
 from smc.run import Mark, RunDocument, StageStatus, ordered_marks, write_stage
 from smc.testing.rough_stand import reset_open_counts
 from smc.ui.controller import PlatePage
-from smc.ui.guide import MEASURED_BEFORE, SCAN_HALTED
+from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MARK_PLACED_BEFORE, SCAN_HALTED
 from test_recipe_demo import WAIT_S, _keep_calibrations
 from test_recipe_timelapse_demo import (
     EYE_FOCUS_JOG_UM,
@@ -323,10 +325,91 @@ def test_a_well_named_one_row_off_does_not_register(make_rough_page: MakePage) -
     ), outcome
     assert "Start a new plate" in outcome
     doc = RunDocument.load(page.run_doc)
-    # The silent error is there to be refused: the plugin itself saw nothing wrong.
-    assert doc.stages["plate-walls"].status is StageStatus.done
+    # The plugin itself saw nothing wrong; what the check judged is withdrawn (D73), the place
+    # and the record, so that nothing drives one row off.
+    judged = doc.stages["plate-walls"]
+    assert judged.status is StageStatus.failed
+    assert judged.result is None
+    assert judged.error is not None
+    assert "smc found no well of row D" in judged.error
+    assert opened[-1].plate_centre_um is None
     assert "scan" not in doc.stages
     assert doc.marks == ()
+    where = _where(opened[-1])
+    with pytest.raises(ValueError, match=f"^{re.escape(GOTO_UNPLACED_RESTARTS)}$"):
+        page.goto("B2")
+    assert _where(opened[-1]) == where
+
+
+def test_try_again_after_a_missed_edge_measures_from_the_same_place_and_reaches_the_marks(
+    make_rough_page: MakePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # timelapse §4.5.5 D73: a bubble at an edge, and not a well misnamed. *Try again* is the
+    # operator saying so: the same place, a new measure, no question asked again.
+    real = recipe_module.edges_missed
+    named: list[str] = []
+
+    def an_edge_once(plate: str, wells: Any) -> tuple[str, ...]:
+        # The check and ``misplaced`` read it: both are of the first attempt.
+        if len(named) < 2:
+            named.append("row D")
+            return ("row D",)
+        return real(plate, wells)
+
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_focus(page, opened, "B2,B3")
+    place = opened[-1].plate_centre_um
+    assert place is not None
+    monkeypatch.setattr(recipe_module, "edges_missed", an_edge_once)
+
+    assert "smc found no well of row D" in _click(page)
+    assert opened[-1].plate_centre_um is None
+    first = RunDocument.load(page.run_doc).stages["plate-walls"]
+    assert first.status is StageStatus.failed
+
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['marks']}"
+
+    assert opened[-1].plate_centre_um == place
+    again = RunDocument.load(page.run_doc).stages["plate-walls"]
+    assert again.status is StageStatus.done
+    assert again.attempt != first.attempt
+    # The place came from the well shown, and the record says so (D78).
+    assert again.result is not None
+    assert any(
+        line.startswith("wells chosen by smc from the well shown")
+        for line in again.result["assumed"]
+    )
+    asked = [e.action for e in _events(page) if e.kind == "asked"]
+    assert asked.count("ask find-plate") == 1
+
+
+def test_a_reconnection_in_the_middle_of_a_plate_and_a_new_plate_reach_the_marks(
+    make_rough_page: MakePage,
+) -> None:
+    # The way out ``PLACE_LOST`` names, walked to its end (D60, D62): it is one press on a new
+    # plate, and nothing of the plate before is read.
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_focus(page, opened, "B2,B3")
+    first_doc = page.run_doc
+    page.disconnect()
+    assert page.join(WAIT_S)
+    reset_open_counts()
+    page.connect()
+    assert page.join(WAIT_S)
+    assert page.connected
+    assert _click(page) == f"Run the recipe: {PLACE_LOST}"
+
+    page.new_plate()
+    _to_the_marks(page, opened)
+
+    assert page.run_doc != first_doc
+    assert _first_mark(page).well in ("B2", "B3")
+    plate = PlateResult.model_validate(
+        RunDocument.load(page.run_doc).stages["plate-walls"].result
+    )
+    sample = opened[-1].profile.sample
+    assert sample is not None
+    assert plate.a1_center_xy_um == pytest.approx(sample.a1_center_xy_um, abs=1.0)
 
 
 def test_after_a_reconnection_the_press_is_refused_and_a_new_plate_asks_for_the_well(
@@ -362,8 +445,8 @@ def test_after_a_reconnection_the_press_is_refused_and_a_new_plate_asks_for_the_
 def test_after_a_reconnection_the_page_runs_no_tool_on_the_old_registration(
     make_rough_page: MakePage,
 ) -> None:
-    # D60's page half, with a registration the walk made: the visit to a mark is judged on the
-    # plate's record, and XY does not move.
+    # D60's page half, with a registration the walk made: a mark the document held at the
+    # connection is refused, and XY does not move.
     page, opened = make_rough_page(Profile.load(ROUGH))
     _to_the_marks(page, opened)
     page.disconnect()
@@ -376,7 +459,7 @@ def test_after_a_reconnection_the_page_runs_no_tool_on_the_old_registration(
     with pytest.raises(RuntimeError) as refused:
         page.visit_mark(_first_mark(page).name)
 
-    assert MEASURED_BEFORE.format(slot="plate") in str(refused.value)
+    assert MARK_PLACED_BEFORE in str(refused.value)
     assert _where(opened[-1]) == where
 
 

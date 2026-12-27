@@ -342,6 +342,11 @@ class Step:
     text read from the facts writes ``started`` and ``ended``, ``done`` with ``not needed:
     <text>``, runs no action and reads no check, as ``Run.skip_when`` ends one action. A step
     already open goes on where it was. ``None``: the step runs.
+
+    ``misplaced`` (timelapse §4.5.5 D73) says, when ``closed`` refuses, that what the step found
+    shows the plate's place to be wrong: the place found on the connection and the ``plate``
+    record are then withdrawn, so that nothing drives from either, and the next press gives the
+    place back for the step to measure from. ``None``: a refusal withdraws nothing.
     """
 
     key: str
@@ -350,6 +355,7 @@ class Step:
     closed: Callable[[RecipeFacts], str | None]
     reuses: str = ""
     skip_when: Callable[[RecipeFacts], str | None] | None = None
+    misplaced: Callable[[RecipeFacts], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)

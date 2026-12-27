@@ -179,11 +179,15 @@ def next_well(
     return best
 
 
-def chosen_line(measured: Sequence[str]) -> str:
-    """The ``assumed`` line that says smc chose the wells, in the order measured (FM-217)."""
-    return (
-        "wells chosen by smc from the holder's estimate, not centred by eye: "
-        + ", ".join(measured)
+def chosen_line(measured: Sequence[str], *, shown: bool = False) -> str:
+    """The ``assumed`` line that says smc chose the wells, in the order measured (FM-217).
+
+    ``shown`` when they were chosen from the well the operator showed on this connection, and
+    not from where the holder puts the plate (timelapse §4.5.5 D78).
+    """
+    source = "the well shown" if shown else "the holder's estimate"
+    return f"wells chosen by smc from {source}, not centred by eye: " + ", ".join(
+        measured
     )
 
 

@@ -808,17 +808,35 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
   Zeiss).
 - **If the well under the objective is not the one named**, the registration sees that no well of an edge
   of the plate was found and stops: `smc found no well of row D: is the well you brought under the
-  objective B2? ...`. Press *Start a new plate* and show it again. If the well was the right one, look for
-  a bubble or liquid at the walls of that row or column, then press *Try again*: the walls are measured
-  again and nothing is asked again.
+  objective B2? ...`, B2 being the well the question named, even if you changed the wells since. Until you
+  press something nothing uses that place or that registration: *Go to* on the bench is refused. Press
+  *Start a new plate* and show the well again. If the well was the right one, look for a bubble or liquid
+  at the walls of that row or column, then press *Try again*: the walls are measured again from the same
+  place and nothing is asked again.
 - **Disconnect, a restart of smc or a power-on loses the place.** The screen then says `The plate's place is
   not known any more`, and its one button is *Start a new plate*, which keeps the recipe. smc cannot
   tell a power-on from a reconnection, so it asks after both. The bench refuses in the same way a tool
-  that would use a registration made before the connection, and a registration from well centres or
-  walls captured before it: capture them again. `smc run` at a console, where every
-  command is a connection, warns and goes on.
+  that would use a place measured before the connection, tools that move nothing included, and says what
+  unblocks it:
+  - a registration: register the plate again, or start a new plate here;
+  - anything made from it (the fields, a scan): register the plate again, then run again each tool
+    after it, up to the one named; or start a new plate here;
+  - an object marked before it: register the plate again, scan it again and mark the object again, or
+    start a new plate here. The old marks stay in the list after a new scan, and stay refused;
+  - a time-lapse from before the connection, continued or started again at the same places: start a new
+    plate here, or register the plate again and choose its places again. Places you type from a note
+    carry no date, and smc cannot judge them;
+  - well centres or walls captured before it: capture them again, or turn on *Expert view* and press
+    *Forget* there.
 
-On such a stand *Start a new plate* is also beside *Try again* whenever a step did not finish.
+  Its map draws no cross while nothing says where the plate is, or when the registration is from before
+  the connection, and its title says why. `smc run` at a console, where every command is a connection,
+  warns and goes on.
+
+On such a stand *Start a new plate* is also beside *Try again* whenever a step did not finish. When what
+stopped could still be continued (a time-lapse, a scan), the first press starts nothing and says so:
+`Time-lapse stopped and can go on with Try again. Press Start a new plate again within 10 s to leave it
+there`. A second press within 10 s starts the plate. Where the place is lost, one press is enough.
 
 ## When a step does not finish
 

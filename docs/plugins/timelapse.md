@@ -112,7 +112,8 @@ with no STOP asked ends the run `failed`, after the same light off and checkpoin
 
 At a stand whose XY restarts at each power-on (`[holder] xy_restarts_at_power_on`, the Zeiss),
 the positions are true only until it is switched off. `--resume` in a new connection logs a
-WARNING and goes on: do not resume there after a power-on. The page refuses that resume.
+WARNING and goes on: do not resume there after a power-on. So does a run afresh with the very
+`positions` of the record from before the connection. The page refuses both.
 
 ## The result
 
