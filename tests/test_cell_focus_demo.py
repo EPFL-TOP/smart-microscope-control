@@ -49,6 +49,8 @@ from smc.run.files import temporary_path
 from smc.testing import fake_mtb as fake_mtb_module
 from smc.testing.fake_mtb import FakeMTB
 from smc.testing.fixtures import demo_zeiss_toml
+from smc.ui.guide import ASSUMED_LINE_CHARS
+from smc.ui.session import _assumed_tail_of
 
 pytestmark = pytest.mark.demo
 
@@ -456,13 +458,32 @@ _STILL_ON = (
 
 #: The same for a read that failed, before the sweep and after it.
 _UNREAD_BEFORE = (
-    "whether another program had switched the autofocus's periodic mode on could not "
-    "be read ({error}): check it before imaging"
+    "check the autofocus's periodic mode before imaging: whether another program had "
+    "switched it on could not be read ({error})"
 )
 _UNREAD_AFTER = (
-    "another program had switched the autofocus's periodic mode on, and whether it is "
-    "off now could not be read ({error}): check it before imaging"
+    "check the autofocus's periodic mode before imaging: another program had switched it "
+    "on, and whether it is off now could not be read ({error})"
 )
+
+
+@pytest.mark.parametrize(
+    ("after", "read_on", "asked"),
+    [
+        ("HardwareError: " + "x" * 500, False, "periodic mode before imaging"),
+        ("HardwareError: " + "x" * 500, True, "periodic mode before imaging"),
+        (True, True, "switch it off before imaging"),
+    ],
+    ids=["unread-before", "unread-after", "still-on"],
+)
+def test_what_an_unread_periodic_mode_asks_is_in_what_the_strip_shows(
+    after: bool | str, read_on: bool, asked: str
+) -> None:
+    """The strip and a chain's line cut a line's end, and a read's error is as long as the device makes it (#1191, FM-205)."""
+    line = focus_plugin._periodic_mode_line(after, read_on=read_on)
+
+    assert asked in _assumed_tail_of((line,))
+    assert asked in line[:ASSUMED_LINE_CHARS]
 
 
 @pytest.fixture
