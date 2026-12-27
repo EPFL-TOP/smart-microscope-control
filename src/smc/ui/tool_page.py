@@ -1296,6 +1296,9 @@ class ToolView:
         #: The engage answer's number before this view's last *Lock the autofocus* press, until
         #: a newer answer is said or found locked (#1134).
         self._lock_press: int | None = None
+        #: Whether this view's *Connect the stand* in the middle of a recipe has not yet ended
+        #: (#1177): the press that is not the recipe's, whose outcome no screen draws.
+        self._connect_pressed = False
         #: Whether the handler that runs wrote the warning line itself (``_warn``).
         self._warned = False
         #: Why the run document could not be read at the last refresh, or nothing.
@@ -2298,6 +2301,7 @@ class ToolView:
             and state.step != self.page.recipe().steps[0].key
         ):
             self.page.connect()
+            self._connect_pressed = True
         elif state.label == LABEL_BEGIN:
             # A held stand and a document with no stamp: only the question is posted, and
             # nothing is answered; the helper holds its own guards (D29, #858).
@@ -5090,6 +5094,7 @@ class ToolView:
         # After the drive's end: its words, or the line saying where the stage is (D69).
         self._follow_mark_line(status, state)
         self._report_the_lock()
+        self._report_the_connect(status)
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
             # earlier press's, said as this one's, and the press forgotten. The next tick reads
@@ -5169,6 +5174,23 @@ class ToolView:
         self._lock_press = None
         if not answer.reached:
             self._warn(answer.text)
+
+    def _report_the_connect(self, status: PageStatus) -> None:
+        """Say on the warning line how this view's *Connect* in the middle of a recipe ended, when the stand did not open (#1177).
+
+        That press is ``PlatePage.connect`` and not the recipe's: it writes no stamp and no
+        recipe line, and no screen of the tool draws the outcome of a ``connect``, so one that
+        failed looked like a button that did nothing, and a stuck MTB showed neither its
+        diagnosis nor its recovery commands. The words are the activity's, line for line (the
+        pane is ``pre-wrap``, #1102); only the view that pressed says them, once, and the line
+        stays until the next press that works, as every warning. Through ``_warn``, so that
+        the guard of a handler that ends in a tick keeps the line (FM-329).
+        """
+        if not self._connect_pressed or status.running is not None:
+            return
+        self._connect_pressed = False
+        if not status.connected and status.outcome:
+            self._warn(status.outcome)
 
     def _report_a_refusal(self, status: PageStatus) -> None:
         """Say the recipe's line when the last press ended with no stamp written: the worker refused it.
