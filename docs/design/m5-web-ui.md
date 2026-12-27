@@ -53,7 +53,8 @@
   second view of the choice screen's right half, a colour picture in the image view, the measure's own rendering) fixed by
   #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22);
   the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24);
-  the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24).
+  the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24);
+  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -16339,6 +16340,7 @@ throwaway scripts outside the repository and one throwaway test deleted after it
 - **D16. Not in this section.** The cell model's classes on the 40x frame are #1075, which draws them over this
   frame as one more overlay. The journal of gestures and the user's labels are #1077 and #1076, after the ADR on what
   the tool keeps of its user; `field_edits` is the list's own record, not that journal.
+  *The labels are §42.*
 
 The texts, ASCII (FM-20):
 
@@ -17411,6 +17413,7 @@ On `main` `9e383ac6`, on an Apple laptop, with throwaway scripts and one throwaw
   - The list's proposal is named by its `(plugin, attempt)`, as `FieldEdits` does. No person is named.
 
   Where the labels go from there, their format for training and their export are #1076's, after its ADR.
+  *They are §42's, and [algorithms §2.6](algorithms.md)'s.*
 - **D7. One writer.** A change is written under the session's `_lock`, refused while any activity but Live goes, with the document read
   fresh, as the marks are (`_write_marks`); the frame's file is written before, outside the lock, and removed when the document
   cannot be written. A change that was not written is not shown.
@@ -17593,3 +17596,108 @@ def accept_cells(self, *, frame_number: int) -> str: ...
 
 **Not verified (for the owner, at the Ti2-E, Refs #198, #342)**: whether the classes are worth correcting; their time on the stand's PC,
 and whether a local model slows the page while it runs; whether the class names read over a real frame at 620 px.
+
+## 42. The user's corrections saved as labels (#1076)
+
+Fixed by #1076's plan (design session, 2026-12-27), from [ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md). The file, its
+lines and its reader are [algorithms §2.6](algorithms.md); this section says **where the tool writes them**. It changes no screen but
+for one line (D8), no step, no recipe version, and not one byte of the run document. **Merging this section decides it.** Read first which
+frame a field's label keeps (D4), what counts as *shown* (D6) and what the user sees when a label cannot be written (D8).
+
+### 42.1 Decisions
+
+- **D1. The document first, then its label.** The session writes a line only after the run document took the change, in the same critical
+  section: `_lock` for the marks and the cells, the field's activity for the fields. A change that was refused, or a move that did not
+  reach (§36 D6), leaves no line. Nothing reads the labels back into the tool: no step, no screen.
+- **D2. A line is what differs between two states of the document.** Three pure functions of `smc.ui.labels` compare them, so that no
+  handler decides by itself what a click meant: `field_lines(before, after, ...)`, `cell_lines(before, after, ...)`,
+  `mark_lines(before, after, ...)`. `StandSession` calls each in the one place that writes that part of the document:
+  `_write_field_edits`, `_write_judgement`, `_write_marks`.
+- **D3. The proposal.**
+  - *The fields*: the `route` record, at the first field shown or edited.
+  - *The cells*: the model's answer on that frame, at its first judgement, as `cells_checks` (§41 D6). A proposal nobody touched is not
+    written.
+  - *The objects*: in `_adopt_proposals`, once the marks are written: the marks it added, by their names, with the object's diameter and
+    depth. An object left out (near a kept mark, on no frame) was not offered and is not in it.
+- **D4. The frame of a field's label.** A `deleted` or a `moved` names a 40x frame of that field that the user saw, and that frame is
+  kept: `fields/checked/<token>.tif`, written by `write_atomically` with its digest, as §41 D6 keeps the cells'.
+  - **One file a stay on a field**: while the user stays on it, the frame kept first serves its later edits as long as the field's centre
+    is still on that frame (`on_frame`). Ten nudges of 10 µm keep one file of 4 MB, not ten.
+  - A frame that the cells were judged on is kept already: the label names that file, and the other way round.
+  - An `added` field names the frame taken there right after; its line is written then.
+  - An undo and a redo name no frame. A frame that could not be taken or kept leaves `file` and `digest` at `None`, and the label is written.
+- **D5. The frame of an object's label** is the scan's frame that the mark lies on (`Mark.field`), already in the run folder. Its digest is
+  read once a frame and kept for the session, keyed by the scan's attempt.
+- **D6. Shown.** One line an item, the first time: a field whose 40x frame was taken with no problem; an object that the stage was sent to
+  (*Next*, *Previous*, a card's *Go to*, Drive), by `PlatePage.visit_mark`. A card or a circle among others is not *shown*. The cells of a
+  frame are shown together, and only `V` says something of all of them (`checked`).
+- **D7. *Choose again*, a reload, a STOP, a new plate.** *Choose again* writes no line: the edits it drops from the document stay as
+  judgements of the proposal they were made on, and the new choice is another proposal. A page or a service that starts again on the
+  document goes on in the same file, and an undo of an edit made before the restart names it: its `id` comes from the edit itself. A new
+  plate has its own file: `new_run` makes another `LabelBook` and forgets D4's and D5's frames (FM-322).
+- **D8. A label that cannot be written never stops the work.** The change is made and shown as today. The tool's warning line says, once a
+  plate in each view, `LABELS_NOT_SAVED` (`Your corrections are applied, but not saved as labels: {why}. The work goes on`), and the log has it once
+  (FM-178). The next line is tried again.
+- **D9. What came before the file** (a document edited by an older smc) is not written after the fact: its edits stay in the document only.
+
+### 42.2 Interface
+
+```python
+# smc/ui/labels.py (new; pure: smc.run, smc.run.labels, smc.plugins.slots, smc.plugins.geometry, smc.data.scrub; no Panel)
+FIELDS_CHECKED_FOLDER: Final = "fields/checked"
+LABELS_NOT_SAVED: Final = (
+    "Your corrections are applied, but not saved as labels: {why}. The work goes on"
+)
+
+
+def fields_proposal(record: StageRecord, route: RouteResult) -> Proposal: ...
+def objects_proposal(
+    record: StageRecord, result: WellObjectsResult, added: Sequence[Mark]
+) -> Proposal: ...
+def cells_proposal(check: CellsCheck) -> Proposal: ...
+def scan_frame(
+    frame: ScanFrame, result: ScanResult, digest: str | None
+) -> LabelFrame: ...
+def on_frame(frame: LabelFrame, at_um: Point) -> bool: ...  # an unknown shift: False
+def field_lines(
+    before: FieldEdits | None,
+    after: FieldEdits,
+    *,
+    frame: LabelFrame | None,
+    utc: datetime,
+) -> tuple[LabelLine, ...]: ...  # before of another proposal counts as none
+def cell_lines(
+    before: CellsCheck | None, after: CellsCheck
+) -> tuple[LabelLine, ...]: ...
+def mark_lines(
+    before: Sequence[Mark],
+    after: Sequence[Mark],
+    *,
+    proposals: Mapping[str, str],
+    frames: Mapping[str, LabelFrame],
+    utc: datetime,
+) -> tuple[LabelLine, ...]: ...
+
+
+# smc/run/labels.py: LabelBook, for proposals= above: a proposed mark's name -> its proposal's id
+def object_proposals(self) -> dict[str, str]: ...
+
+
+# smc/data/scrub.py (additive): §2.2's rule on the strings of any JSON value
+def scrub_value(value: Any) -> Any: ...
+
+
+# smc/ui/session.py: StandSession, both forwarded by PlatePage
+def labels_problem(self) -> str: ...  # "" or LABELS_NOT_SAVED filled, until a new plate
+def mark_shown(self, name: str) -> None: ...  # called by PlatePage.visit_mark
+```
+
+`object_proposals` answers from what the book read at its first write and wrote since; a mark that no proposal of the file names has
+`proposal = None`.
+
+### 42.3 What this does not do
+
+- No reading of the labels by a script, no export, no list and no guide: #1213 (algorithms §2.7).
+- No journal (#1077), no name, no question to the user, and no line on the page when all goes well.
+- No reason asked for an edit, and no label for a Live frame, a jog or a band.
+- No collector and no database (#1052).
