@@ -249,6 +249,7 @@ from smc.ui.tool_page import (
     shows_the_arrows,
     shows_the_hint,
     shows_the_lock,
+    warning_room_px,
 )
 from smc.ui.well_choice import CHOICE_LAYERS
 from smc.ui.well_mosaic import (
@@ -2666,7 +2667,7 @@ def test_the_maps_and_the_images_box_are_sized_by_the_constants_the_test_above_p
     assert view.well_map.figure.height == WELL_MAP_PX
     assert view.big_map.figure.height == BIG_MAP_PX
     stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
-    assert f"height: calc(100vh - {FRAME_BELOW_PX}px) !important" in stylesheet
+    assert f"height: calc(100vh - {FRAME_BELOW_PX}px - var(" in stylesheet
     assert f"min-height: {FRAME_MIN_PX}px" in stylesheet
 
 
@@ -3488,6 +3489,122 @@ def test_a_new_run_document_forgets_the_lock_press(
     view.tick()
 
     assert view.message.object == ""
+
+
+# --- the warning line takes its height from the frame, and a lock made elsewhere (#1169) ---
+
+
+def room_above(view: ToolView) -> str:
+    """What the image's root tells its box the lines above it take."""
+    return dict(view.image_view.panel().styles or {}).get("--smc-image-above", "0px")
+
+
+@pytest.mark.parametrize(
+    ("text", "px"),
+    [
+        ("", 0),
+        (NOT_LOCKED, 27),
+        ("a\nb\nc", 61),
+        ("x" * 150, 27),
+        ("x" * 151, 44),
+        ("x" * 150 + "\n" + "y" * 301, 78),
+    ],
+)
+def test_the_warning_lines_room_counts_its_lines(text: str, px: int) -> None:
+    assert warning_room_px(text) == px
+
+
+def test_the_frame_gives_up_the_warning_lines_height_while_it_is_shown(
+    lock_page: PlatePage,
+) -> None:
+    # #1169: the line pushed the *Live*, Z and *Lock the autofocus* row under the window.
+    view = at_the_lock(lock_page, refused=1)
+    assert room_above(view) == "0px"
+
+    press_lock(view)
+    assert view.message.object == NOT_LOCKED
+    assert room_above(view) == f"{warning_room_px(NOT_LOCKED)}px"
+    view.tick()
+    assert room_above(view) == "27px"
+
+    # A press that works takes the line away, and the frame has its room back.
+    view.resume_button.clicks += 1
+    assert view.message.object == ""
+    assert room_above(view) == "0px"
+
+
+@pytest.mark.parametrize("elsewhere", ["another-tab", "bench"])
+def test_a_lock_made_elsewhere_withdraws_the_line_that_said_it_did_not_come(
+    lock_page: PlatePage, elsewhere: str
+) -> None:
+    view = at_the_lock(lock_page, refused=1)
+    other = shown(lock_page)
+    press_lock(view)
+    assert view.message.object == NOT_LOCKED
+
+    if elsewhere == "another-tab":
+        other.lock_button.clicks += 1
+    else:
+        lock_page.autofocus(True)
+    assert lock_page.join(WAIT_S)
+    assert lock_page.session._stand().require(Autofocus).is_locked()
+    view.tick()
+
+    assert view.message.object == ""
+    assert not view.message.visible
+    assert room_above(view) == "0px"
+
+
+def test_a_lock_that_does_not_come_elsewhere_either_leaves_the_line(
+    lock_page: PlatePage,
+) -> None:
+    view = at_the_lock(lock_page, refused=2)
+    press_lock(view)
+
+    lock_page.autofocus(True)
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == NOT_LOCKED
+
+
+def test_the_line_stays_while_a_lock_made_elsewhere_is_still_going(
+    lock_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = at_the_lock(lock_page, refused=1)
+    press_lock(view)
+    entered, release = held_engage(lock_page, monkeypatch)
+    lock_page.autofocus(True)
+    try:
+        assert entered.wait(WAIT_S)
+        view.tick()
+        assert view.message.object == NOT_LOCKED
+    finally:
+        release.set()
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == ""
+
+
+def test_a_lock_made_elsewhere_leaves_another_warning_alone(
+    lock_page: PlatePage,
+) -> None:
+    view = at_the_lock(lock_page, refused=1)
+    press_lock(view)
+    lock_page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view.lock_button.clicks += 1
+    assert view.message.object == "slow is running"
+    view.tick()
+    Slow.release.set()
+    assert lock_page.join(WAIT_S)
+
+    lock_page.autofocus(True)
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == "slow is running"
 
 
 def test_stop_halts_the_stand_and_resume_clears_it_from_the_tools_own_buttons(
@@ -8716,7 +8833,7 @@ def test_pressing_the_shift_draws_the_overlay_and_the_fields_come_back_redrawn(
     # stay in the stand's 620 px window (measured by /ui-check, m5 §37 D9).
     assert _room(view)
     stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
-    assert f"calc(100vh - {FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX}px)" in stylesheet
+    assert f"calc(100vh - {FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX}px - var(" in stylesheet
     # The right half is the shift's: its own select and toggle in place of the fields' (D1).
     assert view.shift_edge.visible
     assert view.shift_applied.visible
@@ -10114,7 +10231,7 @@ def test_the_editors_map_follows_the_window_between_its_two_heights(
 
     root = view.edit_map.panel()
     stylesheet = "".join(str(s) for s in root.stylesheets)
-    assert "height: calc(100vh - 460px) !important" in stylesheet
+    assert "height: calc(100vh - 460px - var(" in stylesheet
     assert "min-height: 150px" in stylesheet
     assert "max-height: 340px" in stylesheet
     assert "smc-image-fit" in root.css_classes

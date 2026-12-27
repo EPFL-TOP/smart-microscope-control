@@ -579,7 +579,10 @@ def test_a_box_that_fits_the_window_keeps_its_class_when_enlarged_and_reduced() 
     stylesheet = "".join(str(s) for s in root.stylesheets)
     # The rule measured in Chromium (§30.8.1), and not while enlarged (the overlay's rule).
     assert ":host(.smc-image-fit:not(.smc-image-enlarged)) .smc-image-box" in stylesheet
-    assert "height: calc(100vh - 170px) !important" in stylesheet
+    assert (
+        "height: calc(100vh - 170px - var(--smc-image-above, 0px)) !important"
+        in stylesheet
+    )
     assert "flex: 0 0 auto" in stylesheet
     assert "min-height: 360px" in stylesheet
     # The overlay's rule is kept beside it.
@@ -615,9 +618,9 @@ def test_a_view_makes_room_below_its_box_by_a_class_that_the_fit_rule_does_not_n
         ":host(.smc-image-fit.smc-image-room:not(.smc-image-enlarged)) .smc-image-box"
         in stylesheet
     )
-    assert "height: calc(100vh - 210px) !important" in stylesheet
+    assert "height: calc(100vh - 210px - var(" in stylesheet
     # The fit rule is the one it was.
-    assert "height: calc(100vh - 150px) !important" in stylesheet
+    assert "height: calc(100vh - 150px - var(" in stylesheet
 
 
 def test_the_room_asked_before_the_root_is_built_is_there_when_it_is_and_is_written_once(
@@ -643,6 +646,48 @@ def test_the_room_asked_before_the_root_is_built_is_there_when_it_is_and_is_writ
     view.make_room_below(False)
     assert written == [False]
     assert list(root.css_classes) == ["smc-image-fit"]
+
+
+def test_a_line_above_the_picture_makes_its_box_that_much_shorter_and_none_gives_it_back() -> (
+    None
+):
+    # #1169: a warning line above the picture pushed the row under it out of the window. The
+    # box subtracts what the lines take, and the fit and room rules both read it.
+    view = ImageView(
+        height_px=360, enlargeable=True, fit_window_below_px=150, room_below_px=60
+    )
+    # Asked before the root is built, it is there when it is.
+    view.make_room_above(27)
+    root = view.panel()
+
+    assert dict(root.styles) == {"--smc-image-above": "27px"}
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    assert (
+        "height: calc(100vh - 150px - var(--smc-image-above, 0px)) !important"
+        in stylesheet
+    )
+    assert (
+        "height: calc(100vh - 210px - var(--smc-image-above, 0px)) !important"
+        in stylesheet
+    )
+
+    view.make_room_above(44)
+    assert dict(root.styles) == {"--smc-image-above": "44px"}
+    # None is written as `0px`: a key removed from a model's styles stays set in the browser.
+    view.make_room_above(0)
+    assert dict(root.styles) == {"--smc-image-above": "0px"}
+
+    # A call that changes nothing writes nothing (FM-145).
+    written: list[object] = []
+    root.param.watch(written.append, "styles")
+    view.make_room_above(0)
+    assert written == []
+
+
+def test_a_view_that_never_had_a_line_above_writes_no_style() -> None:
+    view = ImageView(height_px=360, fit_window_below_px=150)
+
+    assert dict(view.panel().styles or {}) == {}
 
 
 def test_a_view_with_no_room_to_make_or_no_fit_keeps_its_box_and_its_classes() -> None:
@@ -1413,7 +1458,7 @@ def test_a_box_that_fits_the_window_is_no_taller_than_its_max() -> None:
     root = view.panel()
     stylesheet = "".join(str(s) for s in root.stylesheets)
     assert ":host(.smc-image-fit:not(.smc-image-enlarged)) .smc-image-box" in stylesheet
-    assert "height: calc(100vh - 460px) !important" in stylesheet
+    assert "height: calc(100vh - 460px - var(" in stylesheet
     assert "min-height: 150px" in stylesheet
     assert "max-height: 340px" in stylesheet
     # With no max the box grows with the window, as the frame's does.
