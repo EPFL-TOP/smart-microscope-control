@@ -28,12 +28,14 @@ import gc
 import html
 import logging
 import math
+import os
+import shutil
 import sys
 import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
@@ -180,6 +182,32 @@ def no_stand_read_outlives_its_test() -> Iterator[None]:
         if thread.name == "smc-stand-read":
             thread.join(10)
             assert not thread.is_alive(), "a stand read outlived its test"
+
+
+class _DiskUsage(NamedTuple):
+    total: int
+    used: int
+    free: int
+
+
+@pytest.fixture
+def a_disk_with_1_tb_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every ``shutil.disk_usage`` answers 1 TB free, whatever the machine's disk holds (#1199).
+
+    The plate folder's check refuses a plate that needs more than the disk has free, and three
+    wells of a 24-well at 1 um a pixel need 3.0 GB: the Windows runners' temporary folder had
+    2.5 GB free (#1158), so a verdict rested on the machine that ran the test. A module that
+    reaches the check asks for this by name in its ``pytestmark``. The stand-in raises for a
+    path that is not there, as ``shutil.disk_usage`` does (FM-260). A test that needs a disk
+    too small patches it again, with the number in its own text.
+    """
+
+    def usage(path: str | os.PathLike[str]) -> _DiskUsage:
+        if not Path(path).exists():
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return _DiskUsage(2 * 10**12, 10**12, 10**12)
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
 
 
 @pytest.fixture

@@ -47,6 +47,9 @@ from smc.ui.plate_folder import (
 )
 from smc.ui.session import StandSession
 
+# No verdict here rests on the machine's disk: 1 TB free (#1199).
+pytestmark = pytest.mark.usefixtures("a_disk_with_1_tb_free")
+
 DAY = date(2026, 12, 11)
 WAIT_S = 10.0
 TEN = "Nikon 10X S Fluor"
@@ -508,6 +511,8 @@ def test_a_stand_data_root_that_cannot_be_found_is_no_basis_and_no_error(
 def test_the_estimate_counts_the_wells_tapped_and_one_well_when_none(
     recipe_page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Three wells need up to 3.0 GB: the module's disk has 1 TB free, so the check refuses
+    # neither estimate whatever the runner's disk holds (#1199).
     page = recipe_page
     _keep_at(TEN, profile=page.session.profile.microscope.name)
     page.choose_plate("24-well")
@@ -603,7 +608,7 @@ def test_the_answer_checks_the_folder_again_with_the_wells(
     page.select_text("A1:A4")
     chosen = _data(tmp_path) / "plate-A"
     page.choose_plate_folder(str(chosen))
-    page.check_folder_for_the_wells()  # passes: the disk is the test machine's
+    page.check_folder_for_the_wells()  # passes: the module's disk has 1 TB free
 
     need = estimate_bytes(
         "96-well", page.selection, FrameBasis(TEN, 1.0, (512, 512))

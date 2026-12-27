@@ -42,7 +42,11 @@ from smc.ui.controller import PlatePage
 from smc.ui.shift_overlay import NEUTRAL_GREY, SHIFT_APPLIED, SHIFT_SWITCH
 from smc.ui.tool_page import ToolView
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+]
 
 #: The shift the 40x images the plate with: what the Ti2-E measured (m3 §34.8), and what the
 #: served ``/ui-check`` profile gives it (m5 §37 D9).
