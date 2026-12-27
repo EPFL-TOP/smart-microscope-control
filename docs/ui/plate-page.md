@@ -64,7 +64,7 @@ or the stand's state, and `DRY RUN`):
 |---|---|---|
 | closed (the page as it opens) | nothing: the line takes no height | Connect |
 | Connect is opening it | `connecting <stand>…` | neither |
-| a Connect that failed | `<stand> is not connected: Connect opens it, and the controls that need the stand are disabled until then` (the failure is the outcome line's: `connect: <why>`) | Connect |
+| a Connect that failed | `<stand> is not connected, and the controls that need the stand are disabled until it is` (the failure is the outcome line's: `connect: <why>`, which says what to do; after a login that did not return, restart smc first) | Connect |
 | held | nothing here: the Stand screen says `Disconnect releases <stand> for NIS-Elements or ZEN.` | Disconnect |
 | Disconnect is releasing it | `disconnecting <stand>…` | neither |
 

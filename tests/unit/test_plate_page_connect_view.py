@@ -43,10 +43,9 @@ pytestmark = pytest.mark.filterwarnings(
     "error::DeprecationWarning", "error::PendingDeprecationWarning"
 )
 
-CLOSED_TEXT = (
-    "demo is not connected: Connect opens it, and the controls that need the "
-    "stand are disabled until then"
-)
+#: One sentence for every failure: after a login that did not return, this process cannot log
+#: in again, so the line must not say that Connect opens the stand (#1177).
+CLOSED_TEXT = "demo is not connected, and the controls that need the stand are disabled until it is"
 
 
 class NoParams(PluginParams):

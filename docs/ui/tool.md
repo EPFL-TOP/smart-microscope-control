@@ -836,7 +836,9 @@ button, and the screen already drawn stays until it can be read again.
 
 A stand that was closed in the middle of the recipe (the service restarted) shows the screen the
 recipe is at with the button *Connect the stand*: the press opens it and answers nothing, so no
-answer is written without your focus behind it. **The plate and the wells you chose are kept in
+answer is written without your focus behind it. A stand that does not open is said in red above
+the button, line for line, with the commands to paste when there are some (a stuck MTB), until
+the next press that works; only the tab that pressed says it. **The plate and the wells you chose are kept in
 the run document with your answer to the plate's question**, so a restart in the middle of the
 recipe finds them again: the page starts on the plate that was registered, else the one you
 answered with, else the profile's `[sample]`, and its wells are the ones you had tapped when you
