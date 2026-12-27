@@ -268,6 +268,9 @@ def _the_click_lands_on_xy_then_is_refused_once_z_moved(
     assert outcome.startswith("Go to a mark failed: Z move to"), outcome
     assert "the frame of Z is in doubt" in outcome
     assert "start smc again" in outcome
+    # #1191: what stays allowed is named by the page's control, not the CLI's command.
+    assert "Jogs with the Z buttons stay allowed" in outcome
+    assert "smc z jog" not in outcome
     assert _where(stand) == before
 
 

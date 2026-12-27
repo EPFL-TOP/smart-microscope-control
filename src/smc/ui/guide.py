@@ -2159,6 +2159,9 @@ _LAYER_PHRASES = (
         "press Autofocus off on the bench",
     ),
     ("focus with smc z move, or by hand", "focus with the Z buttons, or by hand"),
+    # An absolute Z refused while the frame of Z is in doubt says what stays allowed, and
+    # names the CLI's jog (#1191): on the page it is the Z buttons.
+    ("Jogs (smc z jog) stay allowed", "Jogs with the Z buttons stay allowed"),
 )
 
 

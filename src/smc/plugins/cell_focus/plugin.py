@@ -448,15 +448,20 @@ def _periodic_mode_line(after: bool | str, *, read_on: bool) -> str:
     ``after`` is what ``_periodic_mode`` read once the sweep was done, or the
     error of the read before it; ``read_on``, whether that first read said on:
     a fact the line keeps when the second read fails.
+
+    What is asked comes first: the page's strip and a chain's line cut a line at its
+    end, and the read's error is as long as the device makes it (#1191, FM-205).
     """
     if isinstance(after, str):
         unknown = (
-            "another program had switched the autofocus's periodic mode on, and "
-            "whether it is off now"
+            "another program had switched it on, and whether it is off now"
             if read_on
-            else "whether another program had switched the autofocus's periodic mode on"
+            else "whether another program had switched it on"
         )
-        return f"{unknown} could not be read ({after}): check it before imaging"
+        return (
+            "check the autofocus's periodic mode before imaging: "
+            f"{unknown} could not be read ({after})"
+        )
     if after:
         return (
             "the autofocus's periodic mode, which another program switched on, still "
