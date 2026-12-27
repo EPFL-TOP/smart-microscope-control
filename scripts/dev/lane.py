@@ -329,11 +329,20 @@ class Facts:
     prs: list[dict[str, Any]]
     refs: dict[int, str] = field(default_factory=dict)
     pr_numbers: frozenset[int] = frozenset()
+    # The open issues labelled `status: in-progress`: a develop session is on each of them
+    # (the label is set first, the PR last), and `concurrent_builds` reads their plans too.
+    building: frozenset[int] = frozenset()
 
 
 _PLAN_HEAD = re.compile(r"## Plan(?:\s*\(|\s*$)")
 _READY = re.compile(r"\*\*Ready for /develop\*\*:?\s*(.*)", re.IGNORECASE)
 _NUMBER = re.compile(r"#(\d+)")
+# The plan's `**Do not run at the same time**:` line (`/plan`'s format block): that line only,
+# so that a reason on the next one is not read as an issue of its own.
+_NOT_WITH = re.compile(
+    r"^\s*(?:[-*]\s+)?\**Do not run at the same time\**\s*:?\**\s*(?P<rest>.*)$",
+    re.IGNORECASE,
+)
 
 
 def latest_plan(issue: dict[str, Any]) -> dict[str, Any] | None:
@@ -359,6 +368,38 @@ def ready_refs(plan: str) -> list[int]:
 def plan_refs(plan: str) -> list[int]:
     """What a plan waits on: its Depends-on refs, then its Ready line's."""
     return list(dict.fromkeys([*point.depends_on(plan), *ready_refs(plan)]))
+
+
+def not_with_refs(plan: str) -> list[int]:
+    """The issues the plan says its build must not run beside, from that one line.
+
+    A line that opens with ``none`` or ``nothing`` holds no issue, whatever it cites after.
+    """
+    for line in plan.splitlines():
+        m = _NOT_WITH.match(line)
+        if m:
+            rest = m.group("rest").lstrip("* \t")
+            if rest.lower().startswith(("none", "nothing")):
+                return []
+            return [int(n) for n in _NUMBER.findall(rest)]
+    return []
+
+
+def concurrent_builds(number: int, facts: Facts) -> list[int]:
+    """The issues being built now that ``number`` must not be built beside.
+
+    The line is read both ways: ``number``'s latest plan names the other, or the other's
+    latest plan names ``number``. Only one of the two plans may have been written after the
+    conflict was seen (#1075 and #1144 were built on the same files at the same time).
+    """
+    mine = latest_plan(facts.issues.get(number, {}))
+    named = set(not_with_refs(str(mine["body"]))) if mine else set()
+    hits = []
+    for other in sorted(facts.building - {number}):
+        theirs = latest_plan(facts.issues.get(other, {}))
+        if other in named or (theirs and number in not_with_refs(str(theirs["body"]))):
+            hits.append(other)
+    return hits
 
 
 def design_prs(facts: Facts, number: int) -> set[int]:
@@ -458,6 +499,20 @@ def _blocked(plan: str, facts: Facts) -> tuple[str, str] | None:
     if waiting:
         return ("wait", ", ".join(waiting))
     return None
+
+
+def _beside(number: int, facts: Facts) -> tuple[str, str] | None:
+    """``wait`` while an issue another lane is building must not run beside ``number``.
+
+    The text names that issue: a session that died leaves ``status: in-progress`` behind, and
+    the lead reads from the lane's note which label to remove.
+    """
+    others = concurrent_builds(number, facts)
+    if not others:
+        return None
+    names = ", ".join(f"#{n}" for n in others)
+    verb = "is" if len(others) == 1 else "are"
+    return ("wait", f"{names} {verb} being built, not at the same time as #{number}")
 
 
 def _segment_pr(seg: Segment, facts: Facts, t0: str) -> dict[str, Any] | None:
@@ -573,10 +628,14 @@ def segment_state(seg: Segment, facts: Facts, t0: str) -> tuple[str, str]:
                 " finish it by hand",
             )
         if seg.kind == "feature":
-            return ("session", f"feature {n}")
+            return _beside(n, facts) or ("session", f"feature {n}")
         if plan is None:
             return ("owner", f"no plan on #{n}")
-        return _blocked(str(plan["body"]), facts) or ("session", f"develop {n}")
+        return (
+            _blocked(str(plan["body"]), facts)
+            or _beside(n, facts)
+            or ("session", f"develop {n}")
+        )
     if seg.kind == "review":
         return _review_state(seg, facts, t0)
     pr = _segment_pr(seg, facts, t0)  # merge
@@ -948,9 +1007,24 @@ def fetch_facts(repo: str, lanes: dict[str, list[Step]]) -> Facts:
             if seg.issue is not None
         }
     )
+    # What is being built now, the lane's own issues among it: its plan may name one of them,
+    # or be named by it (`concurrent_builds`).
+    listing = gh_json(
+        "issue",
+        "list",
+        "--state",
+        "open",
+        "--label",
+        "status: in-progress",
+        "--limit",
+        "100",
+        "--json",
+        "number",
+    )
+    building = frozenset(int(i["number"]) for i in listing)
     issues = {
         n: gh_json("issue", "view", str(n), "--json", "number,state,labels,comments")
-        for n in numbers
+        for n in sorted(set(numbers) | building)
     }
     prs = gh_json("pr", "list", "--state", "all", "--limit", "100", "--json", PR_FIELDS)
     # The listing cuts a PR's comments and reviews at 100 (point.LISTING_CAP): a verdict
@@ -959,14 +1033,14 @@ def fetch_facts(repo: str, lanes: dict[str, list[Step]]) -> Facts:
     point.complete(repo, prs, "pr", gh_json)
     refs: dict[int, str] = {}
     pr_numbers = {int(p["number"]) for p in prs}
-    for issue in issues.values():
-        plan = latest_plan(issue)
+    for number in numbers:  # the lane's issues only: a building one's deps are not its
+        plan = latest_plan(issues[number])
         for ref in plan_refs(str(plan["body"])) if plan else []:
             if ref not in refs:
                 refs[ref], is_pr = ref_state(repo, ref)
                 if is_pr:
                     pr_numbers.add(ref)
-    return Facts(issues, prs, refs, frozenset(pr_numbers))
+    return Facts(issues, prs, refs, frozenset(pr_numbers), building)
 
 
 def collect(lane_id: str, start: str | None) -> View:

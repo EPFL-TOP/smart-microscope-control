@@ -652,6 +652,121 @@ def test_a_glued_redirection_ends_a_statement_and_a_placeholder_does_not(
     assert [ln.text for ln in rh.parse(fence(line))] == [read]
 
 
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        ("smc doctor a->b --bogus", "smc doctor a- --bogus"),
+        ("smc doctor >log.txt --bogus", "smc doctor --bogus"),
+        ("smc doctor > log.txt --bogus", "smc doctor --bogus"),
+        (r'smc doctor > "C:\my logs\d.txt" --bogus', "smc doctor --bogus"),
+        ("smc doctor 2>&1 >>d.txt --bogus", "smc doctor --bogus"),
+        ("smc doctor <in.txt >out.txt --bogus", "smc doctor --bogus"),
+        ("smc doctor>a^>b --bogus", "smc doctor --bogus"),
+        (r"smc doctor > <folder>\d.txt --bogus", "smc doctor --bogus"),
+        (">log.txt smc doctor --bogus", "smc doctor --bogus"),
+    ],
+)
+def test_a_redirection_takes_its_file_and_what_follows_is_still_checked(
+    line: str, read: str
+) -> None:
+    # cmd takes the redirection out and passes the rest to smc: what follows it is checked
+    assert [ln.text for ln in rh.parse(fence(line))] == [read]
+    (finding,) = run_check(fence(line))
+    assert "--bogus" in finding.problem
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "C:\\smc>",
+        "c:\\>",
+        "PS C:\\Users\\smc> ",
+        "(venv) C:\\smc>",
+        "(.venv) PS D:\\my data\\x> ",
+    ],
+)
+def test_a_prompt_before_a_command_is_not_part_of_it(prompt: str) -> None:
+    text = fence(f"{prompt}smc z nudge 5")
+    assert statements(text) == ["smc z nudge 5"]
+    assert [f.problem for f in run_check(text)] == ["no command 'z nudge'"]
+    inline = rh.parse(f"Type `{prompt}smc z nudge 5` there.")
+    assert [(ln.text, ln.source) for ln in inline] == [("smc z nudge 5", "inline")]
+    # the prompt alone, as a console shows it before a command is typed, is no line
+    assert rh.parse(fence(prompt.strip())) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        (r"C:\tools\x.exe>log.txt", r"C:\tools\x.exe"),
+        (r"C:\tools\X.BAT>log.txt", r"C:\tools\X.BAT"),
+        (r"C:\tools\x.cmd --a>log.txt", r"C:\tools\x.cmd --a"),
+        # a program called by its full path with no extension, its output to a file
+        (
+            r"C:\smc\.venv\Scripts\smc z get>log.txt",
+            r"C:\smc\.venv\Scripts\smc z get",
+        ),
+        (
+            r"C:\smc\.venv\Scripts\smc doctor>nul 2>&1",
+            r"C:\smc\.venv\Scripts\smc doctor",
+        ),
+        (
+            r'C:\smc\.venv\Scripts\smc doctor>"C:\my logs\d.json"',
+            r"C:\smc\.venv\Scripts\smc doctor",
+        ),
+        (
+            r"C:\smc\.venv\Scripts\smc doctor>>d.csv",
+            r"C:\smc\.venv\Scripts\smc doctor",
+        ),
+        # a prompt's `>` has no blank before it: this one is a redirection
+        (
+            r"C:\smc\.venv\Scripts\smc z nudge 5 > out.dat",
+            r"C:\smc\.venv\Scripts\smc z nudge 5",
+        ),
+        (r'C:\"my tools"\smc doctor>out.dat', r'C:\"my tools"\smc doctor'),
+    ],
+)
+def test_a_programs_own_path_before_a_redirection_is_not_a_prompt(
+    line: str, read: str
+) -> None:
+    assert [ln.text for ln in rh.parse(fence(line))] == [read]
+
+
+def test_a_path_with_an_ampersand_is_no_prompt_and_a_prompt_may_redirect() -> None:
+    chain = r"C:\smc\.venv\Scripts\activate && smc doctor>out.dat"
+    assert [ln.text for ln in rh.parse(fence(chain))] == [
+        r"C:\smc\.venv\Scripts\activate",
+        "smc doctor",
+    ]
+    assert statements(fence(r"C:\smc>smc z get>log.txt")) == ["smc z get"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "if exist x (smc doctor >log.txt) else (ping -n 5 127.0.0.1 >nul)",
+        "if errorlevel 1 (smc doctor>log.txt) else echo ok -n",
+    ],
+)
+def test_a_blocks_closing_parenthesis_is_not_part_of_a_redirections_file(
+    line: str,
+) -> None:
+    # the else branch would be read as arguments of the smc line before it
+    assert run_check(fence(line)) == []
+
+
+def test_a_parenthesis_inside_a_redirections_file_is_the_files_own() -> None:
+    text = fence("smc doctor > run(2).log --bogus")
+    assert [ln.text for ln in rh.parse(text)] == ["smc doctor --bogus"]
+
+
+@pytest.mark.parametrize("word", ["rem", "REM", "@rem", "::"])
+def test_a_comment_line_has_no_variable_finding(word: str) -> None:
+    assert run_check(fence(f"{word} writes > %S%\\x")) == []
+    assert run_check(fence(f"{word} %UNSET% is not passed to a program")) == []
+    assert [f.number for f in run_check(fence("echo %UNSET%"))] == [2]
+
+
 def comment(created_at, body, number=1):
     return {
         "created_at": created_at,
@@ -817,7 +932,7 @@ def test_smc_in_any_spelling_is_cli(word: str) -> None:
         *("USERNAME", "COMPUTERNAME", "PATH", "CD", "DATE", "TIME", "ERRORLEVEL"),
         *("RANDOM", "WINDIR", "COMSPEC", "ALLUSERSPROFILE", "USERDOMAIN", "OS"),
         *("PUBLIC", "PROCESSOR_ARCHITECTURE", "PATHEXT", "PROGRAMW6432"),
-        "COMMONPROGRAMFILES",
+        *("COMMONPROGRAMFILES", "ONEDRIVE", "ONEDRIVECOMMERCIAL", "ONEDRIVECONSUMER"),
     ],
 )
 def test_every_variable_cmd_sets_itself_is_not_a_finding(name: str) -> None:

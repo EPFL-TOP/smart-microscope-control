@@ -112,6 +112,9 @@ CMD_VARIABLES = frozenset(
         "PATHEXT",
         "PROGRAMW6432",
         "COMMONPROGRAMFILES",
+        "ONEDRIVE",
+        "ONEDRIVECOMMERCIAL",
+        "ONEDRIVECONSUMER",
     ]
 )
 
@@ -131,8 +134,8 @@ class Line:
     text: str
     kind: str
     source: str
-    #: The statement before its redirection was cut, for the ``%NAME%`` check: cmd expands a
-    #: variable in the file a redirection names too. Not part of ``lines``'s output.
+    #: The statement with its redirections, for the ``%NAME%`` check: cmd expands a variable
+    #: in the file a redirection names too. Not part of ``lines``'s output.
     whole: str = ""
 
 
@@ -171,6 +174,19 @@ _REDIRECT = re.compile(r"\d?>|<")
 #: A ``<name>`` of a command to fill in (``search_well=<W1>``, ``<the well>``): no space just
 #: inside the brackets, which is what tells it from a redirection glued to its file.
 _PLACEHOLDER = re.compile(r"<[^\s<>](?:[^<>]*[^\s<>])?>")
+#: A shell's prompt pasted in front of a command, ``C:\smc>`` or ``(venv) PS D:\x y>``: a drive
+#: path and a ``>`` with no blank before it. A program's own path before a redirection is not
+#: one, told by its ``.exe``, ``.bat`` or ``.cmd`` (``C:\tools\x.exe>log.txt``) or by a file
+#: after the ``>`` (``...\Scripts\smc doctor>nul``); nor is a path with ``&``, ``|`` or ``"``.
+_REDIRECTED_TO = r"(?:txt|log|csv|json)"
+_PROMPT = re.compile(
+    r"^\s*(?:\([\w.-]+\)\s*)?(?:PS\s+)?"
+    r"(?![^>]*\.(?:exe|bat|cmd)[\s>])"
+    r'[A-Za-z]:\\[^&|"<>]*(?<!\s)>'
+    rf'(?!>?\s*(?:nul|"[^"]*\.{_REDIRECTED_TO}"|[^\s"<>&|]*\.{_REDIRECTED_TO})(?![\w.]))'
+    r"\s*",
+    re.IGNORECASE,
+)
 #: A word of a statement as cmd splits it, its quotes kept.
 _WORD = re.compile(r'(?:"[^"]*"?|[^\s"])+')
 #: ``if`` conditions of one word of their own, and the comparisons ``a OP b``.
@@ -225,9 +241,12 @@ def _split(command: str) -> list[str]:
 
 
 def _raw_statements(command: str) -> list[str]:
-    """The statements of ``command``, a ``cmd /c "..."`` wrapper read again from inside."""
+    """The statements of ``command``, a ``cmd /c "..."`` wrapper read again from inside.
+
+    A prompt pasted with the command is not part of it: its ``>`` would read as a redirection.
+    """
     out: list[str] = []
-    for part in _split(command):
+    for part in _split(_PROMPT.sub("", command, count=1)):
         wrapped = _CMD_WRAPPER.match(part)
         if wrapped is None:
             out.append(part)
@@ -240,12 +259,14 @@ def _raw_statements(command: str) -> list[str]:
 
 
 def _cut_redirection(statement: str) -> str:
-    """``statement`` up to its first redirection (``>``, ``>>``, ``2>``, ``<``).
+    """``statement`` without its redirections (``>``, ``>>``, ``2>``, ``<``), the rest kept.
 
-    A token that starts so ends the statement, the handle's digit with it. A ``<`` or ``>``
-    glued to a word ends it too, as cmd reads ``smc doctor>log.txt``, unless ``^`` escapes it
-    or it opens a ``<name>`` to fill in: ``--param search_well=<W1>`` is one value, and a digit
-    glued to a word is the word's (``doctor2>log``).
+    cmd takes a redirection and the word of its file out of a line and gives the program the
+    rest, so ``smc doctor a->b --bogus`` runs ``smc doctor a- --bogus``: an option written
+    after it is still checked. A ``<`` or ``>`` glued to a word is one too, unless ``^``
+    escapes it or it opens a ``<name>`` to fill in (``--param search_well=<W1>`` is one value),
+    and a digit glued to a word is the word's (``doctor2>log``). A token that **starts** with
+    a ``<name>`` ends the statement: what follows is prose (``stage move <x> <y>``).
     """
     in_quotes = False
     i = 0
@@ -254,17 +275,64 @@ def _cut_redirection(statement: str) -> str:
         if char == '"':
             in_quotes = not in_quotes
         elif not in_quotes:
+            mark = None  # the index of the redirection's ``<`` or ``>``
             if not i or statement[i - 1].isspace():
-                if _REDIRECT.match(statement, i):
+                if _PLACEHOLDER.match(statement, i):
                     return statement[:i].rstrip()
+                found = _REDIRECT.match(statement, i)
+                mark = found.end() - 1 if found else None
             elif char in "<>" and not _escaped(statement, i):
                 placeholder = _PLACEHOLDER.match(statement, i)
-                if placeholder is None:
-                    return statement[:i].rstrip()
-                i = placeholder.end()
+                if placeholder is not None:
+                    i = placeholder.end()
+                    continue
+                mark = i
+            if mark is not None:
+                head = statement[:i].rstrip()
+                tail = statement[_past_redirection(statement, mark) :].lstrip()
+                statement = " ".join(part for part in (head, tail) if part)
+                i = len(head)  # read on from the joint
                 continue
         i += 1
     return statement
+
+
+def _past_redirection(statement: str, mark: int) -> int:
+    """The index after the redirection whose ``>`` or ``<`` is at ``statement[mark]``.
+
+    ``>``, ``>>`` or ``<``; then a handle (``&1``), or the blanks and the word of the file,
+    its quoted parts and any ``<name>`` in it included. A ``)`` that no ``(`` of that word
+    opened closes a block of ``cmd`` and ends the word (``(smc doctor >log.txt) else ...``).
+    """
+    i = mark + 1
+    if statement[mark] == ">" and statement[i : i + 1] == ">":
+        i += 1
+    if statement[i : i + 1] == "&":
+        i += 1
+        while i < len(statement) and statement[i].isdigit():
+            i += 1
+        return i
+    while i < len(statement) and statement[i].isspace():
+        i += 1
+    in_quotes = False
+    opened = 0  # the parentheses of the file's own name: ``run(2).log``
+    while i < len(statement):
+        char = statement[i]
+        if char == '"':
+            in_quotes = not in_quotes
+        elif not in_quotes:
+            if char == "^":
+                i += 2  # an escaped character is the file's
+                continue
+            placeholder = _PLACEHOLDER.match(statement, i)
+            if placeholder:
+                i = placeholder.end()
+                continue
+            if char.isspace() or char in "<>" or (char == ")" and not opened):
+                break
+            opened += 1 if char == "(" else -1 if char == ")" else 0
+        i += 1
+    return i
 
 
 def _escaped(statement: str, i: int) -> bool:
@@ -381,7 +449,7 @@ def _is_placeholder(tokens: Sequence[str]) -> bool:
 def _make_lines(
     number: int, section: str, statements: Sequence[tuple[str, str]], source: str
 ) -> list[Line]:
-    """One ``Line`` per statement, each given as (its redirection cut off, as written)."""
+    """One ``Line`` per statement, each given as (its redirections taken out, as written)."""
     out: list[Line] = []
     for k, (statement, whole) in enumerate(statements, start=1):
         tokens = _tokens(statement)
@@ -516,8 +584,8 @@ def parse(text: str) -> list[Line]:
     Commands are the non-blank lines of a fence whose language is a shell's (or none),
     and every inline code span that starts, after an optional ``set X=Y&&``, with
     ``smc``. A line is split on ``&&``, ``&`` and ``|`` outside double quotes, a
-    ``cmd /c "..."`` wrapper is read again from inside and a redirection ends a
-    statement (D5).
+    ``cmd /c "..."`` wrapper is read again from inside and a redirection is taken out
+    of its statement, what follows it kept (D5).
     """
     return _scan(text).lines
 
@@ -531,6 +599,13 @@ _SCREEN = (
     re.compile(r"\bscreen\s+`([A-Za-z][\w-]*)`"),
 )
 _STEP = re.compile(r"\bstep\s+(\d+)\s*\(\s*`([a-z][a-z0-9-]*)`", re.IGNORECASE)
+
+
+def _is_comment(statement: str) -> bool:
+    """Whether cmd reads ``statement`` as a comment: ``rem`` or ``::``, after an ``@``."""
+    words = statement.split(maxsplit=1)
+    head = words[0].lstrip("@").lower() if words else ""
+    return head == "rem" or head.startswith("::")
 
 
 def _is_number(token: str) -> bool:
@@ -752,7 +827,8 @@ def check(
     for line in scan.lines:
         seen: set[str] = set()
         written = line.whole or line.text
-        for found in _VARIABLE.finditer(written):
+        # a comment is not run: a `%NAME%` in it is passed to no program
+        for found in [] if _is_comment(line.text) else _VARIABLE.finditer(written):
             name = found[1].upper()
             if (
                 name not in builtin

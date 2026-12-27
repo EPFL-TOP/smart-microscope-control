@@ -100,7 +100,9 @@ tracking issue (where the lane is). Memory keeps nothing of it.
      lane session, the second time only after a fix round. Only a `session`
      line is compared: a `wait` has its own timeout (step 3), an `owner` line
      ends the lane.
-3. `NEXT: wait <what>` (a CI run, a merge, a step of another lane): post the
+3. `NEXT: wait <what>` (a CI run, a merge, a step of another lane, an issue
+   another lane is building, which the plan's *Do not run at the same time* line
+   keeps this step apart from): post the
    note, unless your previous note already says the same wait; then **one**
    Bash call with `run_in_background: true`: `python scripts/dev/lane.py <S>
    --wait` (the same `--from`). It re-reads every 120 s, for at most 8 h, and

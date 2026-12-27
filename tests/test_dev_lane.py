@@ -394,12 +394,13 @@ def _pr(
     }
 
 
-def _facts(issues=(), prs=(), refs=None, pr_numbers=()):
+def _facts(issues=(), prs=(), refs=None, pr_numbers=(), building=()):
     return lane.Facts(
         {i["number"]: i for i in issues},
         list(prs),
         dict(refs or {}),
         frozenset(pr_numbers),
+        frozenset(building),
     )
 
 
@@ -490,6 +491,137 @@ def test_a_develop_does_not_start_on_an_issue_a_session_is_already_on() -> None:
         "done",
         "PR #12",
     )
+
+
+# --- two lanes do not build side by side (#1173) -------------------------------------
+
+
+def _not_with(line: str) -> str:
+    return (
+        f"**Depends on**: none\n{line}\n**Risk**: tooling\n\n"
+        "**Ready for /develop**: yes"
+    )
+
+
+def _built(number: int, line: str | None = None) -> dict:
+    """An issue another session is building, with a plan that may name others."""
+    comments = (_plan(BEFORE, _not_with(line)),) if line else ()
+    return _issue(number, comments, labels=("status: in-progress",))
+
+
+def test_a_develop_waits_while_an_issue_its_plan_names_is_being_built() -> None:
+    plan = _plan(AFTER, _not_with("**Do not run at the same time**: #1144, #1145"))
+    mine = _issue(5, (plan,))
+    one = _facts([mine, _built(1144), _built(1145)], building=[1144])
+    assert _state(_seg("develop"), one) == (
+        "wait",
+        "#1144 is being built, not at the same time as #5",
+    )
+    two = _facts([mine, _built(1144), _built(1145)], building=[1144, 1145])
+    assert _state(_seg("develop"), two) == (
+        "wait",
+        "#1144, #1145 are being built, not at the same time as #5",
+    )
+    lanes = lane.parse_point("**S1 \N{EM DASH} x**\nS1.1 `/develop 5`\n")
+    rows = lane.lane_status(lanes, "S1", one, T0)
+    view = lane.render("S1", rows, one, {"createdAt": T0, "id": "IC"}, 51)
+    assert view.next_kind == "wait"
+    assert (
+        view.lines[-1] == "NEXT: wait #1144 is being built, not at the same time as #5"
+    )
+
+
+def test_a_develop_waits_for_a_build_whose_own_plan_names_it() -> None:
+    mine = _issue(5, (_plan(AFTER),))
+    other = _built(1144, "**Do not run at the same time**: #5")
+    state, detail = _state(_seg("develop"), _facts([mine, other], building=[1144]))
+    assert state == "wait"
+    assert detail == "#1144 is being built, not at the same time as #5"
+
+
+def test_a_feature_waits_for_a_build_whose_plan_names_it() -> None:
+    other = _built(1144, "**Do not run at the same time**: #5")
+    facts = _facts([_issue(5), other], building=[1144])
+    assert _state(_seg("feature"), facts) == (
+        "wait",
+        "#1144 is being built, not at the same time as #5",
+    )
+
+
+def test_what_stops_a_develop_is_said_before_the_build_it_waits_for() -> None:
+    # a closed design PR needs the lead: a wait would sit on it for hours
+    body = (
+        "**Depends on**: none\n**Do not run at the same time**: #1144\n\n"
+        "**Ready for /develop**: blocked by PR #433"
+    )
+    facts = _facts(
+        [_issue(5, (_plan(AFTER, body),)), _built(1144)],
+        refs={433: "closed-unmerged"},
+        pr_numbers=[433],
+        building=[1144],
+    )
+    assert _state(_seg("develop"), facts)[0] == "owner"
+
+
+def test_a_build_that_neither_plan_names_and_a_named_issue_not_being_built_hold_nothing() -> (
+    None
+):
+    plan = _plan(AFTER, _not_with("**Do not run at the same time**: #1144"))
+    mine = _issue(5, (plan,))
+    # #1144 is named and not being built; #1150 is being built and nobody names it
+    facts = _facts(
+        [mine, _issue(1144), _built(1150, "**Do not run at the same time**: #9")],
+        building=[1150],
+    )
+    assert _state(_seg("develop"), facts) == ("session", "develop 5")
+    assert _state(_seg("feature"), facts) == ("session", "feature 5")
+    # an issue is never held by itself, even when its own plan names it
+    own = _issue(5, (_plan(AFTER, _not_with("**Do not run at the same time**: #5")),))
+    assert lane.concurrent_builds(5, _facts([own], building=[5])) == []
+
+
+@pytest.mark.parametrize(
+    ("plan", "want"),
+    [
+        ("**Do not run at the same time**: #1169, #1215", [1169, 1215]),
+        ("- **Do not run at the same time**: #1066", [1066]),
+        ("* **Do not run at the same time:** #1066", [1066]),
+        ("**Do not run at the same time**:**#1066**", [1066]),
+        ("**Do not run at the same time: #1066**", [1066]),
+        ("Do not run at the same time: #1066 and #1067", [1066, 1067]),
+        ("**do not run at the same time**: #7", [7]),
+        ("   **Do not run at the same time**: #1066", [1066]),
+        ("**Do not run at the same time**: none. Checked (#342 is merged)", []),
+        ("**Do not run at the same time**: nothing in flight edits it (#729)", []),
+        ("**Do not run at the same time**: **None**, see #3", []),
+        ("**Depends on**: #9", []),
+        ("**Do not run at the same time**: #5\nas #9 edits the same file", [5]),
+        ("The plan's Do not run at the same time line names #9", []),
+    ],
+)
+def test_the_concurrency_line_is_read_in_the_forms_plans_write_it(
+    plan: str, want: list[int]
+) -> None:
+    assert lane.not_with_refs(plan) == want
+
+
+def test_a_fix_round_is_not_held_by_a_build() -> None:
+    plan = _plan(AFTER, _not_with("**Do not run at the same time**: #1144"))
+    pr = _pr(12, (5,), texts=(_review("changes requested", AFTER),))
+    facts = _facts([_issue(5, (plan,)), _built(1144)], [pr], building=[1144])
+    assert _state(_seg("review"), facts) == ("session", "develop 5 fix-round")
+
+
+def test_the_plan_format_has_the_line_lane_py_reads() -> None:
+    path = ROOT / ".claude" / "skills" / "plan" / "SKILL.md"
+    block = path.read_text(encoding="utf-8").split("```markdown", 1)[1]
+    lines = [
+        line
+        for line in block.split("```", 1)[0].splitlines()
+        if lane._NOT_WITH.match(line)
+    ]
+    assert len(lines) == 1
+    assert lane.not_with_refs(lines[0].replace("#a, #b", "#3, #4")) == [3, 4]
 
 
 def test_review_waits_while_the_checks_run_and_stops_on_red_or_no_checks() -> None:
@@ -1640,6 +1772,8 @@ def _canned_gh(monkeypatch) -> None:
         if args[:2] == ("repo", "view"):
             return {"nameWithOwner": "o/r"}
         if args[:2] == ("issue", "list"):
+            if "--label" in args:
+                return []  # nothing is being built
             # the decoy comes first: the tracking issue is found by its title
             return [
                 {"number": 7, "title": "feat: something else"},
@@ -1952,6 +2086,8 @@ def test_the_facts_read_a_prs_reviews_past_the_listing_cap(monkeypatch) -> None:
         if args[:2] == ("api", "--paginate"):
             assert args[2] == "repos/o/r/pulls/433/reviews?per_page=100"
             return [{"body": ready, "submitted_at": "2026-11-11T09:00:00Z"}]
+        if args[:2] == ("issue", "list"):
+            return []
         if args[:2] == ("issue", "view"):
             return _issue(int(args[2]), ())
         raise AssertionError(args)
@@ -1995,6 +2131,8 @@ def test_the_facts_are_one_listing_of_prs_the_named_issues_and_the_plans_refs(
 
     def fake(*args: str) -> Any:
         calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return []
         if args[:2] == ("issue", "view"):
             return _issue(int(args[2]), (plan,))
         if args[:2] == ("pr", "list"):
@@ -2028,6 +2166,41 @@ def test_the_facts_are_one_listing_of_prs_the_named_issues_and_the_plans_refs(
     } <= set(fields)
     # each ref is asked once, though two plans name it
     assert sum(1 for c in calls if c[0] == "api") == 2
+
+
+def test_the_facts_list_the_issues_being_built_and_read_their_plans(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    plans = {
+        5: _plan(AFTER, _not_with("**Do not run at the same time**: #1144")),
+        1144: _plan(BEFORE, "**Depends on**: #77\n\n**Ready for /develop**: yes"),
+    }
+
+    def fake(*args: str) -> Any:
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return [{"number": 1144}, {"number": 5}]
+        if args[:2] == ("issue", "view"):
+            return _issue(int(args[2]), (plans[int(args[2])],))
+        if args[:2] == ("pr", "list"):
+            return []
+        raise AssertionError(args)
+
+    monkeypatch.setattr(lane, "gh_json", fake)
+    lanes = lane.parse_point("**S1 \N{EM DASH} x**\nS1.1 `/develop 5`\n")
+    facts = lane.fetch_facts("o/r", lanes)
+    assert facts.building == {5, 1144}
+    assert sorted(facts.issues) == [5, 1144]
+    (listing,) = [c for c in calls if c[:2] == ("issue", "list")]
+    assert listing[listing.index("--state") + 1] == "open"
+    assert listing[listing.index("--label") + 1] == "status: in-progress"
+    # an issue that is the lane's and being built is viewed once
+    assert sum(1 for c in calls if c[:2] == ("issue", "view")) == 2
+    # #77 is on the building issue's plan, not the lane's: it is not asked
+    assert facts.refs == {}
+    assert not [c for c in calls if c[0] == "api"]
+    assert lane.concurrent_builds(5, facts) == [1144]
 
 
 # --- the analysis track's lanes (ADR-0010, #653) ----------------------------------------
@@ -2111,6 +2284,8 @@ def _two_tracking_issues(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...
         if args[:2] == ("repo", "view"):
             return {"nameWithOwner": "o/r"}
         if args[:2] == ("issue", "list"):
+            if "--label" in args:
+                return []
             return [
                 {"number": 7, "title": "feat: something else"},
                 {"number": 670, "title": "Point (analysis): next steps"},

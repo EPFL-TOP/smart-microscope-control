@@ -33,6 +33,12 @@ the plan, do what it unlocks (labels, dependents), and end the session.
    labelled `status: in-progress` or `status: ready`; name in **Do not run
    at the same time** every one that edits the files this plan edits (#264's
    plan missed #252's open PR on the same modules, and the branch conflicted).
+   **`lane.py` reads every `#N` of that one line** (#1173: two lanes built #1075
+   and #1144 on the same files at once): the develop of this issue waits while one
+   of them is `status: in-progress`, and theirs waits for this one. So the line
+   holds only **open issues whose build edits the same files**, and a reason goes
+   on the next line, never on it (a line that opens with `none` or `nothing` holds
+   no issue, whatever it cites after).
    The in-flight PRs and issues are **both tracks'**: a PR of the other track
    can edit a file this plan edits (a shared file, `pyproject.toml`). A step
    that this plan and another issue's plan both need is never left to the
@@ -70,6 +76,7 @@ the plan, do what it unlocks (labels, dependents), and end the session.
 
    **Design reference**: docs/design/<file>.md §N, §M
    **Depends on**: #a, #b — or "none"
+   **Do not run at the same time**: #a, #b — or "none"
    **Risk**: docs | pure | tooling | reads-hardware | moves-hardware
    **Failure modes to handle**: FM-xx, FM-yy — or "the defaults for this risk"
    **Suggested model**: sonnet — or opus, only for design-heavy or safety-critical work
