@@ -846,6 +846,12 @@ recipe goes on from that step, never asks again what you answered, and never run
 whose result it already holds. If the words name a bench tool (a calibration, a lock by hand),
 *Open the bench* is the way: the plate and the wells are the ones you chose.
 
+A plugin writes its refusals for the bench, which has its own buttons. Where the tool has none of
+them, the step's words say what this screen offers instead: the wells' scan refused because
+another program left the autofocus's periodic mode on says `an expert presses Autofocus off on
+the bench, then press Try again` (and *run the scan again* becomes *press Try again*, since the
+tool has no scan button). The timeline's action line keeps the plugin's own words.
+
 A press that the recipe **refuses before it writes anything** (a run document that another
 program holds open, a run folder kept from another version of the recipe, a halted stand) draws
 no new screen, so the reason is said in red above the button, in the recipe's own words, until

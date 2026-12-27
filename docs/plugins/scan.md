@@ -31,8 +31,9 @@ was made for. It does not read the wells or the plate again.
   would run over every well's wall (`the autofocus is on (a periodic mode that another
   program switched on): …: switch it off with smc autofocus disengage, then run the scan
   again`; the page, which holds the stand, says `press Autofocus off on the bench` instead
-  of the command); a state that cannot be read is refused as unknown. Both are read-only, so
-  a dry run and a resume meet them.
+  of the command, and the operator's tool, which has neither that button nor a scan button,
+  `an expert presses Autofocus off on the bench, then press Try again`); a state that cannot
+  be read is refused as unknown. Both are read-only, so a dry run and a resume meet them.
 - **The disk has room** for every frame left, plus a tenth.
 
 ## Running it
