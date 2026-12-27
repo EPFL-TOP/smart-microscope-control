@@ -41,13 +41,21 @@ from smc.plugins.timelapse.plan import TimelapseParams
 from smc.plugins.timelapse.plugin import TimelapsePlugin
 from smc.recipes import PlacePlate, Recipe, RecipeFacts, Step
 from smc.recipes.plate_to_timelapse import PLATE_NOT_PLACED, place_is_lost
-from smc.run import RunDocument, StageRecord, StageStatus, write_stage
+from smc.run import (
+    Mark,
+    RunDocument,
+    StageRecord,
+    StageStatus,
+    write_marks,
+    write_stage,
+)
 from smc.run.document import RecipeEvent, RecipeTimeline, RunDocumentError
 from smc.testing import FakeCore
 from smc.testing.sample_stand import sample_refs
 from smc.ui.controller import PlatePage
 from smc.ui.guide import (
     GOTO_UNPLACED_RESTARTS,
+    MARK_PLACED_BEFORE,
     captured_before,
     goto_row_text,
     map_title,
@@ -1039,7 +1047,10 @@ def test_a_plate_record_that_cannot_be_written_leaves_no_place_in_use(
     try:
         page.session.run_recipe(_judged([]), page=page._hooks)
 
-        assert "the file is held" in _outcome(page.session)
+        # The refusal is read all the same, and what is left in the document is said.
+        said = _outcome(page.session)
+        assert WRONG_WELL in said
+        assert "do not press Go to before the plate is registered again" in said
         assert stand.plate_centre_um is None
     finally:
         page.close()
@@ -1240,6 +1251,115 @@ def test_each_refusal_names_what_unblocks_it(
         "start a new plate on the operator's tool, or register the plate again and choose "
         "its places again"
     )
+
+
+def test_a_refusal_over_several_old_records_names_the_last_one_to_make_again(
+    make_session: Callable[..., StandSession],
+) -> None:
+    # The ordinary reconnection: the plate, the fields and the scan are all from before. The
+    # words named the first of them, and the tool was refused again once they were followed.
+    stand = _stand()
+    before = stand.opened_utc - timedelta(minutes=5)
+
+    def later(slot: str, minutes: int) -> StageRecord:
+        return _plate_record(
+            before + timedelta(minutes=minutes), plugin=slot, provides=slot
+        )
+
+    class ReadsAll(ReadsPlate):
+        reads = ("plate", "scan-plan", "scan")
+
+    session = make_session(stand, _plate_record(before))
+    for record in (later("scan-plan", 1), later("scan", 2)):
+        write_stage(session.run_doc, record)
+
+    def said() -> str | None:
+        return session._measured_before_the_connection(
+            cast("Any", ReadsAll()), RunDocument.load(session.run_doc), resume=False
+        )
+
+    assert said() == measured_before("scan", "Scan", own=False)
+    session.goto_point(500.0, 600.0, None)
+    assert _outcome(session).endswith(measured_before("scan", "Scan", own=False))
+
+    # A plate registered again before the reconnection is newer than the scan, not after it.
+    write_stage(session.run_doc, _plate_record(before + timedelta(minutes=3)))
+    assert said() == measured_before("scan", "Scan", own=False)
+
+    after = stand.opened_utc + timedelta(seconds=1)
+    write_stage(session.run_doc, _plate_record(after))
+    for slot in ("scan-plan", "scan"):
+        record = _plate_record(after, plugin=slot, provides=slot)
+        write_stage(session.run_doc, record)
+    assert said() is None
+
+
+def test_a_mark_of_before_is_refused_after_the_plate_and_the_scan_are_made_again(
+    tmp_path: Path,
+) -> None:
+    # D75: a new record keeps the marks of the document, so the advice followed (register,
+    # scan again) made the old marks look current and the stage drove to them.
+    page = _capture_page(tmp_path / "run.json")
+    old = Mark(name="B2_1", well="B2", x_um=500.0, y_um=600.0, z_um=10.0, field="f")
+    try:
+        write_marks(page.run_doc, [old])
+        _reconnect(page)
+        now = datetime.now(timezone.utc)
+        write_stage(page.run_doc, _plate_record(now))
+        write_stage(page.run_doc, _scan_record(now))
+        stage = page.session._stand().require(XYStage)
+        stage.move_to_um(10.0, 20.0)
+
+        with pytest.raises(RuntimeError, match=re.escape(MARK_PLACED_BEFORE)):
+            page.visit_mark("B2_1")
+        assert (stage.position_um().x_um, stage.position_um().y_um) == (10.0, 20.0)
+
+        # The object marked again has another name, and is of this connection.
+        again = old.model_copy(update={"name": "B2_2", "x_um": 700.0})
+        write_marks(page.run_doc, [old, again])
+        page.visit_mark("B2_2")
+        assert page.join(WAIT_S)
+        assert (stage.position_um().x_um, stage.position_um().y_um) == (700.0, 600.0)
+
+        # A document that could not be read at the connection vouches for no mark.
+        page.session._marks_before = None
+        with pytest.raises(RuntimeError, match=re.escape(MARK_PLACED_BEFORE)):
+            page.visit_mark("B2_2")
+    finally:
+        page.close()
+
+
+def test_a_mark_outlives_a_reconnection_where_xy_keeps_its_origin(
+    tmp_path: Path,
+) -> None:
+    page = _capture_page(tmp_path / "run.json", restarts=False)
+    mark = Mark(name="B2_1", well="B2", x_um=500.0, y_um=600.0, z_um=10.0, field="f")
+    try:
+        write_marks(page.run_doc, [mark])
+        _reconnect(page)
+        page.visit_mark("B2_1")
+        assert page.join(WAIT_S)
+        at = page.session._stand().require(XYStage).position_um()
+        assert (at.x_um, at.y_um) == (500.0, 600.0)
+    finally:
+        page.close()
+
+
+def test_a_plate_placed_from_one_well_before_the_connection_draws_no_cross(
+    tmp_path: Path,
+) -> None:
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        _capture(page, "A1")
+        assert "Registration done" in _register(page)
+        assert page.view().pose.kind == "seed"
+        assert not page.view().pose.from_before
+        _reconnect(page)
+        assert page.view().pose.kind == "seed"
+        assert page.view().pose.from_before
+        assert _cross_of(PlatePageView(page)) == NO_CROSS
+    finally:
+        page.close()
 
 
 def test_captures_are_named_with_the_view_that_can_forget_them() -> None:

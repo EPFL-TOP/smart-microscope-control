@@ -819,8 +819,10 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
   that would use a place measured before the connection, tools that move nothing included, and says what
   unblocks it:
   - a registration: register the plate again, or start a new plate here;
-  - anything made from it (the fields, a scan, and so a mark placed on that scan): register the plate
-    again, then run again each tool after it, up to the one named; or start a new plate here;
+  - anything made from it (the fields, a scan): register the plate again, then run again each tool
+    after it, up to the one named; or start a new plate here;
+  - an object marked before it: register the plate again, scan it again and mark the object again, or
+    start a new plate here. The old marks stay in the list after a new scan, and stay refused;
   - a time-lapse from before the connection, continued or started again at the same places: start a new
     plate here, or register the plate again and choose its places again. Places you type from a note
     carry no date, and smc cannot judge them;

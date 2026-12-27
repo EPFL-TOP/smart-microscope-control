@@ -462,7 +462,7 @@ connection, and is refused where there is none, as at a console. The WARNING, th
 
 **A registration read on a later day there** is in another frame if the stand was switched
 off since, and nothing in the numbers says so (#1038): the page refuses to use one made
-before the stand was connected, what was made from it (a scan, and so a mark placed on it), or to
+before the stand was connected, what was made from it (a scan, an object marked on it), or to
 register from centres and walls captured before it, and `smc run` logs a WARNING that names the
 record and its time, and goes on. After a power-on, capture the wells again, register again, and
 run again what comes after.

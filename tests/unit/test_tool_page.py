@@ -72,6 +72,7 @@ from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     NisExportResult,
     ObjectiveShiftResult,
+    PlateResult,
     RoutePosition,
     RouteResult,
     ScanFrame,
@@ -12142,3 +12143,72 @@ def test_a_lost_place_or_nothing_to_go_on_with_asks_once(
     assert page.join(WAIT_S)
 
     assert page.run_doc != old
+
+
+def test_the_done_screens_new_plate_asks_once_whatever_was_left(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    # D76: the recipe ended, so there is no *Try again* to go on with.
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    finish_lapse(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+    old = page.run_doc
+
+    view.on_new_plate()
+    assert page.join(WAIT_S)
+
+    assert page.run_doc != old
+
+
+def test_the_tool_draws_no_cross_on_a_plate_registered_before_the_connection(
+    zeiss_page: PlatePage,
+) -> None:
+    page = zeiss_page
+    page.choose_plate("24-well")
+    result = PlateResult.model_validate(
+        {
+            "plate": "24-well",
+            "a1_center_xy_um": (0.0, 0.0),
+            "rotation_deg": 0.0,
+            "method": "wall-images",
+            "residual_um": 0.02,
+            "scale_error": 0.0,
+            "n_refs": 2,
+            "refs": [
+                {"well": "A1", "x_um": 0.0, "y_um": 0.0},
+                {"well": "D6", "x_um": 95_000.0, "y_um": -57_000.0},
+            ],
+            "objective": TEN,
+        }
+    )
+    connect(page)
+
+    def cross(finished: datetime) -> list[float]:
+        record = StageRecord(
+            plugin="plate-walls",
+            provides="plate",
+            attempt=f"p-{finished.isoformat()}",
+            status=StageStatus.done,
+            started_utc=finished,
+            finished_utc=finished,
+            profile=page.session.profile.microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=result.model_dump(mode="json"),
+        )
+        write_stage(page.run_doc, record)
+        view = shown(page)
+        update(view)
+        assert page.view().pose.kind == "registered"
+        return list(view.big_map.stage_source.data["x"]) or list(
+            view.plate_map.stage_source.data["x"]
+        )
+
+    now = datetime.now(timezone.utc)
+    assert cross(now) == [0.0]
+    assert cross(now - timedelta(hours=1)) == []

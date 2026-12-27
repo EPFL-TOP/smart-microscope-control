@@ -122,6 +122,7 @@ __all__ = [
     "MAP_FIELDS_UP_TO",
     "MAP_NOT_COPIED",
     "MAP_NO_LOCKED_FRAME",
+    "MARK_PLACED_BEFORE",
     "MAX_POSITIONS",
     "MEASURE_AFTER_THE_SCAN",
     "MEASURE_NOT_IN_A_DRY_RUN",
@@ -474,6 +475,15 @@ def measured_before(slot: str, tool: str, *, own: bool) -> str:
         f"{head}Register the plate again, then run again each tool after it, up to "
         f"{tool}; or start a new plate on the operator's tool"
     )
+
+
+#: Why no drive goes to a mark that was there before the stand was connected again, at a stand
+#: whose XY restarts, whatever was measured since (timelapse §4.5.5 D75).
+MARK_PLACED_BEFORE = (
+    "the stand was connected again since this object was marked: it may have been switched "
+    "off, and the object is not known to be there any more. Register the plate again, scan "
+    "it again and mark the object again, or start a new plate on the operator's tool"
+)
 
 
 def captured_before(names: Sequence[str]) -> str:

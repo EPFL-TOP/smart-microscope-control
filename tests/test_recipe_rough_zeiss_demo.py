@@ -35,7 +35,7 @@ from smc.recipes.plate_to_timelapse import ASK_FIND_PLATE, ASK_FOCUS_EYE, PLACE_
 from smc.run import Mark, RunDocument, StageStatus, ordered_marks, write_stage
 from smc.testing.rough_stand import reset_open_counts
 from smc.ui.controller import PlatePage
-from smc.ui.guide import GOTO_UNPLACED_RESTARTS, SCAN_HALTED, measured_before
+from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MARK_PLACED_BEFORE, SCAN_HALTED
 from test_recipe_demo import WAIT_S, _keep_calibrations
 from test_recipe_timelapse_demo import (
     EYE_FOCUS_JOG_UM,
@@ -445,8 +445,8 @@ def test_after_a_reconnection_the_press_is_refused_and_a_new_plate_asks_for_the_
 def test_after_a_reconnection_the_page_runs_no_tool_on_the_old_registration(
     make_rough_page: MakePage,
 ) -> None:
-    # D60's page half, with a registration the walk made: the visit to a mark is judged on the
-    # plate's record, and XY does not move.
+    # D60's page half, with a registration the walk made: a mark the document held at the
+    # connection is refused, and XY does not move.
     page, opened = make_rough_page(Profile.load(ROUGH))
     _to_the_marks(page, opened)
     page.disconnect()
@@ -459,7 +459,7 @@ def test_after_a_reconnection_the_page_runs_no_tool_on_the_old_registration(
     with pytest.raises(RuntimeError) as refused:
         page.visit_mark(_first_mark(page).name)
 
-    assert measured_before("plate", "Registration", own=False) in str(refused.value)
+    assert MARK_PLACED_BEFORE in str(refused.value)
     assert _where(opened[-1]) == where
 
 

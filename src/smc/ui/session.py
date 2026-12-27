@@ -253,6 +253,7 @@ from smc.ui.guide import (
     FOCUS_MAP_NONE,
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
+    MARK_PLACED_BEFORE,
     MOSAIC_LISTENER_DROPPED,
     MOSAIC_NO_PLAN,
     NOT_CONNECTED,
@@ -2105,6 +2106,11 @@ class _NoPage:
 NO_PAGE: Final[PageHooks] = _NoPage()
 
 
+def _mark_key(mark: Mark) -> tuple[str, float, float]:
+    """What makes a mark the same one: its name, never given twice in one document, and its place."""
+    return (mark.name, mark.x_um, mark.y_um)
+
+
 class StandSession:
     """The stand between Connect and Disconnect, one run document, and one activity at a time (m5 §29, ADR-0012).
 
@@ -2196,6 +2202,10 @@ class StandSession:
     ) -> None:
         """What both constructors do; the profile and the dry run are the session's, held or not."""
         self._microscope: Microscope | None = microscope
+        # The marks the run document held when the stand was connected, by name and place:
+        # they are of the frame before, whatever is measured since (timelapse §4.5.5 D75).
+        # ``None``: the document could not be read then.
+        self._marks_before: frozenset[tuple[str, float, float]] | None = frozenset()
         # The reads in flight, one token each (``_Reading``): no lock, so that STOP
         # can register (FM-70). A Disconnect waits for it to empty (``_wait_for_reads``).
         self._readers: set[object] = set()
@@ -3051,7 +3061,8 @@ class StandSession:
 
         ``goto-point`` reads no slot, and its target is a mark placed on the scan's mosaic,
         in the registered plate's frame: it is judged on both records, since a plate registered
-        again does not make the mark current (§4.5.5 D75). ``params`` are the run's: a tool
+        again does not make the mark current (§4.5.5 D75), and a mark the document held at
+        the connection is refused whatever was measured since. ``params`` are the run's: a tool
         started afresh at the places of its own old record is refused too. ``None`` on every
         other stand and in a dry run.
         """
@@ -3063,6 +3074,8 @@ class StandSession:
         )
         since = self.places_count_from
         if plugin.name == "goto-point" and since is not None:
+            if self._is_a_mark_from_before(doc, params):
+                return MARK_PLACED_BEFORE
             for slot in ("plate", "scan"):
                 record = doc.provider(slot)
                 # A record a killed process left has no end: its start is as old.
@@ -3073,9 +3086,34 @@ class StandSession:
                     old.append(record)
         if not old:
             return None
-        first = old[0]
+        # The one whose words unblock all of them (D74): the tool's own, else the last made
+        # after the plate, since each tool up to it is run again; the plate when it is alone.
+        worst = max(
+            old,
+            key=lambda record: (
+                record.plugin == plugin.name,
+                record.provides != "plate",
+                record.finished_utc or record.started_utc,
+            ),
+        )
         return measured_before(
-            first.provides, tool_title(first.plugin), own=first.plugin == plugin.name
+            worst.provides, tool_title(worst.plugin), own=worst.plugin == plugin.name
+        )
+
+    def _is_a_mark_from_before(
+        self, doc: RunDocument, params: PluginParams | None
+    ) -> bool:
+        """Whether the point ``params`` name is a mark the document held when the stand was connected, and none placed since (D75).
+
+        ``write_stage`` keeps the marks, so a plate and a scan made again leave the old ones
+        in the list, and their records' times say nothing of them. A document that could not
+        be read at the connection makes every mark one from before.
+        """
+        at = (getattr(params, "x_um", None), getattr(params, "y_um", None))
+        here = [mark for mark in doc.marks if (mark.x_um, mark.y_um) == at]
+        before = self._marks_before
+        return bool(here) and (
+            before is None or all(_mark_key(mark) in before for mark in here)
         )
 
     def halted(self) -> bool:
@@ -4001,9 +4039,16 @@ class StandSession:
             # Text, never the error (FM-98): a CoreError from a stand another
             # program holds, a ProfileError from a `[sample]` stand.
             return f"connect: {type(exc).__name__}: {_keeping_lines(exc)}"
+        doc, unreadable = self.document()
         with self._lock:
             closed = self._closed
             if not closed:
+                # Before the stand is held: no mark is placed on it yet.
+                self._marks_before = (
+                    frozenset(_mark_key(mark) for mark in doc.marks)
+                    if unreadable is None
+                    else None
+                )
                 self._microscope = microscope
                 # A new facade is not halted, and its light is read again.
                 self._stop_note = None
@@ -6994,7 +7039,16 @@ class StandSession:
                     at.open = False
                     continue
                 if step.misplaced is not None and step.misplaced(facts):
-                    self._withdraw_the_plate(facts.document, why)
+                    try:
+                        self._withdraw_the_plate(facts.document, why)
+                    except RunDocumentError as exc:
+                        # The place is withdrawn and the record is not: the refusal must
+                        # still be read, and it says what is left (FM-24, FM-98).
+                        why = (
+                            f"{why}. The registration judged wrong is still in the run "
+                            f"document: do not press Go to before the plate is registered "
+                            f"again ({_one_line(exc)})"
+                        )
                 return self._recipe_stopped(recipe, at, "failed", why)
             action = step.actions[position.action]
             name = action_name(action)

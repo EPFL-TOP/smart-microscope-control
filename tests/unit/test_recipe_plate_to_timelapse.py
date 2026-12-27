@@ -1288,6 +1288,23 @@ def _with_question(document: RunDocument, *headlines: str) -> RunDocument:
         )
         for n, headline in enumerate(headlines)
     )
+    if headlines:
+        # As a real timeline goes on: the answer, which has no question, and a later one.
+        later = T0 + timedelta(hours=1)
+        focus = AskText(headline="Bring D6 under the objective")
+        events += (
+            RecipeEvent(
+                utc=later, kind="answered", step="find-plate", action="ask find-plate"
+            ),
+            RecipeEvent(
+                utc=later,
+                kind="asked",
+                step="focus-eye",
+                action="ask focus-eye",
+                text=focus.headline,
+                ask=focus,
+            ),
+        )
     timeline = RecipeTimeline(
         recipe=PLATE_TO_TIMELAPSE.name,
         version=PLATE_TO_TIMELAPSE.version,
