@@ -63,6 +63,7 @@ from pydantic import ValidationError
 from smc import drive
 from smc.drive import DriveResult
 from smc.hardware.capabilities import (
+    XY,
     Autofocus,
     Camera,
     Channels,
@@ -486,6 +487,11 @@ _GATE_CLOSE_WAIT_S = 3.0
 #: map draws a registered plate at its registration's positions, not shifted to the
 #: objective in use; a jog that ends this close to a wall switches PFS off a step early.
 JOG_WALL_MARGIN_UM = 500.0
+
+#: How far XY may read, after a drive to a mark that did not end ``done``, from where it read
+#: before it, for the stage to count as not moved, in µm (timelapse §4.7 D79). **Assumed**: a
+#: real stage's jitter at rest is not measured.
+XY_UNMOVED_UM: Final = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -8155,12 +8161,23 @@ class StandSession:
                 written.marks,
             )
 
-    def goto_point(self, x_um: float, y_um: float, z_um: float | None) -> None:
+    def goto_point(
+        self, x_um: float, y_um: float, z_um: float | None
+    ) -> threading.Event:
         """Drive the stage to the point and its Z with ``goto-point``, an activity like *Go to* (timelapse D25).
 
         A run with the strings ``smc run`` takes, so the record, the refusals and STOP are a
         run's: a STOP pressed after the click ends it before its move (FM-310). ``repr`` keeps
-        each number as the mark holds it.
+        each number as the mark holds it. It is ``run`` for this one tool, plus one answer:
+        whether the stage moved.
+
+        Returns:
+            An event the worker sets, before the activity ends, when the run did not end
+            ``done`` and XY reads where it read before the drive (``XY_UNMOVED_UM``): the
+            point was never reached, so a caller keeps what was current before (D79). XY
+            alone: it says which point the stage is over, and a Z held by an engaged
+            autofocus moves by itself. Unset for every other end, a reading that fails and
+            a run refused before it started included.
 
         Raises:
             RuntimeError: As ``run``: an activity goes (``<name> is running``, Live included),
@@ -8169,7 +8186,47 @@ class StandSession:
         pairs = [f"x_um={x_um!r}", f"y_um={y_um!r}"]
         if z_um is not None:
             pairs.append(f"z_um={z_um!r}")
-        self.run("goto-point", pairs)
+        unmoved = threading.Event()
+        self.refuse_if_busy()
+        prepared = self._prepare(
+            "goto-point", pairs, resume=False, afresh=False, page=NO_PAGE
+        )
+        if isinstance(prepared, str):
+            self.say(prepared)
+            return unmoved
+
+        def body(event: threading.Event) -> str:
+            before = self._xy_reading()
+            ended = self._run_plugin(
+                "goto-point", prepared.entry, prepared.parsed, event
+            )
+            if ended.status != "done" and before is not None:
+                after = self._xy_reading()
+                if (
+                    after is not None
+                    and math.dist((before.x_um, before.y_um), (after.x_um, after.y_um))
+                    <= XY_UNMOVED_UM
+                ):
+                    unmoved.set()
+            return ended.outcome
+
+        self._start_activity("goto-point", body)
+        return unmoved
+
+    def _xy_reading(self) -> XY | None:
+        """Where XY reads now, or ``None`` when it cannot be read; never raises (FM-227).
+
+        A reading beside a drive, on the worker, never in a tick (FM-145): a read that
+        fails must not end the activity without its outcome, and the drive's own words say
+        what stopped it. The error is logged by its text, never kept (FM-98).
+        """
+        try:
+            return self._stand().require(XYStage).position_um()
+        except Exception as exc:
+            log.warning(
+                "XY could not be read: %s: %s", type(exc).__name__, _one_line(exc)
+            )
+            return None
 
     def _write_marks(
         self, change: Callable[[RunDocument], tuple[tuple[Mark, ...], str] | str]
