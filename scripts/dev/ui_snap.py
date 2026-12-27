@@ -1428,14 +1428,21 @@ def plan_states(
     ]
 
 
-def with_needs(chosen: Iterable[str]) -> tuple[str, ...]:
-    """``chosen`` and every state one of them goes on from (``TOOL_NEEDS``, ``BENCH_NEEDS``), in ``STATE_NAMES``' order: a state reads the page where the one before left it."""
+def with_needs(chosen: Iterable[str], stand: str = "demo-sample") -> tuple[str, ...]:
+    """``chosen`` and every state one of them goes on from on ``stand`` (``TOOL_NEEDS``, ``BENCH_NEEDS``), in ``STATE_NAMES``' order: a state reads the page where the one before left it.
+
+    On a stand of ``FIRST_LOCK_REFUSED_STANDS`` it is ``tool-lock-refused`` that locks and answers
+    the focus question (#1169), so ``tool-ask-plane`` goes on from it there.
+    """
+    needs = {**BENCH_NEEDS, **TOOL_NEEDS}
+    if stand in FIRST_LOCK_REFUSED_STANDS:
+        needs["tool-ask-plane"] = "tool-lock-refused"
     wanted: set[str] = set()
     for name in chosen:
         current: str | None = name
         while current is not None and current not in wanted:
             wanted.add(current)
-            current = TOOL_NEEDS.get(current) or BENCH_NEEDS.get(current)
+            current = needs.get(current)
     return tuple(name for name in STATE_NAMES if name in wanted)
 
 
@@ -6763,7 +6770,7 @@ def _serve_and_drive(
     all_plans = plan_states(args.stand, results=not args.no_results)
     # ``--states``: the walk is these states and what they go on from; a server of the tool with
     # none of them is not started (``_serve_tool``), the bench's always is.
-    chosen = None if args.states is None else with_needs(args.states)
+    chosen = None if args.states is None else with_needs(args.states, args.stand)
     if chosen is not None:
         all_plans = [p for p in all_plans if p.name in chosen]
     # The bench's states on the dry-run server; the tool's on servers of their own after it: the

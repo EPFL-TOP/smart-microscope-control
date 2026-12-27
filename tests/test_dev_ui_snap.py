@@ -11049,6 +11049,21 @@ def test_each_state_of_the_bench_brings_the_page_it_reads(
     assert set(snap.with_needs([state])) == brought | {state}
 
 
+def test_a_chosen_state_brings_the_lock_where_the_first_one_is_refused(snap) -> None:
+    # #1169 leaves the lock to ``tool-lock-refused`` on such a stand: a chosen set without it
+    # waited for B3's plane question at a focus nobody had answered (#1173).
+    for stand in snap.ALLOWED_STANDS:
+        brought = snap.with_needs(["tool-going-scan"], stand)
+        assert ("tool-lock-refused" in brought) == (
+            stand in snap.FIRST_LOCK_REFUSED_STANDS
+        ), stand
+    assert snap.with_needs(["tool-ask-plane"], "demo-sample-rough") == (
+        "tool-focus-enlarged",
+        "tool-lock-refused",
+        "tool-ask-plane",
+    )
+
+
 def test_states_takes_known_names_and_names_the_unknown_one(snap, capsys) -> None:
     parser = snap.build_parser()
     assert parser.parse_args([]).states is None
