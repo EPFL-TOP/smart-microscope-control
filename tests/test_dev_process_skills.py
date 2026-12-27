@@ -312,10 +312,26 @@ def test_the_ui_check_stand_table_says_the_states_each_stand_reaches() -> None:
             assert "not run with the" in row, stand
             continue
         assert total == len(snap.STATE_NAMES), stand
-        # The rough Zeiss's walk answers the misbehaviour it meets with one more state
-        # not reached (measured 2026-12-24), which no plan of the states says.
-        walk = 1 if stand == "demo-zeiss-rough" else 0
-        assert reached == planned(snap, stand) - walk, stand
+        assert reached == planned(snap, stand), stand
+
+
+def test_the_ui_check_skill_says_what_a_chosen_set_brings_and_that_it_is_no_walk() -> (
+    None
+):
+    # #1173: a chosen set read as a whole walk would be a page nobody looked at.
+    snap = ui_snap()
+    body = " ".join(ui_check_body().split())
+    assert "`--states NAME[,NAME...]`" in body
+    assert "`chosen states (not a whole walk): ...`" in body
+    assert (
+        "the run a Report cites for a change of the page stays the **whole** walk"
+        in body
+    )
+    # What the skill says a name brings is what the script brings.
+    for name in ("wells-timed", "results-all", "tool-mark-visited"):
+        said = re.split(r"[;)]", body.split(f"`{name}` brings ", 1)[1], maxsplit=1)[0]
+        brought = set(snap.with_needs((name,))) - {name}
+        assert set(re.findall(r"`([a-z0-9-]+)`", said)) == brought, name
 
 
 def test_develop_step_11_counts_the_zeiss_stand_as_the_script_does() -> None:
