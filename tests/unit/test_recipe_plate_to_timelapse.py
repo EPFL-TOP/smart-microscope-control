@@ -65,6 +65,7 @@ from smc.recipes.plate_to_timelapse import (
     edges_missed,
     place_is_lost,
     plate_centre_shown,
+    question_well,
     timelapse_companion,
     timelapse_notes,
 )
@@ -1269,3 +1270,105 @@ def test_a_place_is_lost_once_the_stand_was_opened_after_it_was_found() -> None:
     assert not place_is_lost(PLATE_TO_TIMELAPSE, asked, T0 + timedelta(minutes=3))
     assert not place_is_lost(PLATE_TO_TIMELAPSE, None, T0)
     assert not place_is_lost(PLATE_TO_NIS, found, T0 + timedelta(minutes=3))
+
+
+# --- after a refusal (timelapse §4.5.5, #1202) ----------------------------------------------------
+
+
+def _with_question(document: RunDocument, *headlines: str) -> RunDocument:
+    """``document`` with one ``find-plate`` question for each headline, in order."""
+    events = tuple(
+        RecipeEvent(
+            utc=T0 + timedelta(minutes=n),
+            kind="asked",
+            step="find-plate",
+            action="ask find-plate",
+            text=headline,
+            ask=AskText(headline=headline),
+        )
+        for n, headline in enumerate(headlines)
+    )
+    timeline = RecipeTimeline(
+        recipe=PLATE_TO_TIMELAPSE.name,
+        version=PLATE_TO_TIMELAPSE.version,
+        events=events,
+    )
+    return document.model_copy(update={"recipe": timeline})
+
+
+def test_a_registration_that_failed_is_not_misplaced() -> None:
+    # D73: smc judged no place, so nothing is withdrawn; nor off a stand whose XY restarts.
+    register = _step("register")
+    assert register.misplaced is not None
+    assert [s.key for s in PLATE_TO_TIMELAPSE.steps if s.misplaced is not None] == [
+        "register"
+    ]
+    missed = _facts(document=_registered("A1", "C6"), xy_restarts=True)
+    assert register.misplaced(missed)
+    assert not register.misplaced(replace(missed, xy_restarts=False))
+    assert not register.misplaced(replace(missed, dry_run=True))
+
+    failed = _record("plate-walls", None, status=StageStatus.failed).model_copy(
+        update={"provides": "plate"}
+    )
+    for document in (
+        _document(failed),
+        RunDocument(created_utc=T0),
+        _registered("A1", "D6"),
+    ):
+        facts = _facts(document=document, xy_restarts=True)
+        assert not register.misplaced(facts)
+
+
+@pytest.mark.parametrize("now", ["B3", "C2", "C3"])
+def test_the_well_placed_is_the_one_the_question_named(now: str) -> None:
+    # D77: the selection changed between the question and the answer, one column, one row, both:
+    # the plate was placed whole pitches off, and nothing said so.
+    asked = _with_question(RunDocument(created_utc=T0), "Bring B2 under the objective")
+    facts = _facts(document=asked, wells=(now, "D5"), xy_restarts=True)
+
+    assert question_well(facts) == "B2"
+    # B2 of a 24-well plate, by hand: 1.5 columns left of the centre and half a row above it.
+    assert plate_centre_shown(facts, 0.0, 0.0) == pytest.approx((28_500.0, -9_500.0))
+    # The wells all taken off the selection change nothing: the question named one.
+    assert plate_centre_shown(replace(facts, wells=()), 0.0, 0.0) == pytest.approx(
+        (28_500.0, -9_500.0)
+    )
+
+
+@pytest.mark.parametrize(
+    ("headlines", "well"),
+    [
+        ((), "A2"),
+        (("Bring C4 under the objective", "Bring AF48 under the objective"), "AF48"),
+        (("Bring the first well clicked under the objective",), "A2"),
+        (("Bring 2B under the objective",), "A2"),
+        (("Bring B under the objective",), "A2"),
+        (("Show B2",), "A2"),
+        (("Bring  under the objective",), "A2"),
+    ],
+)
+def test_a_question_that_names_no_well_leaves_the_first_one_selected(
+    headlines: tuple[str, ...], well: str
+) -> None:
+    document = _with_question(RunDocument(created_utc=T0), *headlines)
+    assert question_well(_facts(document=document, wells=("A2", "B3"))) == well
+
+
+def test_the_missed_edge_names_the_well_of_the_question() -> None:
+    asked = "Bring B2 under the objective"
+    facts = _facts(
+        document=_with_question(_registered("A1", "C6"), asked),
+        wells=("C3",),
+        xy_restarts=True,
+    )
+    problem = _step("register").closed(facts)
+    assert problem is not None
+    assert "is the well you brought under the objective B2?" in problem
+    assert "C3" not in problem
+    [run] = _step("register").actions
+    assert run.failed_words(facts, "no well measured").endswith("must be B2")
+    [ask, _place] = _step("find-plate").actions
+    refused = ask.refuse_when(replace(facts, objective=FORTY_X))
+    assert "B2" in refused
+    assert "C3" not in refused
