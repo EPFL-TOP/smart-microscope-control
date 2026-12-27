@@ -1,6 +1,6 @@
 # 0016 — What the tool keeps of its user: a journal that is deleted, labels that travel with the images, nobody named
 
-- **Status**: proposed
+- **Status**: **accepted** 2026-12-27 by the owner, as written
 - **Date**: 2026-12-27
 - **Issue**: #1200
 
