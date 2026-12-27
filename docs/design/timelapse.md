@@ -1016,6 +1016,7 @@ frames of the replay #865; session 1 took no frame), 2026-12-21, `main` `b3aa71c
   one"`. A visit is `PlatePage.goto_mark(name)` (D25: XY, then the mark's Z), the well shown becomes the mark's,
   and the mark becomes the current one (`PlatePage.current_mark() -> str | None`, the page's, not the document's).
   A visit refused (Live, an activity) says why in the line, as Drive's does, and the current mark does not change.
+  (*Completed by §4.7 D79: a visit that started and ended without moving XY gives the current mark back.*)
   The keyboard of the owner's note is a follow-up after #1074, which builds `smc.ui.keys.KeyListener` (m5 §36
   D9): `N` and `P` as Next and Previous, `Space` is not used (a focused button takes it); one owner per step.
 - **D53. The sheet of thumbnails.** (*Its place and its scroll amended by §4.6 D64: the left column.*)
@@ -1346,6 +1347,44 @@ def well_sort_key(well: str) -> tuple[int, str, int, str]: ...  # was _well_sort
 
 **Not verified (for the owner, at the rehearsal of #1071)**: the keys on the stand's browser on Windows, and the sheet's scroll
 with the number of embryos of a real plate.
+
+### 4.7 A visit that did not get there (#1172)
+
+Fixed by #1172's plan (design session, 2026-12-27), from the review of #1170. It completes §4.4 D52 and D53, which spoke only of a
+visit that did not start. **Merging this section is the owner's choice** of what a failed visit leaves current. It changes no
+recipe step, no plugin, no file of a run folder and nothing under the layer.
+
+Measured 2026-12-27 on `demo-zeiss-rough` without the XY restart, `main` `50d1687e`: a visit to `B2_1` (goes in XY), a Z jog of
+20 µm, a visit to `B2_2`, refused with the stage unmoved: `current_mark()` answers `B2_2`, and the next *Next* goes on from there,
+so that `B2_2` is passed over, never seen.
+
+- **D79. A visit that moved nothing gives the current mark back.** A visit (*Next*, *Previous*, a card's *Go to*, *Drive*'s
+  tap) that ends other than `done`, with the stage's XY reading where it read before the drive (within 1 µm, assumed), leaves
+  current the mark that was current before the click, none when none was. A visit that ends other than `done` after XY moved
+  keeps the new mark, as today: the stage is over it, or between it and the last one.
+
+  | How the drive ended | XY | Current mark |
+  |---|---|---|
+  | refused before it started (Live, an activity, a mark removed) | not moved | unchanged (D52) |
+  | refused by a guard (a Z soft limit, the frame of Z in doubt, an XY limit) or an autofocus that stays on | not moved | the one before |
+  | stopped by STOP before the XY move was sent | not moved | the one before |
+  | Z refused or failed after the XY move, a STOP during or after the travel | moved | the new one |
+  | `done`, also with nothing to move (a dry run) | any | the new one |
+  | XY cannot be read, before or after | unknown | the new one, as today |
+
+  XY alone is read, never Z: XY is what says which mark the stage is over, and a Z held by an engaged autofocus moves by itself.
+
+**What the operator sees.** The line says `B2_2 was not reached: ...` (D69, unchanged) and the lit card is the current mark's
+again. The well shown stays the refused mark's. `K` and `D` act on the current mark, and their line names it. After a refused
+*Next*, *Next* goes to the same mark again: **a mark the guards refuse each time is not passed by *Next*.** The way past it is
+the *Go to* of the card after it, or *Drive* and a click on that circle. `Escape` pressed while the drive goes leaves no mark
+current, however it ends.
+
+**Not chosen.** Give the mark back on any failure: after a Z refused over `B2_2` the stage stands there while the page says
+`B2_1`. Keep the new mark on any failure: the reported fault. Ask the plugin whether it sent the move: a failed run has no
+result, and an XY limit is refused inside the move call, so that "called" is not "sent".
+
+**Not verified**: at a stand; the 1 µm against a real stage's jitter at rest.
 
 ## 5. Tests (by issue)
 
