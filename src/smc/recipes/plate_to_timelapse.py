@@ -180,6 +180,15 @@ ASK_FOCUS_EYE: Final = AskTemplate(
 #: another objective, or with no stand to read, is not the focus the wells are scanned at.
 #: ``{why}`` is ``the stand is not connected`` or ``the turret reads {now}, not {map}``.
 FOCUS_NOT_AT_THE_MAP: Final = "{why}: focus on the cells in {well} at {map}, then go on"
+#: What a failed wells' scan says in the words of a page, and what the operator's tool says instead
+#: (#1191): the tool has *Try again* and no *Scan* button, and *Autofocus off* is the bench's.
+_SCAN_WORDS_ON_THE_TOOL: Final = (
+    (
+        "press Autofocus off on the bench",
+        "an expert presses Autofocus off on the bench",
+    ),
+    ("then run the scan again", "then press Try again"),
+)
 #: Why ``map-eye`` is not closed (D40): the next click, *Try again* on the tool, scans the wells
 #: again (the scan is ``rerun_unless_closed``). ``{map}`` is the map objective.
 MAP_EYE_AGAIN: Final = (
@@ -656,6 +665,19 @@ def _eye_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
     return ("autofocus=off",)
 
 
+def _scan_failed(facts: RecipeFacts, words: str) -> str:
+    """The words of the wells' scan that failed, naming what the operator's tool offers (#1191, m5 §30.14 D72).
+
+    A refusal of the scan ends on what a page with a *Scan* button and an *Autofocus off* does
+    ("run the scan again"); the tool's ended screen has *Try again* and a link to the bench,
+    where *Autofocus off* is an expert's. Both phrases are the ones the step's line arrives
+    with (the plugin's, the page's); a text without them is left as it is.
+    """
+    for bench, tool in _SCAN_WORDS_ON_THE_TOOL:
+        words = words.replace(bench, tool)
+    return words
+
+
 def _scanned_at_the_map(facts: RecipeFacts) -> str | None:
     """``map-eye``'s check: the document's last ``scan`` is usable and, in a real run, was taken at the map objective (D40).
 
@@ -806,7 +828,13 @@ PLATE_TO_TIMELAPSE = Recipe(
             (
                 Turn("map"),
                 _shared_run("map", "scan-plan"),
-                Run("scan", _eye_scan_pairs, rerun_unless_closed=True, mosaic=True),
+                Run(
+                    "scan",
+                    _eye_scan_pairs,
+                    rerun_unless_closed=True,
+                    mosaic=True,
+                    failed_words=_scan_failed,
+                ),
             ),
             _scanned_at_the_map,
             skip_when=_holds,

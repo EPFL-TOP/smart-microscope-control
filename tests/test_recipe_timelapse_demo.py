@@ -71,6 +71,8 @@ from smc.run import (
     ordered_marks,
     write_stage,
 )
+from smc.testing import fake_mtb as fake_mtb_module
+from smc.testing.fake_mtb import FakeMTB
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE, SCAN_HALTED
 from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
@@ -848,6 +850,59 @@ def test_a_stop_in_the_wells_scan_on_demo_zeiss_ends_the_step_stopped_and_the_ne
         if e.step == "map-eye" and e.action == "scan" and e.kind == "ended"
     ]
     assert after == scans
+
+
+def test_a_wells_scan_refused_by_another_programs_periodic_mode_names_what_the_tool_offers(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1191, m4 §11.9 D3: another MTB client switched periodic stabilisation on after the focus.
+    # The scan's refusal names the page's *Autofocus off* and ends "run the scan again"; the tool
+    # has no such button, only *Try again* and a link to the bench. The action's own event keeps
+    # the plugin's words (m5 §30.14 D72), and doing what the step's words say works.
+    made: list[FakeMTB] = []
+
+    class Recorded(FakeMTB):
+        def __init__(self, **kwargs: float) -> None:
+            super().__init__(**kwargs)
+            made.append(self)
+
+    # ``fake_mtb_session`` builds its fake from this module's name at call time.
+    monkeypatch.setattr(fake_mtb_module, "FakeMTB", Recorded)
+    real = scan_plugin._check_autofocus
+    once = [True]
+
+    def after_another_program(microscope: Any, params: Any) -> Any:
+        if once:
+            once.clear()
+            made[-1].stabilizer.periodic_on = True
+        return real(microscope, params)
+
+    monkeypatch.setattr(scan_plugin, "_check_autofocus", after_another_program)
+    page, _opened = make_zeiss_page()
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['plate-on']}"
+    page.choose_plate("24-well")
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['focus-eye']}"
+
+    outcome = _click(page)
+
+    way = "an expert presses Autofocus off on the bench, then press Try again"
+    assert outcome.endswith(way), outcome
+    [ended] = _step_end(page, "map-eye")
+    assert ended.endswith(way), ended
+    [plugins_own] = [
+        e.text
+        for e in _events(page)
+        if e.step == "map-eye" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert plugins_own.endswith(
+        "press Autofocus off on the bench, then run the scan again"
+    ), plugins_own
+
+    page.autofocus(False)
+    assert page.join(WAIT_S), "Autofocus off did not end"
+    assert _click(page) == f"Run the recipe: {ZEISS_ASKS['marks']}"
 
 
 def test_a_scan_from_before_the_wells_step_is_not_taken_by_it(

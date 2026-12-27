@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +18,10 @@ from typing import Any
 import pytest
 
 import smc.recipes.plate_to_timelapse as plate_to_timelapse_module
+from smc.hardware.errors import HardwareError
 from smc.hardware.profile import Profile, RecipeSection
+from smc.plugins.errors import PluginRunError
+from smc.plugins.scan.plugin import _refuse_autofocus_on, _refuse_periodic_mode_on
 from smc.plugins.slots import CameraCalibration, PlateResult, TimelapseResult
 from smc.plugins.slots.plate import holder_estimate, well_geometry
 from smc.plugins.timelapse.companion import COMPANION_NAME
@@ -80,6 +84,7 @@ from smc.run import (
     StageRecord,
     StageStatus,
 )
+from smc.ui.guide import page_words
 
 FOUR_X = "1-Plan Fluor 4x"
 TEN_X = "2-Plan Fluor 10x"
@@ -499,6 +504,67 @@ def test_the_wells_step_is_refused_when_its_scan_is_not_at_the_map_objective() -
     assert step.closed(dry) is None
     assert step.closed(_facts(dry_run=True)) == _facts(dry_run=True).unusable("scan")
     assert step.closed(_facts(dry_run=True)) is not None
+
+
+class _AutofocusAsked:
+    """A one-shot autofocus as the scan's refusals read it: its periodic mode, or a fault."""
+
+    def __init__(self, *, fault: Exception | None = None) -> None:
+        self._fault = fault
+
+    def is_engaged(self) -> bool:
+        if self._fault is not None:
+            raise self._fault
+        return True
+
+
+def _refused_by(refuse: Callable[[Any], None], af: _AutofocusAsked) -> str:
+    """The line a step's ``ended`` event and the strip arrive with: the plugin's own refusal, in the page's words."""
+    with pytest.raises(PluginRunError) as raised:
+        refuse(af)
+    return f"Scan failed: {page_words(' '.join(str(raised.value).split()))}"
+
+
+@pytest.mark.parametrize(
+    ("refuse", "af", "way"),
+    [
+        (
+            _refuse_periodic_mode_on,
+            _AutofocusAsked(),
+            "an expert presses Autofocus off on the bench, then press Try again",
+        ),
+        (
+            _refuse_periodic_mode_on,
+            _AutofocusAsked(fault=HardwareError("unreadable")),
+            "an expert presses Autofocus off on the bench, then press Try again",
+        ),
+        (
+            _refuse_autofocus_on,
+            _AutofocusAsked(fault=HardwareError("unreadable")),
+            "switch it off at the stand, then press Try again",
+        ),
+    ],
+    ids=["mode-on", "mode-unreadable", "off-unreadable"],
+)
+def test_a_refused_wells_scan_says_what_the_operators_tool_offers(
+    refuse: Callable[[Any], None], af: _AutofocusAsked, way: str
+) -> None:
+    # #1191: the tool has *Try again* and no *Scan* button, and no *Autofocus off* of its own.
+    # The words are built by the scan's own refusals and ``page_words``, as the recipe meets
+    # them, so that a rewording in either fails here (FM-254).
+    [run] = [
+        a for a in _step("map-eye").actions if isinstance(a, Run) and a.plugin == "scan"
+    ]
+    assert run.failed_words is not None
+
+    said = run.failed_words(_facts(), _refused_by(refuse, af))
+
+    assert said.endswith(way), said
+    assert "run the scan again" not in said
+    assert "smc " not in said
+    # A failure that names neither is the plugin's own words.
+    other = "Scan failed: scan: the camera reports 2 µm per pixel"
+    assert run.failed_words(_facts(), other) == other
 
 
 def test_the_wells_step_comes_before_the_map_so_a_dry_run_ends_after_the_map_on_both_paths() -> (
