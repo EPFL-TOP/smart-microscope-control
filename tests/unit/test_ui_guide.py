@@ -38,7 +38,7 @@ from smc.hardware.errors import (
     SafetyRefusedError,
 )
 from smc.hardware.profile import axes_mirrored
-from smc.hardware.safety import Executor, Motion, Safety
+from smc.hardware.safety import Executor, Motion, Safety, ZFrame
 from smc.plugins.api import Progress
 from smc.plugins.cells.live import LiveMiss, LiveSnapshot
 from smc.plugins.cells.store import LiveMissKind
@@ -2827,8 +2827,28 @@ def test_page_words_names_the_pages_controls_for_a_one_shot_refusal(
     said.encode("ascii")  # the line reaches the log (FM-20)
 
 
-#: The commands of the CLI that a one-shot refusal named and that a page cannot run.
-_AUTOFOCUS_OR_Z_COMMAND = re.compile(r"smc (autofocus|z move)")
+def test_page_words_names_the_z_buttons_where_a_z_move_is_refused_in_a_frame_in_doubt() -> (
+    None
+):
+    # The page holds the stand, so ``smc z jog`` cannot be run (#1191). The words are the
+    # guard's own, so that a rewording there fails here (FM-254).
+    safety = Safety(
+        max_jog_um=1000.0,
+        z_frame=lambda: ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", ""),
+    )
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_absolute_target_um(6250.0)
+
+    said = page_words(" ".join(str(refused.value).split()))
+
+    assert said.endswith(
+        "Jogs with the Z buttons stay allowed within [safety] max_z_jog_um."
+    )
+    assert "smc " not in said
+
+
+#: The commands of the CLI that a refusal named and that a page cannot run.
+_AUTOFOCUS_OR_Z_COMMAND = re.compile(r"smc (autofocus|z move|z jog)")
 
 
 def test_no_literal_of_the_layer_names_an_autofocus_or_z_move_command_after_page_words() -> (
