@@ -43,9 +43,13 @@ def test_ruff_and_mypy_have_a_floor_and_a_bound_that_leaves_the_next_release_out
 
     assert set(specifiers) == {">=", "<"}, specifiers
     assert specifiers[">="] < specifiers["<"]
-    # A bound that names a minor (`<2.6`), not a major (`<3`): the release that turned
-    # `main` red was a minor one (mypy 2.5.0, #1061), and ruff is still 0.x.
-    assert len(specifiers["<"].release) >= 2, specifiers["<"]
+    # A bound that names a minor (`<2.6`), not a major (`<3`, `<3.0`): the release that
+    # turned `main` red was a minor one (mypy 2.5.0, #1061), and ruff is still 0.x. The
+    # trailing zeros say nothing: `<3.0` is `<3`.
+    named = list(specifiers["<"].release)
+    while named and named[-1] == 0:
+        named.pop()
+    assert len(named) >= 2, specifiers["<"]
 
 
 def test_dependabot_raises_each_bound_in_a_pull_request_of_its_own() -> None:

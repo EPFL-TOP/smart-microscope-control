@@ -278,22 +278,47 @@ def test_a_pull_request_run_with_a_newer_run_of_its_branch_is_not_run_again(
     assert "\n" not in line
 
 
-@pytest.mark.parametrize(
-    "branch_runs",
-    [
-        [_listed(NUMBER + 1, "someone/a-fork"), _listed(NUMBER)],
-        [_listed(NUMBER), _listed(NUMBER - 1)],
-    ],
-    ids=["a-fork-s-branch-of-the-same-name", "an-older-run-of-the-branch"],
-)
-def test_only_a_newer_run_of_the_same_repository_s_branch_counts(
-    rs, ci_env, branch_runs
+def test_a_newer_run_of_a_fork_s_branch_of_the_same_name_does_not_count(
+    rs, ci_env
 ) -> None:
     gh = FakeGh(
-        _run(event="pull_request"), _starved_pull_request(), branch_runs=branch_runs
+        _run(event="pull_request"),
+        _starved_pull_request(),
+        branch_runs=[_listed(NUMBER + 1, "someone/a-fork"), _listed(NUMBER)],
     )
     assert rs.main(gh=gh) == 0
     assert len(gh.reruns()) == 1
+
+
+def test_an_older_run_of_the_branch_does_not_count(rs, ci_env) -> None:
+    gh = FakeGh(
+        _run(event="pull_request"),
+        _starved_pull_request(),
+        branch_runs=[_listed(NUMBER), _listed(NUMBER - 1)],
+    )
+    assert rs.main(gh=gh) == 0
+    assert len(gh.reruns()) == 1
+
+
+def test_a_pull_request_run_that_is_refused_asks_for_no_listing(
+    rs, ci_env, capsys
+) -> None:
+    # A job that ran and failed decides it: a newer run must not replace that reason
+    # (FM-263), and a listing that cannot be read must not turn the job red.
+    jobs = _starved_pull_request()
+    jobs[1] = _job("tests (ubuntu-latest, py3.13)", "failure", 1000008102, 13)
+    gh = FakeGh(
+        _run(event="pull_request"),
+        jobs,
+        down=("listing",),
+        branch_runs=[_listed(NUMBER + 1), _listed(NUMBER)],
+    )
+
+    assert rs.main(gh=gh) == 0
+
+    assert [c for c in gh.calls if c[:2] == ["api", "-X"]] == []
+    assert gh.reruns() == []
+    assert "never run again" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
