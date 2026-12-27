@@ -179,6 +179,7 @@ from smc.recipes.plate_to_timelapse import (
     PLATE_TO_TIMELAPSE,
     place_is_lost,
     plate_centre_shown,
+    question_well,
     timelapse_companion,
 )
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
@@ -204,6 +205,7 @@ from smc.run import (
     write_field_edits,
     write_marks,
     write_proposed_marks,
+    write_stage,
 )
 from smc.run.document import ReadRecord, RecipeEventKind
 from smc.run.files import (
@@ -251,7 +253,7 @@ from smc.ui.guide import (
     FOCUS_MAP_NONE,
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
-    MEASURED_BEFORE,
+    MARK_PLACED_BEFORE,
     MOSAIC_LISTENER_DROPPED,
     MOSAIC_NO_PLAN,
     NOT_CONNECTED,
@@ -274,6 +276,7 @@ from smc.ui.guide import (
     calibration_light,
     error_words,
     focus_map_file,
+    measured_before,
     offsets_no_objective,
     page_words,
     plan_calibration_other_objective,
@@ -2103,6 +2106,11 @@ class _NoPage:
 NO_PAGE: Final[PageHooks] = _NoPage()
 
 
+def _mark_key(mark: Mark) -> tuple[str, float, float]:
+    """What makes a mark the same one: its name, never given twice in one document, and its place."""
+    return (mark.name, mark.x_um, mark.y_um)
+
+
 class StandSession:
     """The stand between Connect and Disconnect, one run document, and one activity at a time (m5 §29, ADR-0012).
 
@@ -2194,6 +2202,10 @@ class StandSession:
     ) -> None:
         """What both constructors do; the profile and the dry run are the session's, held or not."""
         self._microscope: Microscope | None = microscope
+        # The marks the run document held when the stand was connected, by name and place:
+        # they are of the frame before, whatever is measured since (timelapse §4.5.5 D75).
+        # ``None``: the document could not be read then.
+        self._marks_before: frozenset[tuple[str, float, float]] | None = frozenset()
         # The reads in flight, one token each (``_Reading``): no lock, so that STOP
         # can register (FM-70). A Disconnect waits for it to empty (``_wait_for_reads``).
         self._readers: set[object] = set()
@@ -2377,6 +2389,12 @@ class StandSession:
         return stand.plate_centre_um
 
     @property
+    def plate_was_shown(self) -> bool:
+        """Whether ``plate_centre_um`` is a well the operator showed on the held stand, and not the holder's place (timelapse §4.5.5 D78); no device is read."""
+        stand = self._microscope
+        return stand is not None and stand.plate_was_shown
+
+    @property
     def places_count_from(self) -> datetime | None:
         """Since when a place read in XY is one of the stage's frame as it is now, or ``None`` when that is not asked (timelapse §4.5 D60).
 
@@ -2406,6 +2424,28 @@ class StandSession:
             and self._profile.holder.xy_restarts_at_power_on
             and place_is_lost(recipe, timeline, stand.opened_utc)
         )
+
+    def checkpoint_left(self) -> tuple[str, StageStatus] | None:
+        """The first stopped or failed tool of the run document that could still be continued, and how it ended (timelapse §4.5.5 D76); ``None`` when there is none.
+
+        What a new plate would leave behind. ``None`` too when the plate's place is lost: the
+        checkpoint's places are of the frame before, and a new plate is the only way on. The
+        document is read now, so it is asked at a click and never at a tick (FM-145).
+        """
+        doc, _unreadable = self.document()
+        recipe = None if doc.recipe is None else recipe_named(doc.recipe.recipe)
+        if recipe is not None and self.place_lost(recipe, doc.recipe):
+            return None
+        for name in doc.stages:
+            status = reachable_checkpoint(
+                name,
+                doc,
+                profile=self._profile.microscope.name,
+                dry_run=self._dry_run,
+            )
+            if status is not None:
+                return name, status
+        return None
 
     @property
     def dry_run(self) -> bool:
@@ -2571,16 +2611,20 @@ class StandSession:
         """``drive.engage_autofocus``, and how it ended kept for the view that asked (#1134).
 
         A raise is kept as the line the strip says of it, as text (FM-98), and raised again for
-        ``_drive_outcome`` to say.
+        ``_drive_outcome`` to say. Every way out keeps an answer, also one that is no
+        ``Exception``: an engage asked and never answered would leave every later one unsaid,
+        since ``engage_answer`` waits for as many answers as were asked (#1169).
         """
+        reached = False
+        text = f"{ENGAGE_ACTIVITY} did not end"
         try:
             result = drive.engage_autofocus(self._stand())
+            reached, text = result.reached, result.text
         except Exception as exc:
-            self._keep_engage(
-                False, f"{ENGAGE_ACTIVITY}: {type(exc).__name__}: {_one_line(exc)}"
-            )
+            text = f"{ENGAGE_ACTIVITY}: {type(exc).__name__}: {_one_line(exc)}"
             raise
-        self._keep_engage(result.reached, result.text)
+        finally:
+            self._keep_engage(reached, text)
         return result
 
     def _registered_for(self, page: PageHooks, doc: RunDocument) -> PlateResult | None:
@@ -2979,7 +3023,7 @@ class StandSession:
             # #626): the runner refuses it too, and this one writes nothing, at the click.
             check_run_doc(entry.plugin, parsed, doc_path or self._run_doc)
             moved = self._measured_before_the_connection(
-                entry.plugin, doc, resume=resume
+                entry.plugin, doc, resume=resume, params=parsed
             )
             if moved is not None:
                 return f"{tool_title(plugin)}: {moved}"
@@ -3010,29 +3054,71 @@ class StandSession:
         return _Prepared(entry, parsed, planned)
 
     def _measured_before_the_connection(
-        self, plugin: Plugin[Any, Any], doc: RunDocument, *, resume: bool
+        self,
+        plugin: Plugin[Any, Any],
+        doc: RunDocument,
+        *,
+        resume: bool,
+        params: PluginParams | None = None,
     ) -> str | None:
         """Why ``plugin`` may not use a place in ``doc``: it was measured before this connection, on a stand whose XY restarts (timelapse §4.5 D60).
 
-        ``goto-point`` reads no slot, and its target is a point of the registered plate's
-        frame: it is judged on that record. ``None`` on every other stand and in a dry run.
+        ``goto-point`` reads no slot, and its target is a mark placed on the scan's mosaic,
+        in the registered plate's frame: it is judged on both records, since a plate registered
+        again does not make the mark current (§4.5.5 D75), and a mark the document held at
+        the connection is refused whatever was measured since. ``params`` are the run's: a tool
+        started afresh at the places of its own old record is refused too. ``None`` on every
+        other stand and in a dry run.
         """
         stand = self._microscope
         if stand is None:
             return None
-        old = list(before_the_connection(plugin, doc, stand, resume=resume))
+        old = list(
+            before_the_connection(plugin, doc, stand, resume=resume, params=params)
+        )
         since = self.places_count_from
         if plugin.name == "goto-point" and since is not None:
-            plate = doc.provider("plate")
-            if (
-                plate is not None
-                and plate.finished_utc is not None
-                and plate.finished_utc < since
-            ):
-                old.append(plate)
+            if self._is_a_mark_from_before(doc, params):
+                return MARK_PLACED_BEFORE
+            for slot in ("plate", "scan"):
+                record = doc.provider(slot)
+                # A record a killed process left has no end: its start is as old.
+                if (
+                    record is not None
+                    and (record.finished_utc or record.started_utc) < since
+                ):
+                    old.append(record)
         if not old:
             return None
-        return MEASURED_BEFORE.format(slot=old[0].provides)
+        # The one whose words unblock all of them (D74): the tool's own, else the last made
+        # after the plate, since each tool up to it is run again; the plate when it is alone.
+        worst = max(
+            old,
+            key=lambda record: (
+                record.plugin == plugin.name,
+                record.provides != "plate",
+                record.finished_utc or record.started_utc,
+            ),
+        )
+        return measured_before(
+            worst.provides, tool_title(worst.plugin), own=worst.plugin == plugin.name
+        )
+
+    def _is_a_mark_from_before(
+        self, doc: RunDocument, params: PluginParams | None
+    ) -> bool:
+        """Whether the point ``params`` name is a mark the document held when the stand was connected, and none placed since (D75).
+
+        ``write_stage`` keeps the marks, so a plate and a scan made again leave the old ones
+        in the list, and their records' times say nothing of them. A document that could not
+        be read at the connection makes every mark one from before.
+        """
+        at = (getattr(params, "x_um", None), getattr(params, "y_um", None))
+        here = [mark for mark in doc.marks if (mark.x_um, mark.y_um) == at]
+        before = self._marks_before
+        return bool(here) and (
+            before is None or all(_mark_key(mark) in before for mark in here)
+        )
 
     def halted(self) -> bool:
         """Whether the stand is halted now (a STOP not yet cleared by ``resume()``), read inside a read a Disconnect waits for.
@@ -3500,7 +3586,7 @@ class StandSession:
         if ended is None or ended.outcome != outcome:
             return GotoAnswer(asked.well, "failed", asked.estimated, outcome)
         if ended.status == "done":
-            return GotoAnswer(asked.well, "at", asked.estimated, "")
+            return GotoAnswer(asked.well, "at", asked.estimated, "", asked.shown)
         return GotoAnswer(
             asked.well, "failed", asked.estimated, ended.detail or outcome
         )
@@ -3957,9 +4043,16 @@ class StandSession:
             # Text, never the error (FM-98): a CoreError from a stand another
             # program holds, a ProfileError from a `[sample]` stand.
             return f"connect: {type(exc).__name__}: {_keeping_lines(exc)}"
+        doc, unreadable = self.document()
         with self._lock:
             closed = self._closed
             if not closed:
+                # Before the stand is held: no mark is placed on it yet.
+                self._marks_before = (
+                    frozenset(_mark_key(mark) for mark in doc.marks)
+                    if unreadable is None
+                    else None
+                )
                 self._microscope = microscope
                 # A new facade is not halted, and its light is read again.
                 self._stop_note = None
@@ -6907,6 +7000,10 @@ class StandSession:
             if dry_end is not None and position.step > dry_end:
                 return self._recipe_end(recipe, at, self._dry_run_end_line(recipe))
             step = recipe.steps[position.step]
+            if step.misplaced is not None and self._microscope is not None:
+                # timelapse §4.5.5 D73: the press after a refusal is the operator saying that
+                # the well was the right one. Before the facts, which hold the place.
+                self._microscope.restore_plate_place()
             facts = self._recipe_facts()
             if isinstance(facts, str):
                 # A run document held for longer than the retries (FM-24) reads as an empty
@@ -6945,6 +7042,17 @@ class StandSession:
                     timeline = self._recipe_event(recipe, "ended", step.key, how="done")
                     at.open = False
                     continue
+                if step.misplaced is not None and step.misplaced(facts):
+                    try:
+                        self._withdraw_the_plate(facts.document, why)
+                    except RunDocumentError as exc:
+                        # The place is withdrawn and the record is not: the refusal must
+                        # still be read, and it says what is left (FM-24, FM-98).
+                        why = (
+                            f"{why}. The registration judged wrong is still in the run "
+                            f"document: do not press Go to before the plate is registered "
+                            f"again ({_one_line(exc)})"
+                        )
                 return self._recipe_stopped(recipe, at, "failed", why)
             action = step.actions[position.action]
             name = action_name(action)
@@ -7029,6 +7137,31 @@ class StandSession:
                 if how == "failed" and isinstance(action, Run):
                     outcome = self._failed_run_words(action, outcome)
                 return self._recipe_stopped(recipe, at, how, outcome)
+
+    def _withdraw_the_plate(self, doc: RunDocument, why: str) -> None:
+        """Take the plate's place and its ``plate`` record of ``doc`` out of use: the recipe's check judged them wrong (timelapse §4.5.5 D73).
+
+        The place first: a document that cannot be written then leaves no wrong place in use.
+        The record keeps when it was measured and ends ``failed`` with ``why``, so that neither
+        the bench, nor ``goto-well``, nor a console reads its result.
+
+        Raises:
+            RunDocumentError: The document cannot be read or written.
+        """
+        if self._microscope is not None:
+            self._microscope.withdraw_plate_place()
+        record = doc.provider("plate")
+        if record is not None:
+            write_stage(
+                self._run_doc,
+                record.model_copy(
+                    update={
+                        "status": StageStatus.failed,
+                        "result": None,
+                        "error": why,
+                    }
+                ),
+            )
 
     def _recipe_needs(
         self,
@@ -7235,7 +7368,7 @@ class StandSession:
             return "refused", f"{name}: {centre}"
         return (
             "done",
-            f"{name}: {facts.wells[0]} is at ({at.x_um:.0f}, {at.y_um:.0f}) um",
+            f"{name}: {question_well(facts)} is at ({at.x_um:.0f}, {at.y_um:.0f}) um",
         )
 
     def _recipe_engage(

@@ -511,6 +511,8 @@ class Microscope:
         self._opened_utc = datetime.now(timezone.utc)
         #: Where the operator showed smc the plate on this connection (``place_plate_um``).
         self._placed_um: tuple[float, float] | None = None
+        #: That place put aside, judged wrong (``withdraw_plate_place``).
+        self._withdrawn_um: tuple[float, float] | None = None
         timeout_ms = profile.micromanager.device_timeout_ms
         if core is None:
             self.devices = []
@@ -984,7 +986,8 @@ class Microscope:
         """Keep the centre of the plate's grid of wells found on this connection, stage XY in µm (D57).
 
         In memory and nowhere else: a place written to a file would be read after a power-on
-        that moved it, and nothing would say so (#1038). It moves nothing.
+        that moved it, and nothing would say so (#1038). It moves nothing. A place put
+        aside before (``withdraw_plate_place``) is forgotten.
 
         Raises:
             ValueError: A coordinate is not a finite number.
@@ -994,6 +997,33 @@ class Microscope:
                 f"the plate's place must be two finite numbers of µm, got ({x_um}, {y_um})"
             )
         self._placed_um = (float(x_um), float(y_um))
+        self._withdrawn_um = None
+
+    def withdraw_plate_place(self) -> None:
+        """Put the place found aside: it was judged wrong, so nothing may drive from it (timelapse §4.5.5 D73).
+
+        ``plate_centre_um`` is then what the profile says, ``None`` on a stand whose XY
+        restarts. Nothing to put aside, and nothing happens.
+        """
+        if self._placed_um is not None:
+            self._withdrawn_um, self._placed_um = self._placed_um, None
+
+    def restore_plate_place(self) -> None:
+        """Give back the place ``withdraw_plate_place`` put aside: the operator says it was right (D73).
+
+        Nothing was put aside, and nothing happens.
+        """
+        if self._withdrawn_um is not None:
+            self._placed_um, self._withdrawn_um = self._withdrawn_um, None
+
+    @property
+    def plate_was_shown(self) -> bool:
+        """Whether ``plate_centre_um`` is a place found on this connection, and not the profile's (D78).
+
+        What a line that says where an estimate comes from asks: the well the operator
+        showed, or the stand's holder. No device is read.
+        """
+        return self._placed_um is not None
 
     @property
     def plate_centre_um(self) -> tuple[float, float] | None:

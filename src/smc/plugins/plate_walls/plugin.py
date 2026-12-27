@@ -167,6 +167,11 @@ _NO_WALL_HINT_CHOSEN = (
     "check that the light is on and that the plate lies where the holder puts it, or "
     "that no bubble, scratch or liquid lies at {well}'s wall"
 )
+#: The same where the operator showed smc the plate's place (timelapse §4.5.5 D78).
+_NO_WALL_HINT_SHOWN = (
+    "check that the light is on and that the well brought under the objective was the "
+    "one named, or that no bubble, scratch or liquid lies at {well}'s wall"
+)
 _NO_HOLDER = (
     "no wells given, and the profile has no [holder] plate_centre_xy_um to start from: "
     "give refs, or an expert adds the holder to the profile"
@@ -368,6 +373,7 @@ class PlateWallsPlugin:
         choosing = not params.refs
         # The stand's layout, read once (m3 §35 D7): None when it does not say.
         mirrored = microscope.profile.holder.stage_mirrored
+        shown = microscope.plate_was_shown
         estimate = (
             _holder_estimate(microscope, params, mirrored=mirrored is True)
             if choosing
@@ -449,7 +455,13 @@ class PlateWallsPlugin:
             settle_s=params.settle_ms / 1000.0,
             folder=ctx.run_dir / "plate-walls" / token if params.save_frames else None,
             folder_text=f"plate-walls/{token}" if params.save_frames else None,
-            no_wall_hint=_NO_WALL_HINT_CHOSEN if choosing else _NO_WALL_HINT,
+            no_wall_hint=(
+                _NO_WALL_HINT
+                if not choosing
+                else _NO_WALL_HINT_SHOWN
+                if shown
+                else _NO_WALL_HINT_CHOSEN
+            ),
             z=microscope.get(ZStage),
             pass_over=choosing,
         )
@@ -504,7 +516,7 @@ class PlateWallsPlugin:
         # wells chosen (m3 §33.6, FM-217).
         assumed: list[str] = [AUTOFOCUS_OFF_LINE] if off.switched else []
         if choosing:
-            assumed.append(chosen_line([f.well for f in fits]))
+            assumed.append(chosen_line([f.well for f in fits], shown=shown))
             # Said, not checked: nothing in the walk tells a plate from the same plate
             # turned by a half turn (m3 §33 D10, FM-217).
             assumed.append(orientation_line(params.orientation))
@@ -514,7 +526,11 @@ class PlateWallsPlugin:
             # fit with no residual, every row named for its mirror, whatever wells
             # were chosen (adversarial review of #1037, m3 §35 D5).
             if mirrored is None:
-                assumed.append(layout_assumed("the holder's estimate"))
+                assumed.append(
+                    layout_assumed(
+                        "the well shown" if shown else "the holder's estimate"
+                    )
+                )
             if series.passed:
                 assumed.append(
                     passed_text([(passed.well, passed.why) for passed in series.passed])

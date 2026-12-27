@@ -2,6 +2,7 @@
 
 - **Status**: design for issue #554 (2026-11-18, with the owner), built by
   #564 (§3), #565 (§2), #566 (§4), #567 (§5), #568 (§6) and #554 itself (§7);
+  the labels of a run (§2.6, §2.7) by #1076 and #1213 (2026-12-27);
   the first task is #570, its wiring #569.
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per
   issue, the collaborator's included. §7 was rewritten for two tracks
@@ -144,6 +145,7 @@ def export_dataset(
   never opened for writing.
 - **Kept and not copied**: every other stage record stays in `run.json`
   (staleness reads them), but no other file is copied; the README says so.
+  *Amended by §2.7: the user's labels and the frames they name are copied too.*
 - **Exit codes**: 0 written; 1 an I/O error while writing (the partial
   folder stays, with no manifest, and the message says how many files were
   written, and that the folder is to be removed); 2 refused.
@@ -259,6 +261,292 @@ Zipped onto the lab's share (the owner names the folder in the guide,
 §7.6), never in the repository. The collaborator unzips it under `local/`
 in their clone (ignored by git, `.gitignore`'s `/local/`) and runs `smc
 dataset check` first. The cell model's weights travel the same way.
+
+### 2.6 The labels of a run (#1076)
+
+Fixed by #1076's plan (design session, 2026-12-27) from
+[ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md), which says why
+there is such a file and what it may not hold. It is **the contract with the
+analysis track**: a change of the format needs both leads. The tool writes it
+([m5 §42](m5-web-ui.md)); §2.7 reads it.
+
+**Measured** (2026-12-27, `main` `a61025c7`, an Apple laptop, a throwaway
+prototype of this section, clean under `ruff` and `mypy --strict`):
+
+- appending a line, the file opened each time: 0.10 ms the first time, then
+  0.03 ms; one label through the model, the filter and the append: 0.11 ms;
+- a 1412 x 1412 `uint16` frame encoded and written by `write_atomically`:
+  2.1 ms; its digest 1.2 ms; a scan frame read and digested 1.3 ms;
+- 3001 lines (0.76 MB) read and validated: 10 to 11 ms;
+- **a second choice of the fields gives old names to new places**: `route` run
+  twice on one demo run folder (a band of 800, then of 2000 µm) gave 14 fields,
+  then 5; the 5 names are in both lists, 4 of them at another place;
+- **a field's place on its own 40x frame**, on the demo stand: with the list's
+  shift, pixel (255.5, 255.5) of 512 x 512, its centre; without it, (576.6,
+  615.2), off the frame.
+
+None was measured on a stand's PC or on a share.
+
+**The file.** `<stem>.labels.jsonl` beside the run document `<stem>.json`
+(`run.labels.jsonl`): JSON lines, ASCII (`ensure_ascii`), appended and flushed,
+never rewritten. Every line has `v` (the version, 1) and `line` (its type).
+
+| `line` | Says |
+|---|---|
+| `proposal` | what smc proposed: the items with their places, what made them and with which parameters |
+| `frame` | a frame that a judgement names: its file, its digest and its geometry |
+| `field`, `cell`, `object` | a judgement: what the user made of one item |
+| `undone`, `redone` | a judgement of a field taken back, or made again: `of` is that judgement's `id` |
+| `checked` | the user declared every cell of a frame right, as shown |
+| `shown` | the user was shown this item by itself |
+
+```python
+# smc/run/labels.py (new; the standard library, pydantic and smc.run.files)
+LABELS_VERSION: Final = 1
+Point = tuple[float, float]
+
+
+class ProposedItem(
+    BaseModel
+):  # extra="forbid", frozen, allow_inf_nan=False: all of them
+    item: str  # a field's or a mark's name; a cell's index, as text
+    well: str
+    at_um: Point | None = None  # a field's or an object's centre
+    box_px: tuple[float, float, float, float] | None = (
+        None  # a cell's: row0, col0, row1, col1
+    )
+    label: str | None = None  # a cell's class
+    score: float | None = None
+    measures: dict[
+        str, float
+    ] = {}  # the selector's numbers; an object's diameter_um, depth
+
+
+class Proposal(BaseModel):
+    v: Literal[1] = 1
+    line: Literal["proposal"] = "proposal"
+    id: str  # "route:<attempt>", "well-objects:<attempt>", "cells:<the frame's file>"
+    of: Literal["fields", "cells", "objects"]
+    utc: AwareDatetime  # when it was made
+    smc_version: str
+    plugin: str
+    plugin_version: str | None = None
+    params: dict[str, Any] = {}  # the plugin's, scrubbed (§2.2)
+    algorithm: str | None = None  # the selector, the detector or the model, by name
+    algorithm_params: dict[str, Any] = {}  # resolved, scrubbed
+    identity: str | None = None  # a model's
+    classes: tuple[str, ...] = ()  # a model's, in its order
+    scan: str | None = None  # the attempt of the scan it was made on
+    file: str | None = None  # cells: the frame's
+    digest: str | None = None  # cells: the frame's
+    matrix_um_per_px: Matrix | None = None  # fields: a field's own, its footprint
+    image_shape_px: tuple[int, int] | None = None  # fields
+    items: tuple[ProposedItem, ...]
+
+
+class LabelFrame(BaseModel):
+    v: Literal[1] = 1
+    line: Literal["frame"] = "frame"
+    file: str  # relative to the run folder, POSIX
+    digest: str | None  # frame_digest of its pixels; None: they could not be read
+    well: str
+    taken_utc: AwareDatetime | None = None
+    objective: str | None = None  # None: not recorded
+    channel: str | None = None
+    pixel_size_um: float  # 0: unknown
+    image_shape_px: tuple[int, int]
+    matrix_um_per_px: Matrix | None = None
+    stage_um: Point  # the readback at its centre
+    shift_um: Point | None = None  # added to a place to find it here; None: unknown
+
+
+class FieldJudgement(BaseModel):
+    v: Literal[1] = 1
+    line: Literal["field"] = "field"
+    id: str  # label_id(line, item, utc)
+    utc: AwareDatetime
+    proposal: str | None  # the proposal's id
+    item: str
+    well: str
+    file: str | None = None  # the frame it was judged on, with its digest
+    digest: str | None = None
+    verdict: Literal["deleted", "moved", "added"]
+    from_um: Point | None = None  # the shape of FieldEdit
+    to_um: Point | None = None
+    after: str | None = None
+
+
+class CellJudgement(BaseModel):  # as above down to digest, line="cell", then
+    verdict: Literal["right", "wrong-class", "not-an-object", "missed", "withdrawn"]
+    label: str | None = None  # the class now; None: not an object, or withdrawn
+    at_px: Point | None = None  # missed: row, col of the user's click
+
+
+class ObjectJudgement(BaseModel):  # as above down to digest, line="object", then
+    verdict: Literal["ticked", "unticked", "added", "removed"]
+    at_um: Point
+
+
+class Checked(BaseModel): ...  # v, line="checked", utc, proposal, file, digest
+
+
+class Shown(BaseModel): ...  # v, line="shown", utc, proposal, item
+
+
+class Undone(BaseModel): ...  # v, line="undone" | "redone", utc, of
+
+
+def labels_path(run_doc: Path) -> Path: ...
+# "field/B2_r003@<utc.isoformat()>": the same for an edit read back from the document
+def label_id(line: str, item: str, utc: datetime) -> str: ...
+def parse_labels(data: bytes) -> RunLabels: ...  # never raises
+def read_labels(path: Path) -> RunLabels: ...  # no file: no line; OSError otherwise
+```
+
+```python
+@dataclass(frozen=True, slots=True)
+class Label:
+    """One item as it reads now: what a script trains or measures on."""
+
+    of: Literal["field", "cell", "object"]
+    well: str
+    item: str
+    verdict: str
+    label: str | None  # a cell's class now
+    proposed: ProposedItem | None  # None: the user added it
+    proposal: Proposal | None
+    frame: LabelFrame | None
+    at_um: Point | None  # where it is now; for a deleted field, where it was
+    at_px: Point | None  # a missed cell's point
+    utc: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RunLabels:
+    lines: tuple[LabelLine, ...]  # in the file's order
+    problems: tuple[str, ...]  # "line 12: ...": what could not be read
+
+    def labels(self) -> tuple[Label, ...]: ...
+    def checked_frames(self) -> tuple[LabelFrame, ...]: ...
+    def counts(self) -> LabelCounts: ...
+
+
+class LabelCounts(BaseModel):
+    fields: dict[str, int]  # verdict -> labels in force
+    cells: dict[str, int]
+    objects: dict[str, int]
+    frames: int  # frames the labels in force name
+    checked: int
+    shown: int
+
+
+class LabelBook:
+    """The writer of one run document's labels."""
+
+    def __init__(self, run_doc: Path) -> None: ...
+    # "" or why not; never raises OSError
+    def write(self, *lines: LabelLine) -> str: ...
+
+
+# smc/run/files.py (additive): timelapse's _append_line, moved, for several lines at once
+def append_lines(path: Path, texts: Sequence[str]) -> None: ...
+```
+
+- **L1. Places.** Every `_um` place of an item is in **the stage frame of the
+  scan the proposal was made on** (for a field, the stops' frame, FM-207). A
+  frame says how to find a place in it: the place plus `shift_um`, against
+  `stage_um`, through `matrix_um_per_px` (`smc.plugins.geometry.pixel_of_stage`).
+  A frame of that scan has `shift_um = (0, 0)`; a 40x frame has the shift that
+  the list adds, and `None` when none was measured: unknown, never zero.
+- **L2. An item is named within its proposal**, since a second choice of the
+  fields reuses the names. The key is `(line, proposal, item)`. A mark's name is
+  never given twice in a document, so an object's key is `(line, item)`. A mark
+  that the user placed has `proposal = None`.
+- **L3. What is in force.** Of the judgements of one item, the last one that is
+  not taken back; `undone` and `redone` name a judgement, and the last of them
+  holds. An item that was added and then deleted, removed or withdrawn is no
+  label. An `undone` that names a line the file does not have is ignored.
+- **L4. Checked.** `checked` holds until a later `cell` line of that frame, the
+  rule of `OutputChecked`. On a checked frame each proposed cell that nobody
+  touched is a label `right`, at the time of the check. On any other frame it is
+  **unknown**: `labels()` does not give it.
+- **L5. What a verdict says, and does not.** What the user did, never why: a
+  deleted field may overlap another; an unticked object is not "not an object",
+  and an object that was only proposed has no label. `right` on a cell line is a
+  class that the user came back to.
+- **L6. A line that cannot be read is a problem, not an end.** It is named by its
+  number and the others are read. An append ends a torn last line first (FM-352),
+  so a crash loses the line being written and no other.
+- **L7. The version is on each line**, because a newer smc appends to an older
+  file. A line of an older version is upgraded as it is read
+  (`_UPGRADES: dict[int, Callable]`, empty in version 1; `analysis.md` §2.5), and
+  a line of a newer one is a problem that says so.
+- **L8. Once each.** `LabelBook.write` leaves out a `proposal` whose `id`, a
+  `frame` whose `(file, digest)` and a `shown` whose `(proposal, item)` the file
+  has already. It reads the file once, at its first write, and keeps the keys. The
+  lines of one call go in one append. It has its own lock, which `stop()` never
+  takes (FM-70).
+- **L9. No name, no host, no path.** `params` and `algorithm_params` are scrubbed
+  as they are written (§2.2's rule, `smc.data.scrub.scrub_value`), so that the file
+  can be copied as it is. Where a model ran (`runs_on`, `device`) is left out: it is
+  in the run document.
+
+**The words, against [`analysis.md` §2.11](analysis.md)**:
+
+| §2.11 | Here |
+|---|---|
+| `ModelOutput`: `model`, `model_identity`, `score_threshold`, `classes` | the `cells` proposal: `algorithm`, `identity`, `algorithm_params["score_threshold"]`, `classes` |
+| `file`, `digest` | the same, by the same formula |
+| `index`, `box_px`, `label`, `score` | `item`, and the proposed item's three |
+| `right`, `wrong-class` with `true_label`, `not-an-object` | the same words; the true class is `label` |
+| `MissedObject`, a box | `missed`, **a point** (`at_px`) |
+| `OutputChecked` | `checked` |
+| `judged_utc` | `utc` |
+| `reviewer`, `asked_by` | none: nobody is named and no queue asked |
+
+`index` numbers another list: here the detections of the editor's own 40x frame,
+in §2.11 those the `cells` stage kept of a scan's frame.
+
+### 2.7 The labels read, exported and listed (#1213)
+
+```python
+# smc/data/labels.py (new); smc.data exports the first three
+def load_labels(
+    run_doc: Path | str,
+) -> RunLabels: ...  # DatasetError: it is there, unreadable
+def label_image(run_dir: Path, frame: LabelFrame) -> NDArray[Any]: ...
+def label_pixel(
+    frame: LabelFrame, at_um: Point
+) -> Point | None: ...  # row, col; None: L1's unknown
+def labelled_runs(
+    folder: Path,
+) -> tuple[tuple[Path, RunLabels], ...]: ...  # sorted by path
+```
+
+- **`label_image` gives the pixels that were judged, or refuses**: a file that is
+  missing, or whose digest is not the line's (a scan resumed under the same name,
+  `analysis.md` §2.4), is a `DatasetError` that says which.
+- **The export** (§2.1) copies, after the cells file: the labels, verbatim, as
+  `run.labels.jsonl` whatever the source's name, from the bytes it parsed (the
+  tool may append meanwhile); then every frame named by a line of the labels **or
+  by the document's `cells_checks`** that is not among the scan's (#1194, item 6).
+  A label's frame that is missing never refuses the export: it is listed.
+- **The manifest** gains `labels: DatasetLabels | None` (`counts: LabelCounts`,
+  `problems: int`, `missing: tuple[str, ...]`), left out when the run has no
+  labels file. `schema_version` is 2 when it is there and 1 when not, so that a
+  dataset without labels is written as before and an older smc says of the other
+  that a newer one wrote it. `MANIFEST_SCHEMA` is 2, and 1 is read.
+- **The README** of a dataset with labels has a section *The user's corrections*:
+  the counts, L5's warning, and `load_labels`.
+- **`smc dataset labels FOLDER`** lists every `*.labels.jsonl` under the folder,
+  one row a run (its path relative to the folder, the fields, the cells, the frames
+  checked, the objects, by verdict), then the totals, and names the files with
+  lines that could not be read. Exit 0, with *no labels* said when there are none;
+  2 when `FOLDER` is not a folder.
+- **`docs/algorithms/labels.md`** is the guide, with one worked example that a test
+  runs: the crops of the cells of a demo run with their class. It says L4 and L5,
+  that a frame taken by eye may not be sharp, and that **the run is the unit to
+  split a training set by**.
 
 ## 3. The loader (#564)
 

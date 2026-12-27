@@ -211,7 +211,8 @@ this connection, and a console command, whose connection holds none, is refused 
 **What the result says.** `refs` and `walls.wells` are in the order the wells were
 measured. `walls.chosen` is `true`, and `walls.passed_over` lists the wells passed over.
 `assumed` starts, after the autofocus's line when there is one, with `wells chosen by smc
-from the holder's estimate, not centred by eye: B2, C5, B4`; then `the plate is taken to
+from the holder's estimate, not centred by eye: B2, C5, B4` (`from the well shown, ...` where the
+time-lapse recipe found the plate from a well on this connection); then `the plate is taken to
 lie not-turned, and nothing checked it: a plate lying the other way round registers as
 well, each well named for its opposite` (the next paragraph); then `passed over: B3 (no
 wall on the +X side); C2 (wall lost on the -Y side)` when a well was passed over (four

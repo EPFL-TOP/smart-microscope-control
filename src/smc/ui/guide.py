@@ -106,10 +106,12 @@ __all__ = [
     "FRAME_DARK",
     "FRAME_SATURATED",
     "GOTO_ESTIMATED",
+    "GOTO_ESTIMATED_SHOWN",
     "GOTO_NOT_DURING_LIVE",
     "GOTO_REFUSED_DURING_LIVE",
     "GOTO_ROW_AT",
     "GOTO_ROW_AT_ESTIMATE",
+    "GOTO_ROW_AT_SHOWN",
     "GOTO_ROW_GOING",
     "GOTO_UNPLACED",
     "GOTO_UNPLACED_RESTARTS",
@@ -120,13 +122,14 @@ __all__ = [
     "MAP_FIELDS_UP_TO",
     "MAP_NOT_COPIED",
     "MAP_NO_LOCKED_FRAME",
+    "MARK_PLACED_BEFORE",
     "MAX_POSITIONS",
-    "MEASURED_BEFORE",
     "MEASURE_AFTER_THE_SCAN",
     "MEASURE_NOT_IN_A_DRY_RUN",
     "MEASURE_THE_TIME",
     "MOSAIC_LISTENER_DROPPED",
     "MOSAIC_NO_PLAN",
+    "NEW_PLATE_LEAVES",
     "NOTHING_LEFT",
     "NOT_CONNECTED",
     "NO_CALIBRATION_FOR_SIDES",
@@ -270,6 +273,7 @@ __all__ = [
     "local_time",
     "map_frame",
     "map_title",
+    "measured_before",
     "needs_calibration",
     "next_slot",
     "objective_in_place_line",
@@ -445,24 +449,53 @@ GOTO_UNPLACED_RESTARTS = (
     "nothing says where the plate is: register the plate, or drive with the arrows"
 )
 
-#: Why the page runs no tool on a place measured before the stand was connected again, at a
-#: stand whose XY restarts (timelapse §4.5 D60). ``{slot}`` is what the tool reads.
-MEASURED_BEFORE = (
-    "the stand was connected again since the {slot} was measured: it may have been "
-    "switched off, and the plate's place is not known any more. Start a new plate on the "
-    "operator's tool, or register the plate again"
+
+def measured_before(slot: str, tool: str, *, own: bool) -> str:
+    """Why the page runs no tool on a place from before the stand was connected again, at a stand whose XY restarts (timelapse §4.5 D60, §4.5.5 D74).
+
+    ``slot`` is what the tool would read and ``tool`` the title of the one that made it;
+    ``own`` when that record is the tool's own, whose places it would go on with. Each case
+    names what unblocks it, and only that: a plate registered again does not make a scan from
+    before current, nor a stopped tool's places. Plain text.
+    """
+    if own:
+        return (
+            f"the stand was connected again since {tool} ran: it may have been switched "
+            "off, and the places it was given are not known any more. It cannot be "
+            "continued: start a new plate on the operator's tool, or register the plate "
+            "again and choose its places again"
+        )
+    head = (
+        f"the stand was connected again since the {slot} was measured: it may have been "
+        "switched off, and the plate's place is not known any more. "
+    )
+    if slot == "plate":
+        return f"{head}Register the plate again, or start a new plate on the operator's tool"
+    return (
+        f"{head}Register the plate again, then run again each tool after it, up to "
+        f"{tool}; or start a new plate on the operator's tool"
+    )
+
+
+#: Why no drive goes to a mark that was there before the stand was connected again, at a stand
+#: whose XY restarts, whatever was measured since (timelapse §4.5.5 D75).
+MARK_PLACED_BEFORE = (
+    "the stand was connected again since this object was marked: it may have been switched "
+    "off, and the object is not known to be there any more. Register the plate again, scan "
+    "it again and mark the object again, or start a new plate on the operator's tool"
 )
 
 
 def captured_before(names: Sequence[str]) -> str:
     """Why captures made before the stand was connected are not registered from, on a stand whose XY restarts (timelapse §4.5 D60).
 
-    ``names`` are the captures as the page says them (``the centre of A1``). Plain text.
+    ``names`` are the captures as the page says them (``the centre of A1``). *Forget* is in
+    the expert view only, so the words say where. Plain text.
     """
     return (
         f"captured before the stand was connected again: {', '.join(names)}. It may have "
         f"been switched off since, and XY then counts from another place: capture them "
-        f"again, or press Forget"
+        f"again, or turn on Expert view and press Forget there"
     )
 
 
@@ -477,6 +510,10 @@ GOTO_WALL_NEEDS_REGISTRATION = (
 #: ``str.format`` template with ``{well}``: the operator then centres it by eye.
 GOTO_ESTIMATED = (
     "going to {well}: the holder's estimate, not registered; centre it by eye"
+)
+#: The same where the operator showed smc the plate's place (timelapse §4.5.5 D78).
+GOTO_ESTIMATED_SHOWN = (
+    "going to {well}: estimated from the well shown, not registered; centre it by eye"
 )
 
 
@@ -521,6 +558,10 @@ GOTO_ROW_GOING = "Going to {well}…"
 GOTO_ROW_AT_ESTIMATE = (
     "At {well}, the holder's estimate: centre it by eye with Live and the arrows, then "
     "capture."
+)
+GOTO_ROW_AT_SHOWN = (
+    "At {well}, estimated from the well shown: centre it by eye with Live and the "
+    "arrows, then capture."
 )
 GOTO_ROW_AT = "At {well}."
 
@@ -628,6 +669,12 @@ SCAN_START_AGAIN_CONFIRM_UNCOUNTED = (
     "Start again drops the fields already taken: press again to drop them."
 )
 SCAN_HALTED = "Press Resume (top right) first: the stand is halted."
+#: What the first press of *Start a new plate* says when a tool could still go on, and starts
+#: nothing (timelapse §4.5.5 D76). ``{tool}`` is the tool's title; the 10 s are ``CONFIRM_S``.
+NEW_PLATE_LEAVES = (
+    "{tool} stopped and can go on with Try again. Press Start a new plate again within "
+    "10 s to leave it there"
+)
 SCAN_REPLACES = "Starting the scan again replaces this one ({frames} frames)."
 #: Why the scan's own *Run* (the expert view) does not start it afresh over a checkpoint the
 #: Scan screen continues: the page's words, not ``close this page first`` (D17).
@@ -1765,6 +1812,11 @@ def map_title(plate: str, pose: MapPose) -> str:
     than it is known.
     """
     corner = f", A1 at {pose.a1_corner}" if pose.a1_corner else ""
+    if pose.from_before:
+        return (
+            f"{plate}: registered before the stand was connected again{corner}: it may "
+            "have been switched off since, so the stage is not shown on it"
+        )
     if pose.kind == "registered":
         return f"{plate}: the registered plate{corner}"
     if pose.kind == "seed":
@@ -1786,12 +1838,13 @@ def map_title(plate: str, pose: MapPose) -> str:
                 "\N{MICRO SIGN}m, "
             )
         )
+        source = "the well shown" if pose.shown else "the stand's holder"
         # "declared": the estimate measured no orientation, the operator said it (FM-217).
         if pose.facing:
             # The map faces the operator: A1's corner is the stand's words, and the
             # map's own corner is no extra information (§26 D5).
             return (
-                f"{plate}: estimated from the stand's holder, not registered: "
+                f"{plate}: estimated from {source}, not registered: "
                 f"{where}declared A1 at {pose.a1_corner}"
             )
         turned = (
@@ -1800,9 +1853,14 @@ def map_title(plate: str, pose: MapPose) -> str:
             else "not turned"
         )
         return (
-            f"{plate}: estimated from the stand's holder, not registered: "
+            f"{plate}: estimated from {source}, not registered: "
             f"{where}declared {turned}, A1 at the "
             f"{_A1_MAP_CORNER[(pose.orientation, pose.mirrored)]} of this map"
+        )
+    if pose.restarts:
+        return (
+            f"{plate}: not registered, and this stand's XY restarts at each power-on: "
+            "nothing says where the plate is, so the stage is not shown on it"
         )
     return (
         f"{plate}: not registered, and this stand does not say where its plate lies: "
@@ -1847,11 +1905,12 @@ def well_under(
     """The name of the well whose outline holds the point, by ``stage_label``'s rule (m5 §30.8 D18).
 
     ``None`` when there is no position (a closed stand), when the map is *unplaced* (a name
-    would be a coincidence of the drawing), or when the point is on no well. The operator's
-    tool frames its zoom on this well, so the zoom and the cross's label name the same well:
-    one rule, read once per tick (FM-145).
+    would be a coincidence of the drawing) or its registration is from before the connection
+    of a stand whose XY restarts (timelapse §4.5.5 D78), or when the point is on no well. The
+    operator's tool frames its zoom on this well, so the zoom and the cross's label name the
+    same well: one rule, read once per tick (FM-145).
     """
-    if xy_um is None or pose.kind == "unplaced":
+    if xy_um is None or pose.kind == "unplaced" or pose.from_before:
         return None
     x_um, y_um = xy_um
     for well in wells:
@@ -3442,7 +3501,8 @@ class GotoAnswer:
     ``phase`` is ``going`` while the run goes, ``at`` once it ended ``done``, ``refused``
     when the page refused it before anything started, ``failed`` when it ended any other
     way (a failure, a STOP). ``estimated`` is whether the target was the holder's estimate
-    and not a registered plate, so that the row says to centre it by eye. ``text`` is the
+    and not a registered plate, so that the row says to centre it by eye, and ``shown``
+    whether that estimate was made from a well the operator showed. ``text`` is the
     refusal's or failure's one line, without the tool's name (``""`` for the other phases).
     It is a value, replaced whole and never edited, so that a tab reads one or the other
     (FM-151).
@@ -3452,6 +3512,7 @@ class GotoAnswer:
     phase: Literal["going", "at", "refused", "failed"]
     estimated: bool
     text: str
+    shown: bool = False
 
 
 def tool_title(plugin: str) -> str:
@@ -3569,7 +3630,9 @@ def goto_row_text(answer: GotoAnswer | None, well: str) -> str:
     if answer.phase == "going":
         return GOTO_ROW_GOING.format(well=well)
     if answer.phase == "at":
-        template = GOTO_ROW_AT_ESTIMATE if answer.estimated else GOTO_ROW_AT
+        if not answer.estimated:
+            return GOTO_ROW_AT.format(well=well)
+        template = GOTO_ROW_AT_SHOWN if answer.shown else GOTO_ROW_AT_ESTIMATE
         return template.format(well=well)
     return answer.text
 

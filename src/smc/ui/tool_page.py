@@ -165,6 +165,7 @@ from smc.ui.field_editor import PREVIOUS_LABEL as EDIT_PREVIOUS_LABEL
 from smc.ui.frames import Frame, Spot
 from smc.ui.guide import (
     CONDENSER_TITLE,
+    NEW_PLATE_LEAVES,
     RECIPE_TIMELINE_UNKNOWN,
     SCAN_HALTED,
     SET_CONDENSER,
@@ -232,7 +233,7 @@ from smc.ui.plate_page import (
     progress_imaged,
     status_line,
 )
-from smc.ui.session import _file_path
+from smc.ui.session import EngageAnswer, _file_path
 from smc.ui.shift_overlay import (
     SHIFT_APPLIED,
     SHIFT_APPLIED_NAME,
@@ -406,6 +407,15 @@ LEFT_ABOVE_MAPS_PX = (
 )
 #: The window of the stand PC: a 1280 x 800 window gave a page 620 high (m5 §17.2 D12).
 SHORT_WINDOW_PX = 620
+#: What the warning line takes above the two halves while it says something (#1169): a line of
+#: the page's font and the pane's margins around it, 27.1 px for one line, measured on the page.
+#: ``FRAME_BELOW_PX`` does not count it, since the page mostly says nothing; the frame gives it up
+#: while it does (``warning_room_px``). The server has no measure of the browser's wrapping, so a
+#: line longer than ``WARNING_CHARS_PER_LINE`` counts as two, three and so on: the stand's window
+#: is 1280 px wide, and a count one line too high only makes the frame 17 px smaller.
+WARNING_LINE_PX = 17
+WARNING_MARGIN_PX = 10
+WARNING_CHARS_PER_LINE = 150
 
 #: The maps' figure names, by which ``/ui-check`` finds the one it taps (D22).
 BIG_MAP_NAME = "smc-tool-big-map"
@@ -761,6 +771,21 @@ def _say(pane: TextPane, text: str) -> None:
     """Put ``text`` on a line made by ``_prose``, as words, and take no height while it is empty."""
     pane.object = text
     pane.visible = bool(text)
+
+
+def warning_room_px(text: str) -> int:
+    """The pixels the warning line takes above the two halves while it says ``text``, ``0`` for none (#1169).
+
+    The line keeps the text's own breaks (a ``<pre>``'s ``pre-wrap``: a connect's diagnosis is
+    several lines) and wraps the long ones, so both are counted.
+    """
+    if not text:
+        return 0
+    lines = sum(
+        max(1, math.ceil(len(line) / WARNING_CHARS_PER_LINE))
+        for line in text.split("\n")
+    )
+    return lines * WARNING_LINE_PX + WARNING_MARGIN_PX
 
 
 def _set_options(select: Any, options: tuple[tuple[str, str], ...]) -> None:
@@ -1273,6 +1298,8 @@ class ToolView:
         self.turn_notice = TurnNotice()
         self._view: PlateView | None = None
         self._seen: tuple[Any, ...] | None = None
+        # When *Start a new plate* was pressed over a tool that could go on (timelapse D76).
+        self._new_plate_armed_s: float | None = None
         self._seen_frame: int | None = None
         self._shown: ToolScreen | None = None
         #: A press on the focus screen that found Live going: Live is told to end, and the
@@ -1296,6 +1323,9 @@ class ToolView:
         #: The engage answer's number before this view's last *Lock the autofocus* press, until
         #: a newer answer is said or found locked (#1134).
         self._lock_press: int | None = None
+        #: The failed lock this view's warning line says, as ``(number, text)`` of its answer,
+        #: until a later engage locked (from any view) or another line took its place (#1169).
+        self._lock_said: tuple[int, str] | None = None
         #: Whether this view's *Connect the stand* in the middle of a recipe has not yet ended
         #: (#1177): the press that is not the recipe's, whose outcome no screen draws.
         self._connect_pressed = False
@@ -1966,6 +1996,14 @@ class ToolView:
         self.shift_applied.param.watch(
             self._guarded(lambda event: self.on_shift_applied(event.new)), "value"
         )
+        # The warning line is above both halves, and the frame's box is sized from the window:
+        # while it says something, the frame gives up its height, so that the row under it
+        # stays in the window (#1169). Every writer of the line goes through ``object``. Not
+        # ``_guarded``: the guard of a handler takes the line away, which would undo the write.
+        self.message.param.watch(
+            lambda event: self.image_view.make_room_above(warning_room_px(event.new)),
+            "object",
+        )
 
         self.plate_screen = pn.Column(
             pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
@@ -2355,7 +2393,9 @@ class ToolView:
         document also forgets the count a press keeps (``_press``).
 
         On a stand whose XY restarts the ended screen offers it too (timelapse §4.5 D62). A halted
-        stand there is resumed first: the new plate's question could not be posted.
+        stand there is resumed first: the new plate's question could not be posted. There, when
+        a stopped or failed tool could still be continued, the first press says which one and
+        starts nothing, and a second within ``CONFIRM_S`` starts the plate (§4.5.5 D76).
         """
         status, _timeline, state = self._read()
         if state.screen != "done" and not self._new_plate_offered(state):
@@ -2365,6 +2405,15 @@ class ToolView:
         if state.screen == "ended" and status.halted:
             self._warn(SCAN_HALTED)
             return
+        left = self.page.session.checkpoint_left() if state.screen == "ended" else None
+        if left is not None:
+            now = self._monotonic()
+            armed = self._new_plate_armed_s
+            if armed is None or now - armed > CONFIRM_S:
+                self._new_plate_armed_s = now
+                self._warn(NEW_PLATE_LEAVES.format(tool=tool_title(left[0])))
+                return
+        self._new_plate_armed_s = None
         self.page.new_plate()
         self.refresh()
         self._post_the_question()
@@ -5164,16 +5213,35 @@ class ToolView:
         The words are the layer's (``EngageAnswer.text``): the focus screen draws no outcome of
         the strip, so a lock that did not come read as a button that did nothing, with
         ``autofocus off`` on the strip. Only the view that pressed says it, once, and the line
-        stays until the next press that works, as every warning. Through ``_warn``, so that
+        stays until the next press that works, as every warning, or until a later engage
+        locked, from any view (``_withdraw_the_lock_line``). Through ``_warn``, so that
         the guard of a handler that ends in a tick keeps the line (FM-329).
         """
-        asked = self._lock_press
         answer = self.page.engage_answer
+        self._withdraw_the_lock_line(answer)
+        asked = self._lock_press
         if asked is None or answer is None or answer.number <= asked:
             return
         self._lock_press = None
         if not answer.reached:
             self._warn(answer.text)
+            self._lock_said = (answer.number, answer.text)
+
+    def _withdraw_the_lock_line(self, answer: EngageAnswer | None) -> None:
+        """Take away *did not lock* once a later engage locked: the bench's, or another tab's (#1169).
+
+        Decided from ``reached`` of a newer answer, never from the strip's words (FM-155). Only
+        the line this view wrote is taken: once another line, or none, is there, it is
+        forgotten. ``answer`` is ``None`` while an engage is still going, and the line stays.
+        """
+        if self._lock_said is None:
+            return
+        number, text = self._lock_said
+        if self.message.object != text:
+            self._lock_said = None
+        elif answer is not None and answer.number > number and answer.reached:
+            self._lock_said = None
+            _say(self.message, "")
 
     def _report_the_connect(self, status: PageStatus) -> None:
         """Say on the warning line how this view's *Connect* in the middle of a recipe ended, when the stand did not open (#1177).
@@ -5890,7 +5958,8 @@ class ToolView:
         the well changed, and only while it is shown (a map framed while hidden is never
         framed: the change of screen frames it).
 
-        No cross on a map that nothing placed, nor while the question is ``find-plate``
+        No cross on a map that nothing placed, or placed before the connection of a stand whose
+        XY restarts (timelapse §4.5.5 D78), nor while the question is ``find-plate``
         (timelapse §4.5), where the place still held is the last plate's: the operator would
         drive the cross onto the well drawn, and the stage is anywhere but there. Nor does the
         zoom follow the stage then: it would name a well of the last plate's place.
@@ -5911,7 +5980,10 @@ class ToolView:
         )
         well = scan_well if scan_well is not None else stage_well
         shown = self._map_of(self._shown)
-        unplaced = finding or (view is not None and view.pose.kind == "unplaced")
+        unplaced = finding or (
+            view is not None
+            and (view.pose.kind == "unplaced" or view.pose.hides_the_stage)
+        )
         for plate_map in shown:
             plate_map.draw_cross(None if unplaced else status.xy_um, label)
         if well is not None:

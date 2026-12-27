@@ -418,7 +418,8 @@ disclosure shows the `smc run` line it makes.
     refuses and the row says why. It is **disabled while anything runs, Live included**. What
     the drive came to is written **on the row of its well**, in its own words: `Going to A1…`,
     `At A1.`, `At A1, the holder's estimate: centre it by eye with Live and the arrows, then
-    capture.`, or the refusal's or the failure's one line (in the warning colour, without the
+    capture.` (`At A1, estimated from the well shown: ...` where the time-lapse recipe found the
+    plate from a well), or the refusal's or the failure's one line (in the warning colour, without the
     tool's name). A second click while a drive goes is refused and does not overwrite the
     running drive's text. The answer is about the plate, the centres and the registration it
     was sent in, and goes when one changes (a registration clears it, so that `... not
@@ -463,7 +464,8 @@ disclosure shows the `smc run` line it makes.
   restarts at each power-on** (the Zeiss, `[holder] xy_restarts_at_power_on`) it is also refused
   from centres or walls captured before the stand was connected, those a run document gave back
   included: `captured before the stand was connected again: the centre of A1, ...`. Capture them
-  again, or press *Forget*; `plate-walls` is refused in the same way. With a plate already
+  again, or turn on *Expert view* and press *Forget* there; `plate-walls` is refused in the same way.
+  The profile's own sample is known, not measured, and is never refused for its age. With a plate already
   registered it says, **under the result line**, that **registering again replaces that plate**
   and that a failed run leaves none
   (the centres captured stay: *Redo* the wrong one and register again). On a Windows PC the
@@ -1429,13 +1431,25 @@ plate was placed**, in one of four ways, because a well name read off the map is
   stage (0, 0), so the cross shows the stage and not a well`: the stand's profile has no
   `[holder]`, so the wells are drawn from the origin and name nothing about the stage.
 
+**At a stand whose XY restarts at each power-on** (the Zeiss, `[holder] xy_restarts_at_power_on`) three
+titles differ, and two of these maps draw **no cross** and name no well under the stage:
+
+- `24-well: estimated from the well shown, not registered: ...` where the time-lapse recipe found the
+  plate from a well on this connection: the drive, its row and the records say `the well shown` too;
+- `24-well: not registered, and this stand's XY restarts at each power-on: nothing says where the plate
+  is, so the stage is not shown on it`;
+- `24-well: registered before the stand was connected again, A1 at the back left: it may have been
+  switched off since, so the stage is not shown on it`: *Go to* is refused on it until the plate is
+  registered again.
+
 **The estimate is drawn, and only a drive acts on it.** It fills no slot of the run document,
 no tool reads it, and a capture never takes its well from the cross (*Capture centre of B3*
 records the well you clicked). A **drive click on an estimated map** runs `goto-well` to the
 well's **centre** where the holder puts the page's plate, turned as *Plate lies* says; beside
 the *Drive* toggle the page says `going to B3: the holder's estimate, not registered; centre
-it by eye`, then the run's end, whose first `assumed` line is `target estimated from the
-stand's holder, not registered: ...`. Centre the well by eye before you capture it. What the
+it by eye` (`going to B3: estimated from the well shown, ...` where the recipe found the plate), then
+the run's end, whose first `assumed` line is `target estimated from the stand's holder, not
+registered: ...` (or `from the well shown`). Centre the well by eye before you capture it. What the
 page refuses before anything moves, beside the toggle too:
 
 - on an *unplaced* map (no `[holder]`): `the plate is not registered, and this stand's

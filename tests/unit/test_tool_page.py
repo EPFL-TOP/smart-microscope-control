@@ -72,6 +72,7 @@ from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     NisExportResult,
     ObjectiveShiftResult,
+    PlateResult,
     RoutePosition,
     RouteResult,
     ScanFrame,
@@ -123,6 +124,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.field_editor import SAVE_LABEL
 from smc.ui.frames import Frame
 from smc.ui.guide import (
+    NEW_PLATE_LEAVES,
     RECIPE_CHOICE_FOLLOWS,
     RUN_THE_RECIPE,
     SCAN_HALTED,
@@ -249,6 +251,7 @@ from smc.ui.tool_page import (
     shows_the_arrows,
     shows_the_hint,
     shows_the_lock,
+    warning_room_px,
 )
 from smc.ui.well_choice import CHOICE_LAYERS
 from smc.ui.well_mosaic import (
@@ -2666,7 +2669,7 @@ def test_the_maps_and_the_images_box_are_sized_by_the_constants_the_test_above_p
     assert view.well_map.figure.height == WELL_MAP_PX
     assert view.big_map.figure.height == BIG_MAP_PX
     stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
-    assert f"height: calc(100vh - {FRAME_BELOW_PX}px) !important" in stylesheet
+    assert f"height: calc(100vh - {FRAME_BELOW_PX}px - var(" in stylesheet
     assert f"min-height: {FRAME_MIN_PX}px" in stylesheet
 
 
@@ -3488,6 +3491,123 @@ def test_a_new_run_document_forgets_the_lock_press(
     view.tick()
 
     assert view.message.object == ""
+
+
+# --- the warning line takes its height from the frame, and a lock made elsewhere (#1169) ---
+
+
+def room_above(view: ToolView) -> str:
+    """What the image's root tells its box the lines above it take."""
+    return dict(view.image_view.panel().styles or {}).get("--smc-image-above", "0px")
+
+
+@pytest.mark.parametrize(
+    ("text", "px"),
+    [
+        ("", 0),
+        (NOT_LOCKED, 27),
+        ("a\nb\nc", 61),
+        ("a\n\nb", 61),
+        ("x" * 150, 27),
+        ("x" * 151, 44),
+        ("x" * 150 + "\n" + "y" * 301, 78),
+    ],
+)
+def test_the_warning_lines_room_counts_its_lines(text: str, px: int) -> None:
+    assert warning_room_px(text) == px
+
+
+def test_the_frame_gives_up_the_warning_lines_height_while_it_is_shown(
+    lock_page: PlatePage,
+) -> None:
+    # #1169: the line pushed the *Live*, Z and *Lock the autofocus* row under the window.
+    view = at_the_lock(lock_page, refused=1)
+    assert room_above(view) == "0px"
+
+    press_lock(view)
+    assert view.message.object == NOT_LOCKED
+    assert room_above(view) == f"{warning_room_px(NOT_LOCKED)}px"
+    view.tick()
+    assert room_above(view) == "27px"
+
+    # A press that works takes the line away, and the frame has its room back.
+    view.resume_button.clicks += 1
+    assert view.message.object == ""
+    assert room_above(view) == "0px"
+
+
+@pytest.mark.parametrize("elsewhere", ["another-tab", "bench"])
+def test_a_lock_made_elsewhere_withdraws_the_line_that_said_it_did_not_come(
+    lock_page: PlatePage, elsewhere: str
+) -> None:
+    view = at_the_lock(lock_page, refused=1)
+    other = shown(lock_page)
+    press_lock(view)
+    assert view.message.object == NOT_LOCKED
+
+    if elsewhere == "another-tab":
+        other.lock_button.clicks += 1
+    else:
+        lock_page.autofocus(True)
+    assert lock_page.join(WAIT_S)
+    assert lock_page.session._stand().require(Autofocus).is_locked()
+    view.tick()
+
+    assert view.message.object == ""
+    assert not view.message.visible
+    assert room_above(view) == "0px"
+
+
+def test_a_lock_that_does_not_come_elsewhere_either_leaves_the_line(
+    lock_page: PlatePage,
+) -> None:
+    view = at_the_lock(lock_page, refused=2)
+    press_lock(view)
+
+    lock_page.autofocus(True)
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == NOT_LOCKED
+
+
+def test_the_line_stays_while_a_lock_made_elsewhere_is_still_going(
+    lock_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = at_the_lock(lock_page, refused=1)
+    press_lock(view)
+    entered, release = held_engage(lock_page, monkeypatch)
+    lock_page.autofocus(True)
+    try:
+        assert entered.wait(WAIT_S)
+        view.tick()
+        assert view.message.object == NOT_LOCKED
+    finally:
+        release.set()
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == ""
+
+
+def test_a_lock_made_elsewhere_leaves_another_warning_alone(
+    lock_page: PlatePage,
+) -> None:
+    view = at_the_lock(lock_page, refused=1)
+    press_lock(view)
+    lock_page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view.lock_button.clicks += 1
+    assert view.message.object == "slow is running"
+    view.tick()
+    Slow.release.set()
+    assert lock_page.join(WAIT_S)
+
+    lock_page.autofocus(True)
+    assert lock_page.join(WAIT_S)
+    view.tick()
+
+    assert view.message.object == "slow is running"
 
 
 def test_stop_halts_the_stand_and_resume_clears_it_from_the_tools_own_buttons(
@@ -8716,7 +8836,7 @@ def test_pressing_the_shift_draws_the_overlay_and_the_fields_come_back_redrawn(
     # stay in the stand's 620 px window (measured by /ui-check, m5 §37 D9).
     assert _room(view)
     stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
-    assert f"calc(100vh - {FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX}px)" in stylesheet
+    assert f"calc(100vh - {FRAME_BELOW_PX + SHIFT_ROOM_BELOW_PX}px - var(" in stylesheet
     # The right half is the shift's: its own select and toggle in place of the fields' (D1).
     assert view.shift_edge.visible
     assert view.shift_applied.visible
@@ -10114,7 +10234,7 @@ def test_the_editors_map_follows_the_window_between_its_two_heights(
 
     root = view.edit_map.panel()
     stylesheet = "".join(str(s) for s in root.stylesheets)
-    assert "height: calc(100vh - 460px) !important" in stylesheet
+    assert "height: calc(100vh - 460px - var(" in stylesheet
     assert "min-height: 150px" in stylesheet
     assert "max-height: 340px" in stylesheet
     assert "smc-image-fit" in root.css_classes
@@ -12169,3 +12289,184 @@ def test_no_turn_is_told_from_a_document_that_cannot_be_read(
     update(view)
 
     assert [turn[1] for turn in written] == ["smc: stopped"]
+
+
+# --- a second click before a tool that can go on is left (timelapse §4.5.5 D76, #1202) -----------
+
+
+def _stopped_lapse(page: PlatePage, **changes: Any) -> None:
+    """A time-lapse stopped with a checkpoint, and its step ended: *Try again* continues it."""
+    then = datetime.now(timezone.utc)
+    record = StageRecord(
+        plugin="timelapse",
+        provides="timelapse",
+        attempt="t1",
+        status=StageStatus.stopped,
+        started_utc=then,
+        finished_utc=then,
+        profile=page.session.profile.microscope.name,
+        dry_run=False,
+        smc_version="0",
+        params={},
+        checkpoint={"at": 1},
+    )
+    write_stage(page.run_doc, record.model_copy(update=changes))
+    last = LAPSE_KEYS[-1]
+    reach_lapse(page, last)
+    stamp_lapse(page, "started", last)
+    stamp_lapse(page, "ended", last, how="stopped", text="stopped")
+
+
+LEAVES_THE_LAPSE = (
+    "Time-lapse stopped and can go on with Try again. Press Start a new plate again within "
+    "10 s to leave it there"
+)
+
+
+def test_a_new_plate_over_a_tool_that_can_go_on_asks_twice(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    view = shown(page)
+    clock = [100.0]
+    view._monotonic = lambda: clock[0]
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    old = page.run_doc
+    written = old.read_bytes()
+
+    view.ended_new_plate_button.clicks += 1
+
+    assert page.run_doc == old
+    assert old.read_bytes() == written
+    assert view.message.object == LEAVES_THE_LAPSE
+    assert view.message.object == NEW_PLATE_LEAVES.format(tool="Time-lapse")
+
+    clock[0] += 10.0
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+    assert page.run_doc != old
+    assert old.read_bytes() == written
+
+
+def test_the_second_click_after_ten_seconds_asks_again(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    view = shown(page)
+    clock = [100.0]
+    view._monotonic = lambda: clock[0]
+    old = page.run_doc
+    view.ended_new_plate_button.clicks += 1
+
+    clock[0] += 10.1
+    view.ended_new_plate_button.clicks += 1
+    assert page.run_doc == old
+    assert view.message.object == LEAVES_THE_LAPSE
+
+    clock[0] += 1.0  # armed again by the late click
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+    assert page.run_doc != old
+
+
+@pytest.mark.parametrize("case", ["lost", "no-checkpoint", "done"])
+def test_a_lost_place_or_nothing_to_go_on_with_asks_once(
+    zeiss_page: PlatePage, fixed_day: date, case: str
+) -> None:
+    # A place lost is the way out of a stand that may have been switched off: its checkpoint is
+    # of the frame before. No checkpoint, or a tool that ended, leaves nothing behind.
+    page = zeiss_page
+    changes: dict[str, Any] = {
+        "lost": {},
+        "no-checkpoint": {"checkpoint": None},
+        "done": {"status": StageStatus.done},
+    }[case]
+    if case != "lost":
+        connect(page)
+    _stopped_lapse(page, **changes)
+    if case == "lost":
+        connect(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert (view.ended_title.object == PLACE_LOST_TITLE) == (case == "lost")
+    old = page.run_doc
+
+    view.ended_new_plate_button.clicks += 1
+    assert page.join(WAIT_S)
+
+    assert page.run_doc != old
+
+
+def test_the_done_screens_new_plate_asks_once_whatever_was_left(
+    zeiss_page: PlatePage, fixed_day: date
+) -> None:
+    # D76: the recipe ended, so there is no *Try again* to go on with.
+    page = zeiss_page
+    connect(page)
+    _stopped_lapse(page)
+    finish_lapse(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+    old = page.run_doc
+
+    view.on_new_plate()
+    assert page.join(WAIT_S)
+
+    assert page.run_doc != old
+
+
+def test_the_tool_draws_no_cross_on_a_plate_registered_before_the_connection(
+    zeiss_page: PlatePage,
+) -> None:
+    page = zeiss_page
+    page.choose_plate("24-well")
+    result = PlateResult.model_validate(
+        {
+            "plate": "24-well",
+            "a1_center_xy_um": (0.0, 0.0),
+            "rotation_deg": 0.0,
+            "method": "wall-images",
+            "residual_um": 0.02,
+            "scale_error": 0.0,
+            "n_refs": 2,
+            "refs": [
+                {"well": "A1", "x_um": 0.0, "y_um": 0.0},
+                {"well": "D6", "x_um": 95_000.0, "y_um": -57_000.0},
+            ],
+            "objective": TEN,
+        }
+    )
+    connect(page)
+
+    def cross(finished: datetime) -> list[float]:
+        record = StageRecord(
+            plugin="plate-walls",
+            provides="plate",
+            attempt=f"p-{finished.isoformat()}",
+            status=StageStatus.done,
+            started_utc=finished,
+            finished_utc=finished,
+            profile=page.session.profile.microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=result.model_dump(mode="json"),
+        )
+        write_stage(page.run_doc, record)
+        view = shown(page)
+        update(view)
+        assert page.view().pose.kind == "registered"
+        return list(view.big_map.stage_source.data["x"]) or list(
+            view.plate_map.stage_source.data["x"]
+        )
+
+    now = datetime.now(timezone.utc)
+    assert cross(now) == [0.0]
+    assert cross(now - timedelta(hours=1)) == []
