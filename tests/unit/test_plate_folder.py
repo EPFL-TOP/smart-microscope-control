@@ -45,6 +45,9 @@ from smc.ui.plate_folder import (
 )
 from smc.ui.tool import LABEL_PLATE_ON
 
+# No verdict here rests on the machine's disk: 1 TB free (#1199).
+pytestmark = pytest.mark.usefixtures("a_disk_with_1_tb_free")
+
 BASIS = FrameBasis("Nikon 10X S Fluor", 1.0, (512, 512))
 TI2_BASIS = FrameBasis("Nikon 10X", 1.12447, (1200, 1200))
 _Usage = namedtuple("_Usage", "total used free")
@@ -573,10 +576,11 @@ def test_the_answers_check_refuses_a_folder_that_became_unwritable_or_vanished(
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(module.tempfile, "TemporaryFile", refuse)
-    with pytest.raises(PlateFolderError, match="cannot be written to"):
-        check_open_folder(folder, max_path=None, estimate=None)
-    monkeypatch.undo()
+    # A context, not ``monkeypatch.undo()``: that would undo the module's disk too (#1199).
+    with monkeypatch.context() as unwritable:
+        unwritable.setattr(module.tempfile, "TemporaryFile", refuse)
+        with pytest.raises(PlateFolderError, match="cannot be written to"):
+            check_open_folder(folder, max_path=None, estimate=None)
 
     gone = tmp_path / "a" / "b"
     with pytest.raises(PlateFolderError) as error:

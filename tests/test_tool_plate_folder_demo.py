@@ -56,7 +56,11 @@ from test_tool_demo import (
     _tap,
 )
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+]
 
 
 @pytest.fixture(autouse=True)

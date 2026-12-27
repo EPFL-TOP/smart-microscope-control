@@ -57,7 +57,11 @@ from smc.ui.tool_page import (
 )
 from smc.ui.well_choice import CHOICE_LAYERS
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+]
 
 #: The walks' autouse fixture, the dark cells and the glass: imported above, so that it applies
 #: here too, and the walks of the editor and of the cells import it from this module.

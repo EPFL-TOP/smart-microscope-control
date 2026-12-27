@@ -50,6 +50,9 @@ from test_recipe_ten_x_end_demo import (
     stand_in,
 )
 
+# No verdict here rests on the machine's disk: 1 TB free (#1199).
+pytestmark = pytest.mark.usefixtures("a_disk_with_1_tb_free")
+
 __all__ = ["_a_sample_the_survey_reads", "make_view", "stand_in"]
 
 KEYS = [step.key for step in PLATE_TO_NIS.steps]

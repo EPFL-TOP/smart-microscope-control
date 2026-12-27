@@ -265,6 +265,8 @@ pytestmark = [
     ),
     # A failure a handler swallowed fails the test that did not expect it (#277).
     pytest.mark.usefixtures("handler_failures"),
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
 ]
 
 WAIT_S = 10.0

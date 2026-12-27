@@ -35,7 +35,11 @@ from smc.testing import DarkCellsDetector, FakeModelServer, ServedCall, stub_mod
 from smc.ui.field_cells import NO_CLASSES, FieldCells
 from smc.ui.tool_page import ToolView
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+]
 
 __all__ = ["_a_sample_the_survey_reads", "make_view"]
 

@@ -71,7 +71,11 @@ from smc.ui.plate_page import plate_drawing
 from smc.ui.tool import LABEL_TRY_AGAIN
 from smc.ui.tool_page import ToolView
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+]
 
 DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
 DARK_SCRIPT = (

@@ -33,7 +33,11 @@ from smc.ui.plate_page import PlatePageView
 from smc.ui.tool_page import ToolView
 from test_tool_demo import WAIT_S, _keep_calibrations, _open, _press, _tap
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # No verdict here rests on the machine's disk: 1 TB free (#1199).
+    pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+]
 
 DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
 TEN = "Nikon 10X S Fluor"
