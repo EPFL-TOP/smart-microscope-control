@@ -272,6 +272,8 @@ def _the_click_lands_on_xy_then_is_refused_once_z_moved(
     assert "Jogs with the Z buttons stay allowed" in outcome
     assert "smc z jog" not in outcome
     assert _where(stand) == before
+    # #1172: nothing moved, so the mark never reached is not the current one (timelapse D79).
+    assert page.current_mark() == first.name
 
 
 # --- (1) all four on: the shipped stand ---------------------------------------------------------

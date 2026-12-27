@@ -467,7 +467,11 @@ ticked: the time-lapse images them in this order`).
 - **Next** and **Previous** take the stage to the next or the previous object in the sheet's order
   from the one last visited (the first, when none was), and the well's mosaic follows; at the
   ends the page says `B2_6 is the last one` and moves nothing (the buttons do not wrap). With no
-  object at all they say `no object to go to yet: click the mosaic to add one`.
+  object at all they say `no object to go to yet: click the mosaic to add one`. A visit that
+  moved nothing (a limit or the frame of Z refused it, the autofocus stayed on, STOP came before
+  the move) leaves the current object as it was, so *Next* goes to the same one again; the way
+  past a mark refused each time is the *Go to* of the card after it. A visit that stopped or
+  failed after the stage had moved keeps the new one, since the stage is over it or on the way.
 
 **The keys.** The list can be reviewed at the keyboard. The letters are read without their case,
 and a held key is read once:
