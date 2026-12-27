@@ -163,6 +163,7 @@ def before_the_connection(
     microscope: Microscope,
     *,
     resume: bool = False,
+    params: PluginParams | None = None,
 ) -> tuple[StageRecord, ...]:
     """The records ``plugin`` would read whose places in XY are from before ``microscope`` was opened (timelapse §4.5 D60).
 
@@ -175,6 +176,12 @@ def before_the_connection(
     A ``resume`` goes on from the plugin's own record too: ``timelapse`` reads no slot, its
     positions are in its parameters and its checkpoint, and it would drive to them. A record a
     killed process left has no end, so its start is what is compared.
+
+    So does a run afresh whose ``params`` hold the very places of that record (timelapse §4.5.5
+    D75): a plugin names the parameters that hold places in its class attribute ``places_in``
+    (read with ``getattr``, as ``reuses_from`` is). Places typed from a note, equal to no
+    record, carry no date and are not judged. A name that is no field of ``params`` raises
+    ``AttributeError``: a typo would switch the guard off without a word.
     """
     if (
         not microscope.profile.holder.xy_restarts_at_power_on
@@ -201,15 +208,30 @@ def before_the_connection(
         ):
             continue
         found.append(record)
-    own = doc.stages.get(plugin.name) if resume else None
+    own = doc.stages.get(plugin.name)
     if (
         own is not None
+        and (resume or _same_places(plugin, own, params))
         and XYStage in plugin.requires
         and own.provides not in NOT_A_PLACE
         and (own.finished_utc or own.started_utc) < microscope.opened_utc
     ):
         found.append(own)
     return tuple(found)
+
+
+def _same_places(
+    plugin: Plugin[Any, Any], record: StageRecord, params: PluginParams | None
+) -> bool:
+    """Whether a parameter of ``plugin``'s ``places_in`` holds the places ``record`` was run with (D75); one that holds none is no match."""
+    if params is None:
+        return False
+    names = tuple(getattr(plugin, "places_in", ()))
+    given = {name: getattr(params, name) for name in names}
+    dumped = params.model_dump(mode="json", include=set(names))
+    return any(
+        bool(given[name]) and dumped[name] == record.params.get(name) for name in names
+    )
 
 
 def check_run_doc(
@@ -387,16 +409,21 @@ def run_plugin(
     dry_run = microscope.dry_run
     doc = RunDocument.load_or_new(run_doc)
     check_ready(plugin, doc, params, profile=profile, dry_run=dry_run, resume=resume)
-    for old in before_the_connection(plugin, doc, microscope, resume=resume):
+    for old in before_the_connection(
+        plugin, doc, microscope, resume=resume, params=params
+    ):
         log.warning(
             "%s uses %s, which %s measured at %s, before this connection: this stand's XY "
             "restarts at each power-on, so if it was switched off since, every position in "
-            "it is wrong; run %s again then",
+            "it is wrong; %s then",
             plugin.name,
             old.provides,
             old.plugin,
             f"{old.finished_utc or old.started_utc:%Y-%m-%d %H:%M:%S} UTC",
-            old.plugin,
+            # Its own places are not made right by running it again.
+            "register the plate and choose its places again"
+            if old.plugin == plugin.name
+            else f"run {old.plugin} again",
         )
     check_run_doc(plugin, params, run_doc)
     _require(plugin, microscope)

@@ -163,6 +163,8 @@ class TimelapsePlugin:
     provides = "timelapse"
     reads: tuple[str, ...] = ()
     reads_optional: tuple[str, ...] = ("camera-calibration",)
+    #: The parameter that holds places in stage XY (``runner.before_the_connection``).
+    places_in: tuple[str, ...] = ("positions",)
 
     def run(
         self,

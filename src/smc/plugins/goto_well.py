@@ -230,16 +230,15 @@ class GotoWellPlugin:
                 # registration; an estimate's well can be off by more than a wall.
                 raise PluginRunError(
                     _NAME,
-                    "unless_inside needs a registered plate: the holder's estimate can "
-                    "be a few hundred µm off",
+                    f"unless_inside needs a registered plate: {_can_be_off(microscope)}",
                 )
             estimate = _estimate_target(microscope, params, ctx)
             ctx.logger.warning(
-                "%s: driving to %s of the %s estimated from the stand's holder, not "
-                "registered",
+                "%s: driving to %s of the %s estimated from %s, not registered",
                 _NAME,
                 estimate.well,
                 params.plate,
+                _source(microscope),
             )
             ctx.raise_if_stopped()
             switched_off = switch_off_before_move(microscope, ctx, estimate.well)
@@ -418,6 +417,18 @@ def _one_line(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
 
 
+def _source(microscope: Microscope) -> str:
+    """Where the plate's place comes from, in words: the well the operator showed on this connection, or the holder (timelapse §4.5.5 D78)."""
+    return "the well shown" if microscope.plate_was_shown else "the stand's holder"
+
+
+def _can_be_off(microscope: Microscope) -> str:
+    """How far an estimate can be off, for a refusal: a well is shown by eye, a holder was measured."""
+    if microscope.plate_was_shown:
+        return "the estimate from the well shown can be a few mm off"
+    return "the holder's estimate can be a few hundred µm off"
+
+
 class _Estimate(NamedTuple):
     """Where the holder's estimate puts a well, and what the record says about it."""
 
@@ -449,8 +460,12 @@ def _estimate_target(
         raise UpstreamError(
             _NAME,
             "plate",
-            f"{why}; or give plate=<a useq plate name> to drive to the estimate of "
-            f"the profile's [holder]",
+            f"{why}; or give plate=<a useq plate name> to drive to the estimate "
+            + (
+                "from the well shown"
+                if microscope.plate_was_shown
+                else "of the profile's [holder]"
+            ),
         )
     centre = microscope.plate_centre_um
     if centre is None and microscope.profile.holder.xy_restarts_at_power_on:
@@ -473,8 +488,8 @@ def _estimate_target(
     if params.side != "centre":
         raise PluginRunError(
             _NAME,
-            "a wall is reached through a registered plate: the holder's estimate can "
-            "be a few hundred µm off; go to the centre, and register the plate",
+            f"a wall is reached through a registered plate: {_can_be_off(microscope)}; "
+            f"go to the centre, and register the plate",
         )
     problem = ""
     geometry = None
@@ -494,15 +509,20 @@ def _estimate_target(
     if geometry is None:
         # Raised outside the handlers: nothing here keeps useq's error (FM-98).
         raise PluginRunError(_NAME, problem)
+    estimate = (
+        "the estimate from the well shown"
+        if microscope.plate_was_shown
+        else "the holder's estimate"
+    )
     assumed: tuple[str, ...] = (
-        f"target estimated from the stand's holder, not registered: the "
+        f"target estimated from {_source(microscope)}, not registered: the "
         f"{params.plate} centred at stage ({centre[0]:.0f}, {centre[1]:.0f}) µm, "
         f"{_ORIENTATION_WORDS[params.orientation]}",
         f"plate not read: {why}",
-        "no objective offset applied: the holder's estimate names no objective",
+        f"no objective offset applied: {estimate} names no objective",
     )
     if mirrored is None:
         # A stand that does not say its layout: every row but the middle may be
         # on the wrong side of the holder, and the record says so (FM-165).
-        assumed = (*assumed, layout_assumed("the holder's estimate"))
+        assumed = (*assumed, layout_assumed(estimate))
     return _Estimate(geometry.well, geometry.center_um, objective, assumed)
