@@ -6,10 +6,68 @@ package at all. These tests read the files that say which release CI installs, w
 the bound, and which platforms are type-checked.
 """
 
+import sys
+from fnmatch import fnmatch
 from pathlib import Path
+
+import pytest
+import yaml  # PyYAML, which `pre-commit` of the dev extra brings
+from packaging.requirements import Requirement
+from packaging.version import Version
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
+DEPENDABOT = ROOT / ".github" / "dependabot.yml"
+# The two tools whose new release can fail a run of unchanged code.
+CHECKERS = ("ruff", "mypy")
+
+
+def _dev_requirements() -> dict[str, Requirement]:
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lines = data["project"]["optional-dependencies"]["dev"]
+    return {r.name: r for r in map(Requirement, lines)}
+
+
+@pytest.mark.parametrize("tool", CHECKERS)
+def test_ruff_and_mypy_have_a_floor_and_a_bound_that_leaves_the_next_release_out(
+    tool,
+) -> None:
+    specifiers = {
+        s.operator: Version(s.version) for s in _dev_requirements()[tool].specifier
+    }
+
+    assert set(specifiers) == {">=", "<"}, specifiers
+    assert specifiers[">="] < specifiers["<"]
+    # A bound that names a minor (`<2.6`), not a major (`<3`): the release that turned
+    # `main` red was a minor one (mypy 2.5.0, #1061), and ruff is still 0.x.
+    assert len(specifiers["<"].release) >= 2, specifiers["<"]
+
+
+def test_dependabot_raises_each_bound_in_a_pull_request_of_its_own() -> None:
+    # A bound nobody raises keeps CI on an old tool for good. Outside the monthly group,
+    # each new release is a pull request whose run shows its findings before `main` meets
+    # them, and holds back no other update.
+    config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+    (pip,) = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
+
+    ignored = {rule["dependency-name"] for rule in pip.get("ignore", [])}
+    assert not ignored.intersection(CHECKERS)
+    assert pip.get("allow") is None  # an allow list would leave them out
+    groups = pip["groups"]
+    assert groups  # positive control: there is a group to stay out of
+    for name, group in groups.items():
+        matched = [
+            tool
+            for tool in CHECKERS
+            if any(fnmatch(tool, p) for p in group.get("patterns", ["*"]))
+            and not any(fnmatch(tool, p) for p in group.get("exclude-patterns", []))
+        ]
+        assert matched == [], name
 
 
 def _lint_job(text: str) -> str:
