@@ -1485,14 +1485,16 @@ class PlatePageView:
 - **The region** is ADR-0006's *Connect*: a row **above** the strip, made of
   `Connect`, `Disconnect` and `connection_text`.
 - `connection_text` depends on the state:
-  - closed: `<stand> is not connected: Connect opens it, and the controls that
-    need the stand are disabled until then`;
+  - closed, after a Connect or a Disconnect that failed: `<stand> is not
+    connected, and the controls that need the stand are disabled until it is`
+    (it does not say that Connect opens it: after a login that did not return
+    the process cannot log in again, and the outcome says what to do, #1177);
   - connected: `Disconnect releases <stand> for another program (NIS-Elements,
     ZEN)`;
   - while the `connect` activity goes (`status.running == "connect"`):
     `connecting <stand>…`, and while `disconnect` goes: `disconnecting
-    <stand>…`. On a slow stand the row would otherwise say `Connect opens it`
-    beside a greyed-out button, and the page would look stuck (#305);
+    <stand>…`. On a slow stand the row would otherwise say nothing new beside a
+    greyed-out button, and the page would look stuck (#305);
   - in every case, then ` (dry run)` when it is a dry run.
 
   This one line is the reason for every control that needs the stand.
@@ -11921,7 +11923,9 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
   is `page.run_recipe()`: the recipe's own `Connect` connects, an answer is stamped at the press (§28 D7), and
   `Try again` resumes the step from its first action that is not an `Ask` (§28 D6), a scan from its checkpoint.
   Another activity running disables it with the line `<name> is running`, except Live on `focus` (D6). The
-  handler reads the state again on the server before it acts (FM-169).
+  handler reads the state again on the server before it acts (FM-169). A closed stand in the middle of the
+  recipe (a restart) is opened by `page.connect()` and answers nothing; no screen draws an activity's
+  outcome, so the view says how a Connect that failed ended on the warning line, line for line (#1177).
 - **D6. The tool ends Live for the operator.** A press on `focus` while Live goes calls `page.live(False)`,
   shows `Ending Live, then going on`, and the view runs the recipe at the first tick at which
   `status().running` is `None`, once (a second press while it waits does nothing more). The asks lose "end
