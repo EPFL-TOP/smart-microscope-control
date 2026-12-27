@@ -1130,6 +1130,7 @@ Fixed by `/plan 1153` (2026-12-23). **Merging this section is the owner's choice
   (so that *Try again* measures) and `failed_words` that add `the well you brought under the objective must be
   {well}` to the plugin's; on every other stand the check and the words are today's. Accepted: a bubble at a
   corner whose spare is on another edge is refused too.
+  **Amended by D73** (#1202): the refusal also withdraws the place and the `plate` record.
 - **D60. What was measured before this connection is not used as current**, on a stand with D56's key, in a real
   run on a held stand:
   - **the recipe**: a press on a timeline whose `find-plate` ended `done` before `Microscope.opened_utc` is
@@ -1141,6 +1142,7 @@ Fixed by `/plan 1153` (2026-12-23). **Merging this section is the owner's choice
     `opened_utc`, and `goto-point` when the document's `plate` record is;
   - **the console**: each command is a connection of its own, so a refusal would forbid `smc run` twice in a row.
     The runner logs a WARNING that names the record, its time and the stand's rule, and goes on.
+  **Kept as written for January, its words and its reach amended by D74 and D75** (#1202).
 - **D61. The need.** `PLATE_PLACE = Need("plate-place", False, LACK_HOLDER_CENTRE)` replaces `HOLDER_CENTRE` in
   this recipe: met by a centre, or by D56's key. `StandSide` gains `xy_restarts: bool = False`. `PLATE_TO_NIS`
   keeps `HOLDER_CENTRE` and has no `find-plate`; on such a stand its lack reads `no position of the plate holder:
@@ -1151,6 +1153,7 @@ Fixed by `/plan 1153` (2026-12-23). **Merging this section is the owner's choice
   and `back` (at the Zeiss *Right* is +X and *Back* is -Y); a stand that does not say its sides shows `X -`, `X +`,
   `Y -`, `Y +`. Each is `PlatePage.jog_xy`, with the layer's jog limit. *Start a new plate* is offered, beside the
   one button, on the `ended` screen of a stand with D56's key, and in place of it when the place is lost (D60).
+  **Amended by D76** (#1202): a second click when a stopped tool could be continued.
 - **D63. Version 4**, fifteen steps. On a stand that keeps its origin the turns, asks, plugins and their order are
   version 3's, and `find-plate` is stamped `done`, `not needed`.
 
@@ -1168,6 +1171,65 @@ No detection of a power-on, no origin given to the stage and no read of `GetMeas
 stand); no `find-plate` in `PLATE_TO_NIS`; no XY soft limits at the Zeiss: `plate-walls` still walks to the far
 corners with no travel checked, and its record says so. A stage moved by hand at power-on, or a plate moved on the
 stage after the registration, is not seen.
+
+#### 4.5.5 After a reconnection or a new plate, amended (#1202)
+
+Fixed by `/plan 1202` (2026-12-27). **Merging this section is the owner's answer to D59, D60 and D62**, as the Point
+of 2026-12-27 proposed them; the option not taken is under each.
+
+Measured on `demo-zeiss-rough` at `ca6a601b`, D73 with a throwaway prototype of it:
+
+- After D59's refusal (B2 shown, A2 named), with the place and the record withdrawn, the bench's *Go to* B2 is
+  refused with `GOTO_UNPLACED_RESTARTS`, and *Try again* measures the walls again from the place given back, a new
+  attempt with no new question. The other eight walks of that module pass unchanged.
+- The question named B2, the selection was changed to C3 before *go on*: smc recorded `C3 is at` B2's place, one
+  row and one column wrong.
+- With marks from before a reconnection and a `plate` record made after it, *Go to a mark* is **not** refused by
+  D60: only the doubt on Z stopped it, and a stand whose Z is absolute would drive.
+- After a reconnection, `PLACE_LOST`, *Start a new plate* and the walk to the marks: 32 s, six marks.
+
+- **D73 (D59 amended). What smc judged wrong is withdrawn, the place and the record.** When `register`'s check
+  refuses on a missed edge, `Microscope.withdraw_plate_place()` puts the place aside (`plate_centre_um` is then
+  `None` on such a stand) and the `plate` record judged is written `failed`, with `result=None` and the refusal as its
+  `error`. So neither the bench, nor `goto-well`, nor a console reads either. The place first, then the record: a
+  document that cannot be written leaves no wrong place in use.
+  - *Try again* is the operator saying that the well was the right one: at `register`, before the facts are read,
+    `Microscope.restore_plate_place()` gives the place back, for that measure. A second refusal withdraws it again.
+    `place_plate_um` forgets what was put aside, and so does the end of the connection.
+  - The step says it by a new last field, `Step.misplaced: Callable[[RecipeFacts], bool] | None = None`; only this
+    recipe's `register` sets it. A registration that *failed* (too few wells) withdraws nothing: smc judged no place.
+  - Not chosen: *keep both* (the bench drives one row off, with nothing on the screen that says so); *ask for the well
+    again at Try again* (a bubble at an edge would cost the whole question again).
+- **D74 (D60 kept). Tools that move nothing stay refused after a reconnection, for January**, and the words say what
+  unblocks each case. The January visit reads what this costs: a tool refused there after a reconnection with no
+  power-on is noted on #1038. Not chosen: *let them run* (their results feed a drive: a `route` made from an old scan
+  is a list of old places with a new date). The words, all from "the stand was connected again since", never advise
+  what does not unblock:
+  - the slot is `plate`: register the plate again, or start a new plate on the operator's tool;
+  - another slot: register the plate again and then run again each tool after it, up to the one that made the slot;
+    or start a new plate;
+  - a tool's own record: it cannot be continued; start a new plate, or register the plate again and choose its places
+    again.
+- **D75 (D60 completed). Two old places that passed are judged too.**
+  - `goto-point` is judged on the `scan` record as on the `plate` record: a mark was placed on the scan's mosaic, so
+    a plate registered again does not make it current.
+  - A tool started afresh with the very places of its own record from before the connection is refused on the page
+    and warned of on the console. It names the parameters that hold places in the class attribute `places_in`
+    (`timelapse`: `("positions",)`), read with `getattr` as `reuses_from` is. Places typed from a note, equal to no
+    record, carry no date: smc cannot judge them, and does not claim to.
+  - A reference that is the profile's `[sample]`'s own is known, not measured, and has no age.
+- **D76 (D62 amended). *Start a new plate* asks a second click only when a stopped or failed tool of this document
+  could still be continued** (`reachable_checkpoint`) and the place is not lost: the first click says which tool
+  stops there and starts nothing, a second within `CONFIRM_S` starts the plate. On the `ended` screen only: `done`
+  has nothing to continue. Not chosen: *one click always* (a time-lapse of a night left by a click beside *Try
+  again*); *two always* (the lost place's only way out would ask twice for nothing).
+- **D77 (D58 completed). The well placed is the one the question named**, read from the latest `asked` event of
+  `find-plate`, not the first well selected at the press. D59's words name that well too. With no such event, or a
+  headline that is not the template's, the first well stands.
+- **D78. A place is said to be where it came from.** `Microscope.plate_was_shown` is `True` while a place found on this
+  connection is held. Every line that says "the holder's estimate" of such a place says "the well shown" instead. On
+  a stand with D56's key the bench draws no cross, and names no well under the stage, on a map that nothing placed or
+  whose registration is from before the connection, and the map's title says why. Other stands are unchanged.
 
 ### 4.6 The objects chosen on the large mosaic, with the editor's keys (#1144)
 
