@@ -679,7 +679,7 @@ def test_a_line_above_the_picture_makes_its_box_that_much_shorter_and_none_gives
 
     # A call that changes nothing writes nothing (FM-145).
     written: list[object] = []
-    root.param.watch(written.append, "styles")
+    root.param.watch(written.append, "styles", onlychanged=False)
     view.make_room_above(0)
     assert written == []
 

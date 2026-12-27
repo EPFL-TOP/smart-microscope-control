@@ -5690,6 +5690,43 @@ def test_the_refused_lock_state_reads_the_row_at_both_heights_on_the_rough_stand
     assert waited == [False]
 
 
+@pytest.mark.parametrize(("refused", "locks"), [(False, 1), (True, 0)])
+def test_the_enlarged_focus_screen_locks_itself_only_where_the_first_lock_comes(
+    snap, monkeypatch, refused: bool, locks: int
+) -> None:
+    # #1169: where the first lock does not come, the press is left to ``tool-lock-refused``, which
+    # then has a refused lock to photograph; elsewhere the walk locks and goes on from here.
+    went_on: list[object] = []
+    monkeypatch.setattr(
+        snap, "_lock_and_go_on", lambda page_, stand_: went_on.append(stand_)
+    )
+    monkeypatch.setattr(snap, "_in_view", lambda page_, locator: "yes")
+    monkeypatch.setattr(snap, "_wait_new_frame", lambda page_, title: "frame")
+    monkeypatch.setattr(snap, "_tool_image", lambda page_: None)
+    monkeypatch.setattr(snap, "_ppc_text", lambda image: "1.0")
+    stand = _fake_stand(first_lock_refused=refused, tool_image=None)
+
+    snap._after_tool_focus_enlarged(MagicMock(), stand)
+
+    assert len(went_on) == locks
+
+
+def test_the_walks_lock_line_is_the_one_the_layer_says(
+    snap, fake_core, fake_microscope
+) -> None:
+    # The walk presses again, and photographs the row, at these words: reworded in the layer
+    # alone, it would wait 240 s for a line that never comes.
+    from smc import drive
+
+    fake_core.refuse_locks(1)
+
+    result = drive.engage_autofocus(fake_microscope)
+
+    assert not result.reached
+    assert result.text == REFUSED_LINE
+    assert result.text.startswith(snap.TOOL_LOCK_REFUSED_LINE)
+
+
 def test_the_refused_lock_state_fails_when_the_page_never_says_the_line(
     snap, monkeypatch
 ) -> None:

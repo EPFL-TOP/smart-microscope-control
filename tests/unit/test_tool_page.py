@@ -3505,6 +3505,7 @@ def room_above(view: ToolView) -> str:
         ("", 0),
         (NOT_LOCKED, 27),
         ("a\nb\nc", 61),
+        ("a\n\nb", 61),
         ("x" * 150, 27),
         ("x" * 151, 44),
         ("x" * 150 + "\n" + "y" * 301, 78),
