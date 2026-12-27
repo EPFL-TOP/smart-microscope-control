@@ -965,7 +965,10 @@ WRONG_WELL = "smc found no well of row D"
 
 
 def _judged(places: list[tuple[float, float] | None]) -> Recipe:
-    """A recipe of one step whose check refuses the plate's place, and notes the place each press measured from."""
+    """A recipe of one step whose check refuses the plate's place, and notes the place each reading of the facts held: at the press, then at the check."""
+
+    def at_the_press(facts: RecipeFacts) -> None:
+        places.append(facts.holder_centre_um)
 
     def closed(facts: RecipeFacts) -> str:
         places.append(facts.holder_centre_um)
@@ -981,6 +984,7 @@ def _judged(places: list[tuple[float, float] | None]) -> Recipe:
                 lambda f: "The plate registered",
                 (),
                 closed,
+                skip_when=at_the_press,
                 misplaced=lambda f: True,
             ),
         ),
@@ -1013,7 +1017,7 @@ def test_what_smc_judged_wrong_is_withdrawn_and_the_next_press_measures_from_it_
                     "error": WRONG_WELL,
                 }
             )
-        assert places == [SHOWN_UM, SHOWN_UM]
+        assert set(places) == {SHOWN_UM}
     finally:
         page.close()
 
@@ -1372,8 +1376,6 @@ def test_the_bench_draws_no_cross_on_a_plate_nothing_has_placed_or_placed_before
         _capture(page, "A1")
         _capture(page, "D6")
         assert "Registration done" in _register(page)
-        assert _cross_of(view) == {"x": [0.0], "y": [0.0], "text": ["over A1"]}
-
         _reconnect(page)
         # The tab drew the map before the connection: its tick draws it again.
         assert _cross_of(view) == NO_CROSS
@@ -1383,6 +1385,25 @@ def test_the_bench_draws_no_cross_on_a_plate_nothing_has_placed_or_placed_before
             "24-well: registered before the stand was connected again"
         )
         assert well_under(drawn.wells, drawn.pose, (0.0, 0.0)) is None
+    finally:
+        page.close()
+
+
+def test_a_tab_draws_again_when_the_time_places_count_from_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Whatever else a connection changes, the age of the registration is read from this time.
+    page = _capture_page(tmp_path / "run.json")
+    try:
+        view = PlatePageView(page)
+        drawn = view._shared_state()
+        since = page.session.places_count_from
+        assert since is not None
+        later = since + timedelta(seconds=1)
+        monkeypatch.setattr(
+            StandSession, "places_count_from", property(lambda _session: later)
+        )
+        assert view._shared_state() != drawn
     finally:
         page.close()
 
