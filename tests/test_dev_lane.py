@@ -548,6 +548,21 @@ def test_a_feature_waits_for_a_build_whose_plan_names_it() -> None:
     )
 
 
+def test_what_stops_a_develop_is_said_before_the_build_it_waits_for() -> None:
+    # a closed design PR needs the lead: a wait would sit on it for hours
+    body = (
+        "**Depends on**: none\n**Do not run at the same time**: #1144\n\n"
+        "**Ready for /develop**: blocked by PR #433"
+    )
+    facts = _facts(
+        [_issue(5, (_plan(AFTER, body),)), _built(1144)],
+        refs={433: "closed-unmerged"},
+        pr_numbers=[433],
+        building=[1144],
+    )
+    assert _state(_seg("develop"), facts)[0] == "owner"
+
+
 def test_a_build_that_neither_plan_names_and_a_named_issue_not_being_built_hold_nothing() -> (
     None
 ):

@@ -175,12 +175,16 @@ _REDIRECT = re.compile(r"\d?>|<")
 #: inside the brackets, which is what tells it from a redirection glued to its file.
 _PLACEHOLDER = re.compile(r"<[^\s<>](?:[^<>]*[^\s<>])?>")
 #: A shell's prompt pasted in front of a command, ``C:\smc>`` or ``(venv) PS D:\x y>``: a drive
-#: path and a ``>`` with no blank before it. A program's own path before a redirection
-#: (``C:\tools\x.exe>log.txt``) is not one, nor a path with ``&``, ``|`` or ``"``.
+#: path and a ``>`` with no blank before it. A program's own path before a redirection is not
+#: one, told by its ``.exe``, ``.bat`` or ``.cmd`` (``C:\tools\x.exe>log.txt``) or by a file
+#: after the ``>`` (``...\Scripts\smc doctor>nul``); nor is a path with ``&``, ``|`` or ``"``.
+_REDIRECTED_TO = r"(?:txt|log|csv|json)"
 _PROMPT = re.compile(
     r"^\s*(?:\([\w.-]+\)\s*)?(?:PS\s+)?"
     r"(?![^>]*\.(?:exe|bat|cmd)[\s>])"
-    r'[A-Za-z]:\\[^&|"<>]*(?<!\s)>\s*',
+    r'[A-Za-z]:\\[^&|"<>]*(?<!\s)>'
+    rf'(?!>?\s*(?:nul|"[^"]*\.{_REDIRECTED_TO}"|[^\s"<>&|]*\.{_REDIRECTED_TO})(?![\w.]))'
+    r"\s*",
     re.IGNORECASE,
 )
 #: A word of a statement as cmd splits it, its quotes kept.
@@ -297,7 +301,8 @@ def _past_redirection(statement: str, mark: int) -> int:
     """The index after the redirection whose ``>`` or ``<`` is at ``statement[mark]``.
 
     ``>``, ``>>`` or ``<``; then a handle (``&1``), or the blanks and the word of the file,
-    its quoted parts and any ``<name>`` in it included.
+    its quoted parts and any ``<name>`` in it included. A ``)`` that no ``(`` of that word
+    opened closes a block of ``cmd`` and ends the word (``(smc doctor >log.txt) else ...``).
     """
     i = mark + 1
     if statement[mark] == ">" and statement[i : i + 1] == ">":
@@ -310,6 +315,7 @@ def _past_redirection(statement: str, mark: int) -> int:
     while i < len(statement) and statement[i].isspace():
         i += 1
     in_quotes = False
+    opened = 0  # the parentheses of the file's own name: ``run(2).log``
     while i < len(statement):
         char = statement[i]
         if char == '"':
@@ -322,8 +328,9 @@ def _past_redirection(statement: str, mark: int) -> int:
             if placeholder:
                 i = placeholder.end()
                 continue
-            if char.isspace() or char in "<>":
+            if char.isspace() or char in "<>" or (char == ")" and not opened):
                 break
+            opened += 1 if char == "(" else -1 if char == ")" else 0
         i += 1
     return i
 

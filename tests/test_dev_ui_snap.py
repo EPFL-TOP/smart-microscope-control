@@ -10868,6 +10868,27 @@ def test_a_chosen_state_brings_what_it_goes_on_from(snap) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("state", "brought"),
+    [
+        ("snap", {"wells-selected"}),
+        ("enlarged", {"wells-selected", "snap"}),
+        ("after-density", {"wells-selected"}),
+        ("with-route", {"wells-selected", "after-density"}),
+        ("results-all", {"wells-selected", "after-density", "with-route"}),
+        ("well-framed", {"wells-selected", "after-density"}),
+        ("turned", {"wells-selected", "after-density"}),
+        ("wells-timed", {"wells-laid-out"}),
+        ("scanned", {"wells-laid-out"}),
+        ("scan-focus-map", {"wells-laid-out"}),
+    ],
+)
+def test_each_state_of_the_bench_brings_the_page_it_reads(
+    snap, state: str, brought: set[str]
+) -> None:
+    assert set(snap.with_needs([state])) == brought | {state}
+
+
 def test_states_takes_known_names_and_names_the_unknown_one(snap, capsys) -> None:
     parser = snap.build_parser()
     assert parser.parse_args([]).states is None

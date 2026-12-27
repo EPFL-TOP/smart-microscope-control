@@ -129,7 +129,8 @@ walk): `pgrep -fl "ui_snap[.]py"` says whether it
 still runs (Windows: the `Get-CimInstance` line of `/develop` step 10, with
 `ui_snap.py` in a command line).
 
-**A chosen set** (`--states NAME[,NAME...]`, #1173): the walk takes the named states and every
+**A chosen set** (`--states NAME[,NAME...]`, #1173; in PowerShell write `--states "a,b"`, since it
+reads an unquoted list as two arguments): the walk takes the named states and every
 state they go on from (`wells-timed` brings `wells-laid-out`; `results-all` brings `with-route`,
 `after-density` and `wells-selected`; `tool-mark-visited` brings `tool-marks`, `tool-lapse-going`
 and `tool-lapse-focus`), starts each of the tool's three servers only when one of its states is in

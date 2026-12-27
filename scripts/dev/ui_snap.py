@@ -6605,7 +6605,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=_states_option,
         metavar="NAME[,NAME...]",
         help="walk these states only, with every state they go on from: for the looks in "
-        "between and the run after a fix, never for the run a report cites",
+        "between and the run after a fix, never for the run a report cites (in PowerShell, "
+        "quote the list)",
     )
     return parser
 
