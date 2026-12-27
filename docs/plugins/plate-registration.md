@@ -457,13 +457,15 @@ from the same function, so the map and the drive never disagree
 by eye, never a registration: it fills no slot any tool reads, and the record says so.
 On a stand whose XY restarts at each power-on (`[holder] xy_restarts_at_power_on`) the
 profile's point is not used: the drive goes by the place the time-lapse recipe found on this
-connection, and is refused where there is none, as at a console.
+connection, and is refused where there is none, as at a console. The WARNING, the refusals and the
+`assumed` lines below then say `the well shown` where they say the holder.
 
 **A registration read on a later day there** is in another frame if the stand was switched
 off since, and nothing in the numbers says so (#1038): the page refuses to use one made
-before the stand was connected, or to register from centres and walls captured before it, and
-`smc run` logs a WARNING that names the record and its time, and goes on. After a power-on,
-capture the wells again and register again.
+before the stand was connected, what was made from it (a scan, and so a mark placed on it), or to
+register from centres and walls captured before it, and `smc run` logs a WARNING that names the
+record and its time, and goes on. After a power-on, capture the wells again, register again, and
+run again what comes after.
 
 - **Only the centre.** The estimate can be a few hundred µm off, more than a wall is
   from the centre: `side=` other than `centre` is refused (`a wall is reached through
