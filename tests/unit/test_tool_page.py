@@ -1413,17 +1413,25 @@ def test_a_connect_that_fails_in_the_middle_of_the_recipe_is_said_line_for_line(
     assert view.state is not None
     assert (view.state.screen, view.state.label) == (screen, LABEL_CONNECT)
     before = events(page)
+    other = shown(page)
 
     (view.choice_button if screen == "choice" else view.button).clicks += 1
     assert page.join(WAIT_S), "the connect did not end"
     view.tick()
+    other.tick()
 
     assert view.message.object == _STUCK_SAID, view.message.object
     assert view.message.visible
     assert events(page) == before
-    # Said once, and kept: the next tick neither says it again nor takes it away.
+    # Only the tab that pressed says it, as it says every other press of its own.
+    assert other.message.object == ""
+    # The next tick does not take it away, and does not say it again either: a line that
+    # something else clears must not come back.
     view.tick()
     assert view.message.object == _STUCK_SAID
+    view.message.object = ""
+    view.tick()
+    assert view.message.object == ""
 
 
 def test_a_connect_that_fails_inside_the_press_is_said_and_kept(
