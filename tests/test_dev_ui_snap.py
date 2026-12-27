@@ -1026,6 +1026,7 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert found is not None
     assert found.group(1) == "B2_1"
     assert snap.TOOL_FIRST_STEP == marks.FIRST_STEP
+    assert f"{guide.tool_title('goto-point')} failed" == snap.TOOL_VISIT_FAILED
     # The lines of a tick by K and by D are the session's (``tick_mark``).
     source = Path(session.__file__).read_text(encoding="utf-8")
     assert (
@@ -2280,7 +2281,7 @@ def _output_names(snap) -> list[str]:
         for suffix in (".png", "-full.png", "-FAILED.png")
     ]
     logs = ["server.log", "tool-server.log", "tool-dry-server.log", "chain.log"]
-    return [*names, "summary.txt", "progress.log", *logs]
+    return [*names, "summary.txt", "progress.log", "tool-lapse-server.log", *logs]
 
 
 def test_clear_outputs_removes_every_fixed_name_and_nothing_else(
@@ -3811,6 +3812,8 @@ def _serve_all(
     lapse_failure: str | None = None,
     lapse_clean: bool = True,
     lapse_log: str = "",
+    options: tuple[str, ...] = (),
+    bench_plans: list[str] | None = None,
 ) -> tuple[int, str, list[list[str]]]:
     """``_serve_and_drive`` with the bench's states reached and the tool's three walks faked: the exit code, ``summary.txt`` and the commands started.
 
@@ -3844,6 +3847,8 @@ def _serve_all(
         return child
 
     def drive(pw, context, **kw: Any) -> tuple[list, list, Counter]:
+        if bench_plans is not None:
+            bench_plans.extend(p.name for p in kw["plans"])
         return [snap.StateRecord("empty", True, None)], [], Counter(bench=1)
 
     def drive_tool(pw, context, **kw: Any) -> tuple[list, list, Counter]:
@@ -3886,7 +3891,9 @@ def _serve_all(
     monkeypatch.setattr(snap.subprocess, "Popen", popen)
     monkeypatch.setattr(snap, "stop_server", lambda server: outcomes[server.role])
     monkeypatch.setattr(snap, "_say", lambda text="": None)
-    args = snap.build_parser().parse_args(["--stand", stand, "--out", str(out)])
+    args = snap.build_parser().parse_args(
+        ["--stand", stand, "--out", str(out), *options]
+    )
     code = snap._serve_and_drive(
         args, SimpleNamespace(), MagicMock(), Path("/p"), out, work
     )
@@ -10797,6 +10804,147 @@ def test_a_visit_that_did_not_get_there_is_the_line_of_the_visit(snap) -> None:
     line = "B2_1 was not reached: X is outside the soft limits"
     assert snap._visit_line(["strip", line]) == ("B2_1", line)
     assert snap._visit_line(["strip", "Going to B2_1"]) is None
+
+
+@pytest.mark.parametrize(
+    "panes",
+    [
+        ["strip", "B2_1 was not reached: X is outside the soft limits"],
+        ["strip", "Go to a mark failed: the plate is not registered"],
+        # the issue's case: the visit's line is on the page, and so is the failure
+        ["B2_1: 1 of 2, to image", "Go to a mark failed: the stage did not move"],
+    ],
+)
+def test_a_visit_that_did_not_get_there_fails_the_state_with_the_pages_words(
+    snap, monkeypatch, panes
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(panes=[panes], clock=clock)
+
+    with pytest.raises(snap.ChainFailedError) as raised:
+        snap._wait_for_the_visit(page)
+
+    assert panes[-1] in str(raised.value)
+    assert page.waits == []  # at once, not at the bound
+
+
+def test_the_line_of_another_marks_missed_visit_is_not_the_one_waited_for(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    old = "B2_1 was not reached: X is outside the soft limits"
+    page = _ToolPage(panes=[[old], ["B3_1: 2 of 2, to image"]], clock=clock)
+
+    assert snap._wait_for_the_visit(page, other_than="B2_1") == (
+        "B3_1: 2 of 2, to image"
+    )
+
+
+def test_each_need_is_a_state_that_comes_before_the_one_that_needs_it(snap) -> None:
+    order = {name: i for i, name in enumerate(snap.STATE_NAMES)}
+    for needs in (snap.BENCH_NEEDS, snap.TOOL_NEEDS):
+        for state, need in needs.items():
+            assert order[need] < order[state], (state, need)
+    assert not set(snap.BENCH_NEEDS) & set(snap.TOOL_NEEDS)
+
+
+def test_a_chosen_state_brings_what_it_goes_on_from(snap) -> None:
+    assert snap.with_needs(["turned"]) == ("wells-selected", "after-density", "turned")
+    assert snap.with_needs(["tool-mark-keys"]) == (
+        "tool-lapse-focus",
+        "tool-lapse-going",
+        "tool-marks",
+        "tool-mark-visited",
+        "tool-mark-keys",
+    )
+    # in the walk's order whatever the order asked, each state once
+    assert snap.with_needs(["enlarged", "empty", "snap"]) == (
+        "empty",
+        "wells-selected",
+        "snap",
+        "enlarged",
+    )
+
+
+def test_states_takes_known_names_and_names_the_unknown_one(snap, capsys) -> None:
+    parser = snap.build_parser()
+    assert parser.parse_args([]).states is None
+    args = parser.parse_args(["--states", "turned, tool-marks,"])
+    assert args.states == ("turned", "tool-marks")
+    for text, said in (
+        ("turned,nope", "unknown state(s): nope"),
+        (" , ", "no state named"),
+    ):
+        with pytest.raises(SystemExit) as caught:
+            parser.parse_args(["--states", text])
+        assert caught.value.code == 2
+        err = capsys.readouterr().err
+        assert said in err
+        assert "tool-mark-driven" in err  # the states are listed
+
+
+def test_a_chosen_set_starts_no_server_for_the_others_and_says_it_was_chosen(
+    snap, monkeypatch, tmp_path
+) -> None:
+    bench: list[str] = []
+    _, summary, commands = _serve_all(
+        snap,
+        monkeypatch,
+        tmp_path,
+        options=("--states", "turned,tool-wells"),
+        bench_plans=bench,
+    )
+    # the bench's server, then the dry-run server's seed and server: no other tool server
+    assert [_what(command) for command in commands] == [
+        ["ui", "plate"],
+        ["run", "camera-calibration"],
+        ["ui", "plate"],
+    ]
+    assert bench == ["wells-selected", "after-density", "turned"]
+    assert summary.startswith(
+        "chosen states (not a whole walk): wells-selected, after-density, turned, "
+        "tool-wells\n== "
+    )
+    assert "(chosen states, not a whole walk)" in _progress_lines(tmp_path / "out")[-1]
+
+
+def test_a_whole_walk_says_nothing_about_chosen_states(
+    snap, monkeypatch, tmp_path
+) -> None:
+    _, summary, _ = _serve_all(snap, monkeypatch, tmp_path)
+    assert summary.startswith("== ")
+    assert "not a whole walk" not in _progress_lines(tmp_path / "out")[-1]
+
+
+def test_a_chain_that_fails_leaves_a_chosen_set_as_chosen(snap, tmp_path) -> None:
+    def run_chain(steps) -> None:
+        raise snap.ChainFailedError("cells exited 1: x")
+
+    chosen = snap.with_needs(["turned", "plate-620"])
+    context = MagicMock()
+    context.new_page.return_value = _fake_page()
+    records, _, _ = snap.drive(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[
+            p for p in snap.plan_states("demo-sample", results=True) if p.name in chosen
+        ],
+        stand_name="demo-sample",
+        results=True,
+        stand=_fake_stand(run_chain),
+        out=tmp_path,
+    )
+
+    assert [(r.name, r.reached) for r in records] == [
+        ("wells-selected", True),
+        ("after-density", False),
+        ("turned", False),
+        ("plate-620", True),
+    ]
+    assert records[2].reason == "needs the chain: cells exited 1: x"
 
 
 def test_the_marks_are_asked_only_when_the_well_select_and_the_question_are_drawn(

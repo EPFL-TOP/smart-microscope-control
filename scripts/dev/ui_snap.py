@@ -9,7 +9,11 @@ canvas hides. A session reads the PNGs with its Read tool (``/ui-check``).
 
     python scripts/dev/ui_snap.py [--stand {demo-sample,demo,demo-zeiss,demo-sample-rough,demo-zeiss-rough}]
                                   [--out DIR] [--width 1280] [--height 800]
-                                  [--no-results] [--keep-work]
+                                  [--no-results] [--keep-work] [--states NAME[,NAME...]]
+
+``--states`` walks the named states and every state they go on from, and no other: ``summary.txt``
+opens with ``chosen states (not a whole walk): ...`` and so does the count line of
+``progress.log``. It is for the looks in between a change, never for the run a report cites.
 
 The page can move a stage, so the script takes no profile: ``--stand`` is one of
 the five demo stands, checked again against the repository's own file, which is
@@ -153,7 +157,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -354,6 +358,20 @@ TOOL_NEEDS = {
     "tool-mark-visited": "tool-marks",
     "tool-mark-keys": "tool-mark-visited",
     "tool-mark-driven": "tool-marks",
+}
+#: The state a bench state goes on from, for ``--states`` only (``with_needs``): a whole walk goes
+#: through them in order anyway, and the bench's walk does not skip a state for them.
+BENCH_NEEDS = {
+    "snap": "wells-selected",
+    "enlarged": "snap",
+    "after-density": "wells-selected",
+    "with-route": "after-density",
+    "results-all": "with-route",
+    "well-framed": "after-density",
+    "turned": "after-density",
+    "wells-timed": "wells-laid-out",
+    "scanned": "wells-laid-out",
+    "scan-focus-map": "wells-laid-out",
 }
 STATE_NAMES = (
     *ALONE_STATES,
@@ -857,6 +875,8 @@ TOOL_MARK_AT = re.compile(r"^(\S+): (\d+) of (\d+), (to image|not to image)$")
 #: (``StandSession.tick_mark``), and the line with marks and none current (``marks.FIRST_STEP``).
 #: A test pins each to the page's own (timelapse §4.6 D69).
 TOOL_NOT_REACHED = re.compile(r"^(\S+) was not reached: ")
+#: How a visit's tool says it failed: ``guide.tool_title("goto-point")`` and ``failed``.
+TOOL_VISIT_FAILED = "Go to a mark failed"
 TOOL_KEPT = "{name} will be imaged"
 TOOL_DROPPED = "{name} will not be imaged"
 TOOL_FIRST_STEP = "press N to go to the first object"
@@ -1394,6 +1414,17 @@ def plan_states(
         else plan
         for plan in _plan_states(stand, results=results, chain_failure=chain_failure)
     ]
+
+
+def with_needs(chosen: Iterable[str]) -> tuple[str, ...]:
+    """``chosen`` and every state one of them goes on from (``TOOL_NEEDS``, ``BENCH_NEEDS``), in ``STATE_NAMES``' order: a state reads the page where the one before left it."""
+    wanted: set[str] = set()
+    for name in chosen:
+        current: str | None = name
+        while current is not None and current not in wanted:
+            wanted.add(current)
+            current = TOOL_NEEDS.get(current) or BENCH_NEEDS.get(current)
+    return tuple(name for name in STATE_NAMES if name in wanted)
 
 
 def _tool_plan(name: str, stand: str) -> StatePlan:
@@ -3116,6 +3147,7 @@ def clear_outputs(out: Path) -> None:
         "server.log",
         TOOL_SERVER_LOG,
         TOOL_DRY_SERVER_LOG,
+        TOOL_LAPSE_SERVER_LOG,
         "chain.log",
     ):
         _remove(out / name)
@@ -3212,10 +3244,10 @@ def drive(
             records.append(_noted(out, StateRecord(plan.name, False, reason)))
             if isinstance(exc, ChainFailedError) and plan.name == "after-density":
                 later = plan_states(stand_name, results=results, chain_failure=reason)
-                # The tool's states are walked on their own server (``drive_tool``).
-                remaining = [
-                    p for p in later[len(records) :] if p.name not in TOOL_STATES
-                ]
+                # The names still to walk, not the rest of ``later`` by position: with
+                # ``--states`` the walk is a part of it. ``remaining`` holds no tool state.
+                left = {p.name for p in remaining}
+                remaining = [p for p in later if p.name in left]
             continue
         records.append(
             _noted(
@@ -4332,18 +4364,26 @@ def _visit_line(panes: Sequence[str]) -> tuple[str, str] | None:
 
 
 def _wait_for_the_visit(page: Any, *, other_than: str | None = None) -> str:
-    """Poll until the page says how a visit ended (``_visit_line``), for another mark than ``other_than``: that line; a failure with the page's words when the visit was refused (timelapse §4.4 D52).
+    """Poll until the page says where a visit ended (``_visit_line``), for another mark than ``other_than``: that line; a failure with the page's words when it did not get there (timelapse §4.4 D52).
 
-    Bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162). The line says where the
-    stage is once the drive ended, whatever it was asked from: a visit ``demo-zeiss-rough``'s
-    stand does not reach says so, and is no failure of the state (#1096).
+    Bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162). A visit that did not
+    arrive (``<name> was not reached: ...``, or the tool's ``TOOL_VISIT_FAILED``) is a state not
+    reached, at once: counted as reached, the walk read green on a stand that never went to the
+    mark (#1173).
     """
     deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
     while True:
         panes = _panes(page)
+        failed = next((t for t in panes if t.startswith(TOOL_VISIT_FAILED)), None)
         found = _visit_line(panes)
-        if found is not None and found[0] != other_than:
-            return found[1]
+        if failed is None and found is not None and found[0] != other_than:
+            if not TOOL_NOT_REACHED.search(found[1]):
+                return found[1]
+            failed = found[1]
+        if failed is not None:
+            raise ChainFailedError(
+                "the visit did not get to the mark: " + " / ".join(failed.splitlines())
+            )
         if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"the page did not say where the stage is within {TOOL_SCAN_TIMEOUT_S} s of "
@@ -6504,6 +6544,20 @@ def load_playwright() -> Any:
     return sync_api
 
 
+def _states_option(text: str) -> tuple[str, ...]:
+    """``--states``: state names separated by commas; an unknown name, or none, is a usage error (exit 2) that lists the states."""
+    names = tuple(part.strip() for part in text.split(",") if part.strip())
+    unknown = [name for name in names if name not in STATE_NAMES]
+    if not names or unknown:
+        what = (
+            f"unknown state(s): {', '.join(unknown)}" if unknown else "no state named"
+        )
+        raise argparse.ArgumentTypeError(
+            f"{what}; the states are: {', '.join(STATE_NAMES)}"
+        )
+    return names
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -6545,6 +6599,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--keep-work",
         action="store_true",
         help="keep the temporary run document and scan frames, and print where",
+    )
+    parser.add_argument(
+        "--states",
+        type=_states_option,
+        metavar="NAME[,NAME...]",
+        help="walk these states only, with every state they go on from: for the looks in "
+        "between and the run after a fix, never for the run a report cites",
     )
     return parser
 
@@ -6632,6 +6693,11 @@ def _serve_and_drive(
         finds_plate=args.stand in FINDS_PLATE_STANDS,
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
+    # ``--states``: the walk is these states and what they go on from; a server of the tool with
+    # none of them is not started (``_serve_tool``), the bench's always is.
+    chosen = None if args.states is None else with_needs(args.states)
+    if chosen is not None:
+        all_plans = [p for p in all_plans if p.name in chosen]
     # The bench's states on the dry-run server; the tool's on servers of their own after it: the
     # scan states on one that is not in dry run, the dry-run states on a third (#859).
     plans = [p for p in all_plans if p.name not in TOOL_STATES]
@@ -6730,16 +6796,18 @@ def _serve_and_drive(
                 outcome.clean and tool_outcome.clean,
             )
     summary = out / "summary.txt"
-    summary.write_text(
-        format_summary(
-            records,
-            server=outcome.text,
-            server_errors=errors,
-            browser_errors=browser_errors,
-            browser_warnings=warnings,
-        ),
-        encoding="utf-8",
+    text = format_summary(
+        records,
+        server=outcome.text,
+        server_errors=errors,
+        browser_errors=browser_errors,
+        browser_warnings=warnings,
     )
+    if chosen is not None:
+        # Before the first ``== name ==``, which ``ui_compare.py`` skips: a chosen set must
+        # not read as a whole walk.
+        text = f"chosen states (not a whole walk): {', '.join(chosen)}\n{text}"
+    summary.write_text(text, encoding="utf-8")
     code = exit_code(records, outcome, errors, browser_errors)
     for name in STATE_NAMES:
         for path in _outputs(out, name):
@@ -6756,9 +6824,10 @@ def _serve_and_drive(
         if path.is_file():
             _say(str(path))
     reached = sum(1 for record in records if record.reached)
+    part = "" if chosen is None else " (chosen states, not a whole walk)"
     _progress(
         out,
-        f"ui-check: {reached} of {len(records)} states reached; server: {outcome.text}; "
+        f"ui-check: {reached} of {len(records)} states reached{part}; server: {outcome.text}; "
         f"{len(errors)} server error line(s); {len(browser_errors)} browser error(s); "
         + ("nothing to read" if code == 0 else "read summary.txt and the PNGs"),
     )
