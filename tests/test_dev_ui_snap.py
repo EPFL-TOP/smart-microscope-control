@@ -582,6 +582,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
     # corrected on the frame.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
+        "tool-lock-refused",
         "tool-ask-plane",
         "tool-going-scan",
         "tool-well-mosaic",
@@ -630,14 +631,15 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-31:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-32] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 48
+    assert snap.STATE_NAMES[-32:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-33] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 49
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
     # bar, the picture and the three lines under it (§37 D9).
     assert snap.TOOL_SHORT_STATES == (
+        "tool-lock-refused",
         "tool-ask-plane",
         "tool-shift-620",
         "tool-edit-620",
@@ -657,6 +659,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
     # The folder states are independent of each other (the refusal changes nothing, the use
     # keeps the wells) and each needs only the plate screen `tool-wells` reaches.
     assert snap.TOOL_NEEDS == {
+        "tool-lock-refused": "tool-focus-enlarged",
         "tool-ask-plane": "tool-focus-enlarged",
         "tool-going-scan": "tool-ask-plane",
         "tool-well-mosaic": "tool-going-scan",
@@ -689,15 +692,15 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
 ) -> None:
     # m5 §35 D9 (#868): `demo-sample` gives the recipe everything it needs, so the card that
     # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
-    # every other tool state is reached.
+    # every other tool state is reached, but `tool-lock-refused` (#1169): its first lock comes,
+    # so there is no refused lock to photograph.
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-31:]] == [
-        (
-            name,
-            name != "tool-lacks",
-            None if name != "tool-lacks" else snap.NOTHING_LACKS,
-        )
-        for name in snap.TOOL_STATES
+    not_drawn = {
+        "tool-lacks": snap.NOTHING_LACKS,
+        "tool-lock-refused": snap.LOCK_COMES,
+    }
+    assert [(p.name, p.reachable, p.reason) for p in sample[-32:]] == [
+        (name, name not in not_drawn, not_drawn.get(name)) for name in snap.TOOL_STATES
     ]
     assert snap.NOTHING_LACKS == "demo-sample lacks nothing the recipe needs"
     # A chain that failed, and `--no-results`, leave the tool's states as they were: they read
@@ -707,8 +710,8 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-31:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-31:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-32:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-32:]
         ]
 
 
@@ -725,8 +728,12 @@ def test_every_state_after_the_stop_is_walked_on_the_rough_stand_now_that_its_xy
     assert rough_core(RoughSection(like="nikon-ti2")).hasProperty("XY", "Velocity")
     rough = snap.plan_states("demo-sample-rough", results=True)
     sample = snap.plan_states("demo-sample", results=True)
+    # But `tool-lock-refused` (#1169), which only the rough stand's refused first lock draws.
     assert [(p.name, p.reachable, p.reason) for p in rough] == [
-        (p.name, p.reachable, p.reason) for p in sample
+        (p.name, True, None)
+        if p.name == "tool-lock-refused"
+        else (p.name, p.reachable, p.reason)
+        for p in sample
     ]
     after_the_stop = {"tool-well-mosaic", "tool-going-offline", "tool-edit-620"}
     assert all(p.reachable for p in rough if p.name in after_the_stop)
@@ -777,8 +784,9 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-31:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-32:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-lock-refused", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -811,8 +819,8 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-mark-driven", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-31:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-31:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-32:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-32:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -830,8 +838,9 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its three states, `tool-marks`
     # and the visit and the drive to a mark that go on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-31:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-32:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
+        ("tool-lock-refused", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
         ("tool-going-scan", False, snap.NEEDS_REFUSED),
         ("tool-well-mosaic", False, snap.NEEDS_REFUSED),
@@ -1426,12 +1435,15 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
             (p.name, p.reachable, p.reason) for p in zeiss if p.name in snap.TOOL_STATES
         ]
     # No other stand is affected: `demo-sample` reaches everything but `tool-lacks`, which
-    # nothing there draws.
+    # nothing there draws, and `tool-lock-refused`, since its first lock comes (#1169).
     assert [
         (p.name, p.reason)
         for p in snap.plan_states("demo-sample", results=True)
         if not p.reachable
-    ] == [("tool-lacks", snap.NOTHING_LACKS)]
+    ] == [
+        ("tool-lock-refused", snap.LOCK_COMES),
+        ("tool-lacks", snap.NOTHING_LACKS),
+    ]
     plain = snap.plan_states("demo", results=True)
     assert next(p for p in plain if p.name == "wells-timed").reason == (
         snap.NO_SAMPLE_TO_REGISTER
@@ -1485,6 +1497,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # then its five states of m5 §30.2 D11 (#859) on a third, in dry run, and the focus
         # screen at the stand's height after `tool-focus` (m5 §30.9 D27, #911).
         "tool-focus-enlarged",
+        # The focus screen after a lock that did not come, on the rough stand only (#1169).
+        "tool-lock-refused",
         # B3's plane question as a request card, photographed before it is confirmed (m5
         # §30.15 D98 to D100, D108, #1042).
         "tool-ask-plane",
@@ -1566,8 +1580,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's thirteen scan states register the plate through the recipe: `demo-sample` only (the
-    # two of the choice, m5 §34 D13, the two of its second view, §37 D9, and the editor's four,
+    # The tool's fourteen scan states register the plate through the recipe: `demo-sample` only (the
+    # refused lock's, #1169, on the rough stand only, the two of the choice, m5 §34 D13, the two of
+    # its second view, §37 D9, and the editor's four,
     # §36 D15, §41 D11, among them, and the
     # plane question and the fields' going screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
     # and the one with the second recipe chosen (timelapse D36) need no sample and no objectives,
@@ -1577,20 +1592,24 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # Connect (the condenser's among them, #745, and the two folder states, #950) need a recipe
     # that is not refused, `demo-sample` only; the time-lapse's walk to its marks screen, on its
     # own server, needs the sample to register too.
-    failed_seed = [*[True] * 17, False, *[True] * 14]
+    # `tool-lock-refused` (#1169) is the second of the scan states: not on `demo-sample`.
+    failed_seed = [True, True, False, *[True] * 15, False, *[True] * 14]
     failed_seed_demo = [
         *[True],
-        *[False] * 13,
+        *[False] * 14,
         *[False] * 3,
         *[True],
         *[False] * 7,
         *[False] * 7,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 32
+    assert len(failed_seed) == len(failed_seed_demo) == 33
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
-    assert [p.name for p in full if not p.reachable] == ["tool-lacks"]
+    assert [p.name for p in full if not p.reachable] == [
+        "tool-lock-refused",
+        "tool-lacks",
+    ]
     assert all(p.reason is None for p in full if p.reachable)
 
     demo = snap.plan_states("demo", results=True)
@@ -1627,7 +1646,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
     assert [p.reason for p in skipped[12:]] == [
-        *[None] * 21,
+        *[None] * 6,
+        snap.LOCK_COMES,
+        *[None] * 15,
         snap.NOTHING_LACKS,
         *[None] * 14,
     ]
@@ -3897,12 +3918,7 @@ def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run
     snap, monkeypatch, tmp_path
 ) -> None:
     code, summary, _ = _serve_all(snap, monkeypatch, tmp_path)
-    for name in snap.TOOL_STATES:
-        if name == "tool-lacks":
-            # `demo-sample` lacks nothing: the card is never drawn there (m5 §35 D9, #868).
-            assert f"== {name} ==\nnot reached: {snap.NOTHING_LACKS}" in summary
-        else:
-            assert f"== {name} ==\nreached" in summary
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_STATES)
     # In the order of the servers: the scan states' first, the dry-run states' after.
     where = [summary.index(f"== {name} ==") for name in snap.TOOL_STATES]
     assert where == sorted(where)
@@ -3915,8 +3931,9 @@ def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run
     # time-lapse server's one.
     assert "browser warnings: 8" in summary
     # A run that names a state not reached ends exit 3, whatever the reason (the skill says
-    # so): `tool-lacks` is the one `demo-sample` names, and nothing else there needs reading.
-    assert summary.count("\nnot reached: ") == 1
+    # so): `tool-lacks` and `tool-lock-refused` are the two `demo-sample` names, and nothing
+    # else there needs reading.
+    assert summary.count("\nnot reached: ") == 2
     assert code == 3
 
 
@@ -3972,11 +3989,17 @@ def test_a_traceback_a_browser_error_or_an_unclean_stop_of_either_tool_server_is
         assert code == 3
 
 
+def _never_on_demo_sample(snap: Any) -> dict[str, str]:
+    """The states `demo-sample` draws nothing for, with their reason: it lacks nothing (m5 §35 D9, #868) and its first lock comes (#1169)."""
+    return {"tool-lacks": snap.NOTHING_LACKS, "tool-lock-refused": snap.LOCK_COMES}
+
+
 def _assert_reached_on_demo_sample(snap: Any, summary: str, names: Any) -> None:
-    """Every state of ``names`` is in the summary as reached, but ``tool-lacks``, which nothing on `demo-sample` draws and which says so (m5 §35 D9, #868)."""
+    """Every state of ``names`` is in the summary as reached, but those ``_never_on_demo_sample`` names, which say so."""
+    never = _never_on_demo_sample(snap)
     for name in names:
-        if name == "tool-lacks":
-            assert f"== {name} ==\nnot reached: {snap.NOTHING_LACKS}" in summary
+        if name in never:
+            assert f"== {name} ==\nnot reached: {never[name]}" in summary
         else:
             assert f"== {name} ==\nreached" in summary
 
@@ -3998,9 +4021,10 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
         ["ui", "plate"],
     ]
     for name in snap.TOOL_SCAN_STATES:
-        assert (
-            f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
+        reason = _never_on_demo_sample(snap).get(
+            name, "the tool's calibration seed failed"
         )
+        assert f"== {name} ==\nnot reached: {reason}" in summary
     _assert_reached_on_demo_sample(snap, summary, snap.TOOL_DRY_STATES)
     _assert_reached_on_demo_sample(snap, summary, snap.TOOL_LAPSE_STATES)
     assert code == 3
@@ -4011,7 +4035,8 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
         snap, monkeypatch, serving, tool_failure="the server exited 1\nTraceback"
     )
     for name in snap.TOOL_SCAN_STATES:
-        assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
+        reason = _never_on_demo_sample(snap).get(name, "the server exited 1\n")
+        assert f"== {name} ==\nnot reached: {reason}" in summary
     _assert_reached_on_demo_sample(snap, summary, snap.TOOL_DRY_STATES)
     _assert_reached_on_demo_sample(snap, summary, snap.TOOL_LAPSE_STATES)
     assert code == 3
@@ -4230,6 +4255,8 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
     )
     assert [(r.name, r.reached, r.reason) for r in records] == [
         ("tool-focus-enlarged", False, "the plate list was not found"),
+        # The refused lock goes on from the enlarged focus screen (#1169).
+        ("tool-lock-refused", False, "needs tool-focus-enlarged"),
         # B3's question goes on from the enlarged focus screen, the going screen from the
         # question (it answers it, §30.15 D108).
         ("tool-ask-plane", False, "needs tool-focus-enlarged"),
@@ -5431,7 +5458,7 @@ def test_the_plane_question_comes_between_the_enlarged_focus_screen_and_the_goin
     assert "tool-ask-plane" in snap.TOOL_SHORT_STATES
     # The enlarged state's after-hook waited for the question and answered it: it only waits now.
     source = Path(snap.__file__).read_text(encoding="utf-8")
-    start = source.index("def _after_tool_focus_enlarged")
+    start = source.index("def _lock_and_go_on")
     body = source[start : source.index("\ndef ", start + 1)]
     assert "_wait_for_the_plane(page)" in body
     assert "_confirm_the_plane" not in body
@@ -5512,17 +5539,24 @@ OFF_STRIP = "XY (0, 0) µm | Z 0 µm | autofocus off"
 LOCKED_STRIP = "XY (0, 0) µm | Z 0 µm | autofocus locked"
 
 
-def test_wait_for_the_lock_presses_again_when_the_lock_did_not_come_only_on_the_rough_stand(
+#: The tool's warning line of a lock that did not come (``drive.engage_autofocus``'s words).
+REFUSED_LINE = "autofocus did not lock; it is off"
+
+
+def test_the_walk_presses_the_rough_stands_lock_again_at_the_warning_line(
     snap, monkeypatch
 ) -> None:
-    # m1 §8 D12, #1045 F19, #1070: the first lock of the rough stand does not come; the walk reads
-    # the strip, not the tool's warning line (#1134), so it presses *Lock the autofocus* once
-    # more once the strip has read off for as long as the refusal takes (6 s here, 3 times the
-    # profile's 2 s), and goes on when the strip reads locked.
+    # m1 §8 D12, #1045 F19, #1070: the first lock of the rough stand does not come, and the
+    # tool says so on its warning line (#1134), which the walk reads (#1169): it presses *Lock
+    # the autofocus* once more when the line is there, never before, and goes on when the strip
+    # reads locked.
     assert {"demo-sample-rough"} == snap.FIRST_LOCK_REFUSED_STANDS
+    assert REFUSED_LINE.startswith(snap.TOOL_LOCK_REFUSED_LINE)
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())
-    page = _ToolPage(clock=clock, panes=[[OFF_STRIP, "Turn the focus knob"]])
+    page = _ToolPage(
+        clock=clock, panes=[[OFF_STRIP], [OFF_STRIP], [OFF_STRIP, REFUSED_LINE]]
+    )
     page.on_click[snap.TOOL_LOCK] = lambda: page.script.__setitem__(
         slice(None), [[LOCKED_STRIP, "Turn the focus knob"]]
     )
@@ -5530,21 +5564,28 @@ def test_wait_for_the_lock_presses_again_when_the_lock_did_not_come_only_on_the_
     snap._wait_for_the_lock(page, _fake_stand(first_lock_refused=True))
 
     assert page.order == [LOCK_CLICK]
-    # Not before the refusal could have run: the strip read off for 6 s, a poll apart.
-    assert sum(page.waits) / 1000.0 >= snap.TOOL_LOCK_REFUSED_AFTER_S
-    assert snap.TOOL_LOCK_REFUSED_AFTER_S >= 3 * 2.0
-    assert snap.TOOL_AUTOFOCUS_OFF in OFF_STRIP
+    assert len(page.waits) == 3
 
-    # A stand whose first lock comes (demo-sample) is not pressed again however long the strip
-    # reads off: it ends at the scan's bound with the strip said, and no second press.
+    # A stand whose first lock comes (demo-sample) is not pressed again, the line or not: it
+    # ends at the scan's bound with the strip said, and no second press.
     slow = _Clock(limit=2000)
     monkeypatch.setattr(snap, "time", slow.namespace())
-    kind = _ToolPage(clock=slow, panes=[[OFF_STRIP]])
+    kind = _ToolPage(clock=slow, panes=[[OFF_STRIP, REFUSED_LINE]])
     with pytest.raises(snap.ChainFailedError) as caught:
         snap._wait_for_the_lock(kind, _fake_stand())
     assert "autofocus off" in str(caught.value)
     assert kind.order == []
     assert "demo-sample" not in snap.FIRST_LOCK_REFUSED_STANDS
+
+    # ``press_again=False``: the line left of the press already made is not a new refusal.
+    again = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", again.namespace())
+    left = _ToolPage(clock=again, panes=[[OFF_STRIP, REFUSED_LINE]])
+    with pytest.raises(snap.ChainFailedError):
+        snap._wait_for_the_lock(
+            left, _fake_stand(first_lock_refused=True), press_again=False
+        )
+    assert left.order == []
 
 
 def test_wait_for_the_lock_presses_the_rough_stands_lock_once_more_never_a_third_time(
@@ -5554,7 +5595,7 @@ def test_wait_for_the_lock_presses_the_rough_stands_lock_once_more_never_a_third
     # failure at the scan's bound, said with the strip, and is not pressed a third time.
     slow = _Clock(limit=2000)
     monkeypatch.setattr(snap, "time", slow.namespace())
-    stuck = _ToolPage(clock=slow, panes=[[OFF_STRIP]])
+    stuck = _ToolPage(clock=slow, panes=[[OFF_STRIP, REFUSED_LINE]])
 
     with pytest.raises(snap.ChainFailedError) as caught:
         snap._wait_for_the_lock(stuck, _fake_stand(first_lock_refused=True))
@@ -5579,6 +5620,87 @@ def test_wait_for_the_lock_presses_the_rough_stands_lock_once_more_never_a_third
     )
     snap._wait_for_the_lock(came, _fake_stand(first_lock_refused=True))
     assert came.order == []
+
+
+class _RowPage(_ToolPage):
+    """A tool page whose buttons lie in the window at 800 px and 11 px under it at 620 px."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.sizes: list[int] = []
+
+    def set_viewport_size(self, size: dict[str, int]) -> None:
+        self.viewport_size = size
+        self.sizes.append(size["height"])
+
+    def get_by_role(self, role: str, *, name: str, exact: bool = False) -> MagicMock:
+        button = super().get_by_role(role, name=name, exact=exact)
+        button.count.side_effect = lambda: 1
+        button.first.bounding_box.side_effect = lambda: {
+            "x": 100.0,
+            "y": 572.0 if self.viewport_size["height"] == 800 else 600.0,
+            "width": 60.0,
+            "height": 31.0,
+        }
+        return button
+
+
+def test_the_refused_lock_state_reads_the_row_at_both_heights_on_the_rough_stand_only(
+    snap, monkeypatch
+) -> None:
+    # #1169: the state that photographs the focus screen after a lock that did not come.
+    rough = {p.name: p for p in snap.plan_states("demo-sample-rough", results=True)}
+    plain = {p.name: p for p in snap.plan_states("demo-sample", results=True)}
+    assert rough["tool-lock-refused"].reachable
+    assert not plain["tool-lock-refused"].reachable
+    assert plain["tool-lock-refused"].reason == snap.LOCK_COMES
+    assert snap.TOOL_ACTIONS["tool-lock-refused"] is snap._act_tool_lock_refused
+    assert snap.TOOL_AFTER_ACTIONS["tool-lock-refused"] is snap._after_tool_lock_refused
+    assert snap.TOOL_SCAN_STATES.index("tool-lock-refused") == 1
+
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _RowPage(clock=clock, panes=[["strip"], ["strip", REFUSED_LINE]])
+    stand = _fake_stand(first_lock_refused=True)
+
+    readings = dict(snap._act_tool_lock_refused(page, stand))
+
+    assert page.order == [LOCK_CLICK]
+    assert readings["warning line"] == REFUSED_LINE
+    for label in ("Live", "Z +1", "Lock the autofocus"):
+        assert readings[f"{label} in the window at 1280 x 800"].startswith("yes")
+        assert readings[f"{label} in the window at 1280 x 620"].startswith("NO")
+    # The shorter height last: the one that is photographed.
+    assert page.sizes == [800, 620]
+
+    # After the photograph: the viewport back, then the press that takes and the answer.
+    waited: list[bool] = []
+    monkeypatch.setattr(
+        snap,
+        "_wait_for_the_lock",
+        lambda page_, stand_, *, press_again=True: waited.append(press_again),
+    )
+    monkeypatch.setattr(snap, "_wait_for_the_plane", lambda page_: True)
+    page.order.clear()
+
+    assert snap._after_tool_lock_refused(page, stand) == []
+
+    assert page.order == [LOCK_CLICK, "click:In focus: go on"]
+    assert page.sizes == [800, 620, 800]
+    assert waited == [False]
+
+
+def test_the_refused_lock_state_fails_when_the_page_never_says_the_line(
+    snap, monkeypatch
+) -> None:
+    slow = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", slow.namespace())
+    page = _RowPage(clock=slow, panes=[["strip", "another line"]])
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_lock_refused(page, _fake_stand(first_lock_refused=True))
+
+    assert "no warning line beginning 'autofocus did not lock'" in str(caught.value)
 
 
 def test_the_stand_gets_first_lock_refused_from_the_stands_name(snap) -> None:
@@ -10703,7 +10825,8 @@ def test_the_states_of_a_server_that_never_serves_are_lines_of_progress_log(
     _serve_all(snap, monkeypatch, tmp_path, tool_failure="the server exited 2")
     lines = _progress_lines(tmp_path / "out")
     for name in snap.TOOL_SCAN_STATES:
-        assert f"{name}: not reached: the server exited 2" in lines
+        reason = _never_on_demo_sample(snap).get(name, "the server exited 2")
+        assert f"{name}: not reached: {reason}" in lines
     assert lines[-1].startswith("ui-check: ")
     assert "states reached; server: " in lines[-1]
 
