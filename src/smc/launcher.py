@@ -613,8 +613,9 @@ def _windows_kernel32() -> Any | None:
     these calls, and the shared object is every other library's. A handle is pointer-sized, so
     ``GetStdHandle`` returns a ``c_void_p`` and not the default ``int``.
     """
-    # The Windows branch is the `if` body, so that mypy on Linux and macOS (which has no
-    # ``ctypes.WinDLL``) skips it, as it skips every `sys.platform` branch it is not on.
+    # Each answer is in its own branch of an `if sys.platform`: mypy skips the branch of the
+    # platform it is not checking for (Linux and macOS have no ``ctypes.WinDLL``), and would
+    # call a `return` placed after the `if` unreachable when it checks for Windows.
     if sys.platform == "win32":
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.GetStdHandle.restype = ctypes.c_void_p
@@ -626,7 +627,8 @@ def _windows_kernel32() -> Any | None:
         kernel32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         kernel32.SetConsoleMode.restype = ctypes.c_int
         return kernel32
-    return None
+    else:
+        return None
 
 
 @contextlib.contextmanager

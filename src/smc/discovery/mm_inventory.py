@@ -176,9 +176,10 @@ def _kill_child_tree(child: subprocess.Popen[bytes]) -> str | None:
             detail = _decode_console_bytes(result.stderr or result.stdout or b"")
             return f"taskkill failed: {detail}" if detail else "taskkill failed"
         return None
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(child.pid, _SIGKILL)
-    return None
+    else:  # an `else`, so that mypy checking for Windows skips it (no `os.killpg`)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, _SIGKILL)
+        return None
 
 
 class ChildResult(BaseModel):

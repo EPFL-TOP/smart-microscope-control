@@ -56,6 +56,9 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
+      # mypy skips the `sys.platform` branches it is not checking for, and the stands run
+      # Windows: without this run no Windows branch of the package is type-checked (#1205).
+      - run: mypy --platform win32
 
   test:
     name: tests (${{ matrix.os }}, py${{ matrix.python }})
