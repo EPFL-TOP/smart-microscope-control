@@ -12212,7 +12212,8 @@ stage's `Velocity` at 100000 as `tests/test_tool_demo.py` has it, unless said.
   `FOCUS_HINT` under the button (in the image's bar it would wrap and push the Z row out of an 800 px window):
   "Enlarge fills the window: turn the mouse wheel over the cells until single pixels show, focus with the Z
   buttons under the frame, then Reduce and go on." While enlarged the bar shows a STOP (`page.stop()`,
-  ADR-0006 principle 4, as the bench's §24.2 D3). The frame tick draws Live whether the view is enlarged or
+  ADR-0006 principle 4, as the bench's §24.2 D3), and under the frame the warning's text is shown (§43 D3, #1194).
+  The frame tick draws Live whether the view is enlarged or
   not (the figure is the same). Whether a wheel zoom is kept across new frames is not measured here:
   `/ui-check` reads it (D22), and the stand's walk judges it.
 - **D21. A new screen is never under the overlay.** At every change of screen the view is reduced
@@ -17039,7 +17040,8 @@ All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2),
      (`toolbar_location=None`) and keeps its wheel zoom active. At 1280 x 800 and at 1280 x 620 the card, *Save* and *Back to
      the band* lie wholly in the window. The keys (§36 D9) are unchanged. *Amended by §39 (#1150): the eight buttons stand in
      two rows of four, the picture's height follows the window's, the problems' line stands over the step, and the step
-     is a button group.*
+     is a button group.* *Amended by §43 D4 (#1194): the second step names `C` and `V`, and the Cells mode has its own two
+     steps.*
   5. **F5, the lacks card names the recipe to choose.** `lacks_card(title, lacks, *, stamped, instead: str | None = None)`.
      When the stand lacks nothing for another recipe (`StandSession.recipe_lacks`) and nothing is stamped, `instead` is that
      recipe's title, and the card's closing step reads `Choose "<instead>" in the Recipe list`. The card still has no button.
@@ -17400,7 +17402,8 @@ On `main` `9e383ac6`, on an Apple laptop, with throwaway scripts and one throwaw
     edit the field, and here they would be read as the cell's.
 
   A cell's own undo is the click that goes round. Clicks are refused, in words, while a field's activity goes (`BUSY`), under Live, on
-  Live's last frame, on a point that is not a field, and before the classes of the frame are there.
+  Live's last frame, on a point that is not a field, and before the classes of the frame are there. *§43 D1 and D2 (#1194) add
+  two: a frame taken away from its field, and a frame of a list chosen again.*
 - **D5. `V`: all right.** *All right (V)*, in the mode or not, says that every class of this frame **as shown** is right, a frame with
   no cell included. A later change of that frame takes it back (the rule of `OutputChecked`, `analysis.md` §2.11), and the line
   says `not checked`. It does not go to the next field.
@@ -17426,7 +17429,8 @@ On `main` `9e383ac6`, on an Apple laptop, with throwaway scripts and one throwaw
   the class, `not a cell` in `NOT_A_CELL_COLOUR`. An added cell is drawn and clicked as a square with the median side of the
   frame's proposed boxes, `ADDED_CELL_UM = 25` without any (100 px when the pixel size is unknown). The colours are
   `CELL_COLOURS`, by the class's place in the model's order, chosen for a light frame and apart from the editor's red and orange. When
-  the classes come or change, only the boxes are sent to the browser, never the picture again (`ImageView.set_boxes`).
+  the classes come or change, only the boxes are sent to the browser, never the picture again (`ImageView.set_boxes`). *§43 D5
+  (#1194): the name of a box at the picture's top edge is drawn inside the box.*
 - **D10. The row under the frame**: *Cells (C)* (pressed in the mode), *All right (V)*, and one line:
   - `Looking for the cells`, then `No classes: ...` or `7 cells: 5 single, 1 doublet, 1 debris (the model's, 0.84 s after the image)`;
     `2 changed by you`; `checked` or `not checked`;
@@ -17705,3 +17709,67 @@ def mark_shown(self, name: str) -> None: ...  # called by PlatePage.visit_mark
 - No journal (#1077), no name, no question to the user, and no line on the page when all goes well.
 - No reason asked for an edit, and no label for a Live frame, a jog or a band.
 - No collector and no database (#1052).
+
+## 43. What the review of the 40x editor's cells left (#1194)
+
+Fixed by #1194's plan (design session, 2026-12-27), from the review of #1188. It amends §30.8 D20, §38 D3.4 and §41 D4 and
+D9. **Merging this section decides it.** Read first the refusal (D1) and the card's words (D4). It changes no step, no question,
+no key and no file a run writes.
+
+### 43.1 What was measured (2026-12-27, planning #1194)
+
+On `main` `ecd6c148`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2), macOS, with throwaway probes outside the
+repository.
+
+- **A check after a hand move** (on `FakeCore`): the XY stage moved 50 um without the editor, then `T`. The visit still names
+  the field, its readback lies 50.0 um from its target (0.0 for a plain visit), and a click writes a `CellsCheck` with the
+  field's name for the frame taken there.
+- **Two tabs** (on `FakeCore`): after *Choose again* and a new `route` record, `V` on the old frame writes a check with the new
+  attempt and the old list's field name.
+- **The card**: at `CHOICE_LEFT_PX` (360 px), in Chromium, it is 136.6 px high with §38's words and with each of D4's two cards
+  (four lines of steps): the column of §39 does not move.
+- **The enlarged view**: at 1280 x 620 a line in the view's `below` stands at y 598 to 615, under the enlarged picture.
+- **The top edge**: with `text_baseline` as a column of the boxes' data, the name of a box at row 0, and of one at 2.8 % of the
+  picture's height, is drawn inside the box and read.
+
+### 43.2 Decisions
+
+- **D1. A frame taken away from its field is not judged: a refusal, not a marked check.** A click or `V` is refused
+  (`FRAME_OFF_FIELD`: `This frame was not taken at {name}, nothing was changed: press N or P, or click it on the well's
+  picture, to go there again`) when the frame's readback is not within `REACHED_TOLERANCE_UM` of the visit's target. It is the
+  test a move of the field passes (§36 D6), asked of the frame. A check that said *off the field* would need a field in the run
+  document and one in the label format of [algorithms §2.6](algorithms.md), and N or P is one press. A stage moved after the
+  frame was taken changes nothing: the frame is still the field's.
+- **D2. A frame of a list chosen again is not judged.** The first judgement of a frame is refused (`CHOSEN_AGAIN`: `The fields
+  were chosen again since this frame was taken, nothing was changed: press N or P to go to one`) when the `route` record of the
+  document is not the one the visit was made on. It covers *Choose again* on another tab and a `route` run from the bench. A
+  frame judged before keeps its check, which names its own proposal. No visit is dropped and no tab redraws.
+- **D3. The warning is read in the enlarged view.** The image view's `below` starts with a line in `WARNING`, shown only while
+  the view is enlarged: the warning line's text and, in the editor when that is empty, the visit's problem (the end of the
+  field's line: a move that did not reach, a STOP, a write that failed). It is there on every screen, since the enlarged view
+  covers the warning line on every screen.
+- **D4. The card says what a click does in the mode the editor is in.** Both cards keep the headline and the closing step, have
+  two steps and no why, and are per view (FM-151), drawn at the press of `C` and not at the next tick only.
+  - Out of the Cells mode: `N and P go from field to field; a click on the frame moves the field there` and `D deletes the
+    field, A adds one where the stage is, Z undoes; C corrects the cells, V accepts them`.
+  - In the mode: `N and P go from field to field; a click on a cell changes its class, off every cell it adds one` and `V says
+    every class shown is right, C goes back to the fields`.
+- **D5. A box's name at the top edge is drawn inside the box.** When a box's top lies within `BOX_NAME_INSIDE_FRAC = 0.05` of
+  the picture's height from the picture's top, its name hangs under the box's top line; everywhere else it stands above the
+  line, as today. It holds for every box an `ImageView` draws.
+
+### 43.3 Interface
+
+`smc.ui.field_cells` gains `FRAME_OFF_FIELD` and `CHOSEN_AGAIN`. `smc.ui.tool` gains `EDIT_CARD_CELLS: RequestCard`.
+`smc.ui.image_view` gains `BOX_NAME_INSIDE_FRAC`, and the boxes' data a column `baseline`. `ToolView` gains `enlarged_line`.
+Inside the session, the cells' picture keeps the `route` record its visit was made on.
+
+### 43.4 What this does not do
+
+- The frame taken away from its field is still shown, with its boxes, and its title still reads as the field's.
+- A label says nothing of such a frame: the export of the frames is #1213, and what counts as *shown* is §42 D6.
+- A frame of a move that did not reach is refused too, also where the stage did not leave the field: N or P takes it again.
+- A box cut by the top of a zoomed view keeps its name above it.
+
+**Not verified (for the owner, Refs #198)**: the card's height and the line under the enlarged picture in the stand's browser on
+Windows.
