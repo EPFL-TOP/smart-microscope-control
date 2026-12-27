@@ -7290,6 +7290,9 @@ def test_a_visit_that_moved_nothing_gives_back_the_mark_before_it(
     assert _current_cards(view) == [True, False, False]
     if ends.endswith("um-off"):
         assert len(reads) == 2  # the second one is the reading that was compared
+    if ends == "stop-before":
+        # The activity's STOP reached the run: a stop, not a failure, is said.
+        assert page.status().outcome == "Go to a mark stopped by STOP"
 
     monkeypatch.setattr(stage, "move_to_um", move)
     monkeypatch.setattr(stage, "position_um", read)
@@ -7302,7 +7305,9 @@ def test_a_visit_that_moved_nothing_gives_back_the_mark_before_it(
 
 
 @pytest.mark.usefixtures("a_marks_question")
-@pytest.mark.parametrize("ends", ["z-fails", "stop-in-the-travel"])
+@pytest.mark.parametrize(
+    "ends", ["z-fails", "stop-in-the-travel", "z-fails-after-a-move-along-x"]
+)
 def test_a_visit_that_failed_after_xy_moved_keeps_the_new_mark(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch, ends: str
 ) -> None:
@@ -7318,16 +7323,25 @@ def test_a_visit_that_failed_after_xy_moved_keeps_the_new_mark(
     def z_fails(*args: Any, **kwargs: Any) -> Any:
         raise HardwareError("the focus drive did not answer")
 
-    if ends == "z-fails":
-        monkeypatch.setattr(focus, "move_to_um", z_fails)
-    else:
+    if ends == "stop-in-the-travel":
         monkeypatch.setattr(stage, "move_to_um", stopped_after)
+    else:
+        monkeypatch.setattr(focus, "move_to_um", z_fails)
 
-    _drive(page, view, "n")
+    if ends == "z-fails-after-a-move-along-x":
+        marks = {m.name: m for m in page.marks()}
+        assert marks["B3_1"].y_um == marks["B2_1"].y_um
+        view.sheet.objects[2][2].clicks += 1  # the card's *Go to* B3_1
+        assert page.join(WAIT_S)
+        view.tick()
+        reached, lit = "B3_1", [False, False, True]
+    else:
+        _drive(page, view, "n")
+        reached, lit = "B2_2", [False, True, False]
 
-    assert view.mark_note.object.startswith("B2_2 was not reached: ")
-    assert page.current_mark() == "B2_2"
-    assert _current_cards(view) == [False, True, False]
+    assert view.mark_note.object.startswith(f"{reached} was not reached: ")
+    assert page.current_mark() == reached
+    assert _current_cards(view) == lit
 
 
 @pytest.mark.usefixtures("a_marks_question")
@@ -7422,11 +7436,10 @@ def test_a_visit_with_an_unreadable_xy_keeps_the_new_mark(
     assert "did not answer" not in outcome
 
 
-@pytest.mark.usefixtures("a_marks_question")
-def test_escape_during_a_drive_that_is_refused_leaves_no_current_mark(
+def _hold_then_refuse(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    view = _at_the_first_mark(page, monkeypatch)
+) -> tuple[threading.Event, threading.Event]:
+    """The next XY moves wait for ``release`` and are then refused: ``(entered, release)``."""
     stage = page.session._stand().require(XYStage)
     entered, release = threading.Event(), threading.Event()
 
@@ -7436,6 +7449,42 @@ def test_escape_during_a_drive_that_is_refused_leaves_no_current_mark(
         return _refused()
 
     monkeypatch.setattr(stage, "move_to_um", held_then_refused)
+    return entered, release
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_visit_pressed_as_a_refused_drive_ends_keeps_the_mark_before_both(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The mark before is read once the new drive has started, when the one before it has ended
+    # and its answer is in: read before, it would be the refused mark, never reached (D79).
+    view = _at_the_first_mark(page, monkeypatch)
+    entered, release = _hold_then_refuse(page, monkeypatch)
+    refuse_if_busy = page.session.refuse_if_busy
+
+    def as_it_ends() -> None:
+        release.set()
+        assert page.join(WAIT_S)
+        refuse_if_busy()
+
+    try:
+        _key(view, "n")  # B2_2, held
+        assert entered.wait(WAIT_S)
+        monkeypatch.setattr(page.session, "refuse_if_busy", as_it_ends)
+        page.visit_mark("B3_1")
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+
+    assert page.current_mark() == "B2_1"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_escape_during_a_drive_that_is_refused_leaves_no_current_mark(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    entered, release = _hold_then_refuse(page, monkeypatch)
     try:
         _key(view, "n")
         assert entered.wait(WAIT_S)
