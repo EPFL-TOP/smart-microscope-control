@@ -4182,11 +4182,13 @@ class PlatePageView:
         Both buttons are disabled while an activity goes (live included), so that
         Disconnect is never offered under a run; the controller refuses a click
         all the same (FM-169). While ``connect`` or ``disconnect`` is the activity
-        the line says so: on a slow stand it would otherwise read ``Connect opens it``
-        beside a greyed-out button, and the page would look stuck (m5 §7.3, #305). After a
-        connect that failed it says why the controls are disabled; at any other time it is
-        empty and takes no height (m5 §17.12 D15: the line on every screen took 27 px of
-        a 623 px page, and what Disconnect does is said once, on the Stand screen).
+        the line says so: on a slow stand it would otherwise still say the stand is not
+        connected beside a greyed-out button, and the page would look stuck (m5 §7.3, #305).
+        After a connect that failed it says why the controls are disabled; at any other time
+        it is empty and takes no height (m5 §17.12 D15: the line on every screen took 27 px
+        of a 623 px page, and what Disconnect does is said once, on the Stand screen). It does
+        not say that Connect opens the stand: after a login that did not return this process
+        cannot log in again, and the outcome under the line says what to do (#1177).
         """
         busy = status.running is not None
         self.connect_button.disabled = busy or status.connected
@@ -4198,8 +4200,8 @@ class PlatePageView:
             text = f"disconnecting {status.stand}…"
         elif not status.connected and _a_connection_failed(outcome, status.stand):
             text = (
-                f"{status.stand} is not connected: Connect opens it, and the "
-                f"controls that need the stand are disabled until then"
+                f"{status.stand} is not connected, and the controls that need the "
+                f"stand are disabled until it is"
             )
         else:
             # Neither goes nor failed: the strip says the stand is connected or not, and
