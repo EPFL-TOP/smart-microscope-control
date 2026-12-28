@@ -1511,7 +1511,9 @@ class _FieldGo:
     ``write_first`` is written before anything moves (delete, undo, redo);
     ``write_if_reached`` only after the move reached its target (recentre). ``add`` reads
     the stage's position and adds a field there; ``retake`` takes a frame where the stage
-    is. ``line`` is the outcome when nothing went wrong.
+    is, for the visit made on ``listed`` (the ``route`` record; ``None`` for the walk's own),
+    so that T does not make a frame of a list chosen again judgeable (m5 §43 D2). ``line``
+    is the outcome when nothing went wrong.
     """
 
     name: str | None
@@ -1525,6 +1527,7 @@ class _FieldGo:
     add: bool = False
     retake: bool = False
     target_um: tuple[float, float] | None = None
+    listed: ReadRecord | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2245,6 +2248,8 @@ class StandSession:
         # and the cells the edited list is held with, by the cells record they were read
         # for: one read a choice, not one a key (FM-145).
         self._field_visit: FieldVisit | None = None
+        # The ``route`` record that visit was made on, which T keeps (m5 §43 D2).
+        self._field_listed: ReadRecord | None = None
         self._field_cells_read: tuple[tuple[str, str, str], tuple[Cell, ...]] | None = (
             None
         )
@@ -6169,7 +6174,8 @@ class StandSession:
         walk = self._field_walk()
         if walk is None:
             return
-        visit = self.field_visit()
+        with self._lock:
+            visit, listed = self._field_visit, self._field_listed
         self._field_start(
             walk,
             _FieldGo(
@@ -6180,6 +6186,7 @@ class StandSession:
                 line="the frame taken again",
                 retake=True,
                 target_um=None if visit is None else visit.target_um,
+                listed=None if visit is None else listed,
             ),
             page,
         )
@@ -6414,7 +6421,7 @@ class StandSession:
             reached,
             move_s,
             problem,
-            walk.proposal_read,
+            go.listed if go.listed is not None else walk.proposal_read,
         )
 
     def _field_add(self, stand: Microscope, walk: _FieldWalk, go: _FieldGo) -> str:
@@ -6472,7 +6479,8 @@ class StandSession:
     ) -> str:
         """The frame where the stage is, the channel, and the visit kept; the outcome.
 
-        ``listed`` is the ``route`` record the walk read, which the frame's cells keep (m5 §43 D2).
+        ``listed`` is the ``route`` record the visit was made on (a retake keeps it), which the
+        frame's cells keep (m5 §43 D2).
         """
         number: int | None = None
         frame_s = 0.0
@@ -6507,7 +6515,7 @@ class StandSession:
             auto_shutter=self._auto_shutter_of(stand),
         )
         with self._lock:
-            self._field_visit = visit
+            self._field_visit, self._field_listed = visit, listed
         if isinstance(taken, Frame):
             self._cells_frame(taken, name, listed)
         return f"{go.line}: {problem}" if problem else go.line

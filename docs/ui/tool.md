@@ -402,10 +402,10 @@ Two frames are not judged, and a click or **V** there says why and writes nothin
   **T** took the frame where it stands, or the move to the field stopped short. The line reads
   `This frame was not taken at B2_r001, nothing was changed: press N or P, or click it on the
   well's picture, to go there again`. A stage moved after the frame was taken changes nothing;
-- a frame of a list chosen again, on another tab or from the bench, since it was taken and before
-  anything was said about it: `The fields were chosen again since this frame was taken, nothing was
-  changed: press N or P to go to one`. A frame you judged before keeps its check, which names the
-  list it was judged on.
+- a frame of a list chosen again, on another tab or from the bench, since its field was visited and
+  before anything was said about it: `The fields were chosen again since this frame was taken,
+  nothing was changed: press N or P to go to one`. **T** does not lift it (the field is still the
+  old list's). A frame you judged before keeps its check, which names the list it was judged on.
 
 With the frame enlarged, the warning line is behind it: its words, and the end of the field's line
 (a move that did not reach, a STOP, a write that failed) when there is no warning, are said in red

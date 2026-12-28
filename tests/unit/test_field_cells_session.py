@@ -642,6 +642,20 @@ def test_a_frame_of_a_list_chosen_again_is_not_judged(
     assert check.proposal.attempt == "route-2"
 
 
+def test_a_frame_taken_again_after_the_list_was_chosen_again_is_not_judged(
+    session: StandSession, tmp_path: Path
+) -> None:
+    _seen(session, "B2_r001")
+    _choose_again(tmp_path, "route-2")
+
+    # T takes the old visit's field where the stage stands: still the old list's field.
+    number = _retake(session)
+
+    assert session.accept_cells(frame_number=number) == CHOSEN_AGAIN
+    assert session.click_cell(150.0, 150.0, frame_number=number) == CHOSEN_AGAIN
+    assert _checks(tmp_path) == []
+
+
 def test_a_frame_judged_before_the_list_was_chosen_again_keeps_its_proposal(
     session: StandSession, tmp_path: Path
 ) -> None:
