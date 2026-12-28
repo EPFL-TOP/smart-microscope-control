@@ -360,6 +360,31 @@ def test_set_boxes_leaves_the_picture_alone() -> None:
     assert list(view.boxes_source.data["left"]) == [4.0]
 
 
+@pytest.mark.parametrize("pixel_size_um", [0.0, 0.5])
+def test_a_box_at_the_top_edge_draws_its_name_inside(pixel_size_um: float) -> None:
+    # A frame 100 px high (m5 §43 D5): a name above a box at the top edge is cut off by the
+    # picture's edge, so within 5 % of the height it hangs under the box's top line, and it
+    # stands above the line elsewhere. The share is of the figure's units, so a pixel size
+    # changes none of it.
+    boxes = [
+        Box(top, 10, top + 20, 30, GOLD, "single 0.93") for top in (0.0, 4.9, 5.1, 50.0)
+    ]
+    expected = ["top", "top", "bottom", "bottom"]
+    view = ImageView()
+    # The labels read the column from the start, with no box yet and after a clear.
+    assert list(view.boxes_source.data["baseline"]) == []
+
+    view.show(_frame(100, 200), bit_depth=16, pixel_size_um=pixel_size_um, boxes=boxes)
+    assert list(view.boxes_source.data["baseline"]) == expected
+
+    view.set_boxes([])
+    assert list(view.boxes_source.data["baseline"]) == []
+    view.set_boxes(boxes)
+    assert list(view.boxes_source.data["baseline"]) == expected
+    view.clear("nothing")
+    assert list(view.boxes_source.data["baseline"]) == []
+
+
 def _reframe(view: ImageView) -> list[int]:
     return [int(flag) for flag in view.source.data["reframe"]]
 
@@ -761,7 +786,7 @@ def test_the_figure_is_drawn_as_the_design_says() -> None:
     ]
     assert (labels.x, labels.y) == ("left", "top")
     assert labels.text_color == "colour"
-    assert labels.text_baseline == "bottom"
+    assert labels.text_baseline == field("baseline")
     bar = view.scale_bar
     assert bar.unit == "µm"
     assert bar.range is view.figure.x_range

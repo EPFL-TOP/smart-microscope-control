@@ -325,7 +325,13 @@ to the first field of the well the select names, at the stop plus the shift the 
 its 40x frame is drawn large on the right. The left column asks as every other screen asks: a
 **card** (`Look at each field at the 40x`, the keys as two steps, and the closing step `Press
 "Save the list for NIS-Elements"`), then *Save the list for NIS-Elements* in the blue and *Back
-to the band*, so that both are in the stand's 620 px window. The editor opens only when smc has its `fields-edit` plugin, which
+to the band*, so that both are in the stand's 620 px window. The card says what a click does in
+the mode the editor is in. Out of the cells mode its steps are `N and P go from field to field; a
+click on the frame moves the field there` and `D deletes the field, A adds one where the stage
+is, Z undoes; C corrects the cells, V accepts them`; in the cells mode (*The cells on the 40x
+frame*) they are `N and P go from field to field; a click on a cell changes its class, off every
+cell it adds one` and `V says every class shown is right, C goes back to the fields`.
+The editor opens only when smc has its `fields-edit` plugin, which
 writes the edited list: after an update that was not reinstalled, the button says so (`pip install
 -e .` in the smc folder, then start the tool again) and nothing moves. Under them the well's picture with
 every field (the one visited in white, a field that overlaps another in red, one that reaches
@@ -389,6 +395,21 @@ one under the click. A changed or added box reads `(you)`. **V** accepts the fra
 are refused with a line, and no click moves the field; Live is not judged (the newest frame is not
 the one the model saw). Only what is drawn is judged: a click or **V** in the instant before the
 boxes appear draws them and judges nothing, so press again.
+
+Two frames are not judged, and a click or **V** there says why and writes nothing:
+
+- a frame that was not taken at the field it is named for: the stage was moved at the stand and
+  **T** took the frame where it stands, or the move to the field stopped short. The line reads
+  `This frame was not taken at B2_r001, nothing was changed: press N or P, or click it on the
+  well's picture, to go there again`. A stage moved after the frame was taken changes nothing;
+- a frame of a list chosen again, on another tab or from the bench, since its field was visited and
+  before anything was said about it: `The fields were chosen again since this frame was taken,
+  nothing was changed: press N or P to go to one`. **T** does not lift it (the field is still the
+  old list's). A frame you judged before keeps its check, which names the list it was judged on.
+
+With the frame enlarged, the warning line is behind it: its words, and the end of the field's line
+(a move that did not reach, a STOP, a write that failed) when there is no warning, are said in red
+under the picture.
 
 What you say is kept in the run document (`cells_checks`: the model, its identity, the proposal and
 every change with its time) and the frame's pixels in `cells/checked/<token>.tif` beside it, written
@@ -543,7 +564,8 @@ Press **Enlarge**: the frame fills the window, with *STOP* and *Reduce* above it
 buttons and the lock under it. Turn the mouse wheel over the cells until single pixels show:
 while the frame is enlarged, Live sends every camera pixel, and the zoom is kept from one frame
 to the next. Focus with the Z buttons, lock the autofocus if the screen asks for it, then press
-**Reduce** and go on. A new screen always shows the frame reduced.
+**Reduce** and go on. A new screen always shows the frame reduced. A warning is said in red under
+the enlarged picture, on every screen, since the frame covers the warning line above it.
 
 ### The condenser
 

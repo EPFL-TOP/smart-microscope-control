@@ -251,6 +251,7 @@ from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
     EDIT_CARD,
+    EDIT_CARD_CELLS,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -1459,6 +1460,10 @@ class ToolView:
         self.bench_link = pn.pane.HTML(_link(BENCH_LINK), margin=(10, 10))
         self.message = _prose(styles={"color": WARNING})
         self.message.visible = False
+        #: The same words under the enlarged picture, which covers the line above (m5 §43 D3):
+        #: the first of the image view's ``below``, shown only while the view is enlarged.
+        self.enlarged_line = _prose(styles={"color": WARNING})
+        self.enlarged_line.visible = False
         #: The state in words, first in the header row, on every screen (m5 §30.15 D98): the
         #: header is the one place that no screen replaces.
         self.mode_chip = TextPane(
@@ -2004,6 +2009,9 @@ class ToolView:
             lambda event: self.image_view.make_room_above(warning_room_px(event.new)),
             "object",
         )
+        # And the enlarged view's copy of the line follows it (m5 §43 D3), not ``_guarded``
+        # for the same reason.
+        self.message.param.watch(lambda event: self._draw_enlarged_line(), "object")
 
         self.plate_screen = pn.Column(
             pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
@@ -2112,6 +2120,7 @@ class ToolView:
                     self.image_stop_button,
                 ],
                 below=[
+                    self.enlarged_line,
                     self.controls,
                     self.arrows,
                     self.cells_row,
@@ -2204,14 +2213,26 @@ class ToolView:
         _say(self.message, text)
 
     def _on_image_enlarged(self, enlarged: bool) -> None:
-        """Show the image's STOP while the view covers the window, where the header's is not in view (D20).
+        """Show the image's STOP while the view covers the window, where the header's is not in view (D20), and the line under the picture (m5 §43 D3).
 
         Not through ``_guarded``: a change of screen reduces the view (D21), and the guard
-        would take away the warning line the same tick wrote. It writes one widget, under the
-        lock (FM-171), and raises nothing.
+        would take away the warning line the same tick wrote. It writes under the lock
+        (FM-171), and raises nothing.
         """
         with pn.io.unlocked():
             self.image_stop_button.visible = enlarged
+        self._draw_enlarged_line()
+
+    def _draw_enlarged_line(self) -> None:
+        """The warning line's words under the enlarged picture, or in the editor the visit's problem when there are none; written whole at every call, a cleared line included (FM-161)."""
+        text = ""
+        if self.image_view.enlarge_toggle.value:
+            text = str(self.message.object or "")
+            if not text and self._editing:
+                visit = self.page.field_visit()
+                text = "" if visit is None else visit.problem
+        with pn.io.unlocked():
+            _say(self.enlarged_line, text)
 
     def _read(self) -> tuple[PageStatus, RecipeTimeline | None, ToolState]:
         """The status, the run document's timeline and the state they make, read now: what a press acts on (FM-169)."""
@@ -3551,11 +3572,17 @@ class ToolView:
         self._cells_drawn = None
         self.edit_column.visible = False
         self.cells_row.visible = False
+        self._draw_enlarged_line()
 
     def _set_cells_mode(self, on: bool) -> None:
-        """Turn the cells mode on or off, the button with it."""
+        """Turn the cells mode on or off, the button and the card with it."""
         self._cells_mode = on
         self.cells_button.value = on
+        self._draw_edit_card()
+
+    def _draw_edit_card(self) -> None:
+        """The editor's card in the mode this view is in (m5 §43 D4): per view (FM-151), at the press of ``C`` as at the tick."""
+        self.edit_panel.show_card(EDIT_CARD_CELLS if self._cells_mode else EDIT_CARD)
 
     def _draw_cells(self) -> None:
         """The boxes of the frame's cells and the line under it, drawn when they changed, and only then (m5 §41 D9, FM-145).
@@ -4006,7 +4033,8 @@ class ToolView:
         route = None if good is None else good.result
         visit = self.page.field_visit()
         running = status.running == FIELD_ACTIVITY
-        self.edit_panel.show_card(EDIT_CARD)
+        self._draw_edit_card()
+        self._draw_enlarged_line()
         for widget in (*self.edit_buttons.values(), self.back_button):
             widget.disabled = False
         self.edit_save_button.disabled = running or self._route_problem is not None
