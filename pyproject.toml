@@ -62,8 +62,11 @@ dev = [
   # `wallclock` run afterwards, serially.
   "pytest-xdist>=3.5",
   "hypothesis>=6",
-  "ruff>=0.6",
-  "mypy>=1.10",
+  # An upper bound, so that a release cannot turn `main` red with no commit (mypy 2.5.0
+  # did, #1061). Dependabot raises each in a pull request of its own, where the new
+  # release's findings are read first (#1205).
+  "ruff>=0.6,<0.18",
+  "mypy>=1.10,<2.6",
   "types-pyserial>=3.5",
   "pre-commit>=3.7",
   # scripts/dev/ui_snap.py (/ui-check) looks at the plate page. 1.64 is the measured

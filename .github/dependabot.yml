@@ -7,6 +7,10 @@ updates:
     groups:
       python-deps:
         patterns: ["*"]
+        # pyproject.toml bounds `ruff` and `mypy` above, and a new release is read before
+        # it is taken: each comes in a pull request of its own, whose run shows its findings
+        # and holds back no other update (#1205).
+        exclude-patterns: ["ruff", "mypy"]
     # Two pins of pyproject.toml are deliberate. A monthly PR that raises one is red for
     # a known reason, or green for a wrong one, and holds back the rest of the group (#729).
     ignore:
