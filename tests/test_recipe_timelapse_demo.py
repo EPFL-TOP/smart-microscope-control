@@ -407,8 +407,10 @@ def walked_zeiss(
     """A copy of one walk from Connect to the marks question, for the tests of what comes after it.
 
     The walk is what costs, and the adoption of the proposals reads only what it left in the run
-    folder: it is walked once, its folder kept, and each test gets a copy of its own. ``make()``
-    is a closed page on that copy, ``make(run_doc=...)`` a second page on a document.
+    document: it is walked once, its folder kept, and each test gets a copy of its own. ``make()``
+    is a closed page on that copy, ``make(run_doc=...)`` a second page on a document. The scan's
+    frames are left out, 905 of the folder's 961 MiB, which no test here reads and the copies
+    would multiply (FM-392).
     """
     if not _WALKED_ZEISS:
         page, opened = make_zeiss_page()
@@ -416,7 +418,9 @@ def walked_zeiss(
         _zeiss_to_the_marks(page, opened)
         shown = _shown(page)
         kept = tmp_path_factory.mktemp("walked-zeiss") / "run"
-        shutil.copytree(page.run_doc.parent, kept)
+        shutil.copytree(
+            page.run_doc.parent, kept, ignore=shutil.ignore_patterns("scan")
+        )
         page.close()
         opened[-1].close()
         _WALKED_ZEISS.append((kept, shown))

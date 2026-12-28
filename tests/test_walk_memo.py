@@ -14,6 +14,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+import walk_memo
 from smc.hardware import Microscope
 from smc.selection import dark_objects
 from smc.selection.dark_objects import relative_contrast
@@ -112,14 +113,18 @@ def test_the_byte_budget_forgets_the_oldest() -> None:
     assert memo.misses == misses + 1
 
 
-def test_the_detector_reads_the_memo(contrast_memo: ContrastMemo) -> None:
+def test_the_detector_reads_the_memo(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
     # FM-295: the detector reads `relative_contrast` as its module's global, so what the
-    # fixture patches is what runs. An image of its own, which no other test has.
+    # fixture patches is what runs. A memo of its own: the process's holds this image after
+    # a first run, so a repeat (`--count`) would read a hit where a miss is asked (FM-393).
+    monkeypatch.setattr(walk_memo, "_MEMO", ContrastMemo())
+    memo: ContrastMemo = request.getfixturevalue("contrast_memo")
     image = np.random.default_rng(1206).integers(
         900, 1100, size=(64, 64), dtype=np.uint16
     )
     params = dark_objects.DarkObjectParams()
-    hits, misses = contrast_memo.hits, contrast_memo.misses
 
     def contrast() -> npt.NDArray[np.float32]:
         return dark_objects.contrast_and_objects(
@@ -127,9 +132,9 @@ def test_the_detector_reads_the_memo(contrast_memo: ContrastMemo) -> None:
         )[0]
 
     first = contrast()
-    assert (contrast_memo.hits - hits, contrast_memo.misses - misses) == (0, 1)
+    assert (memo.hits, memo.misses) == (0, 1)
     second = contrast()
-    assert (contrast_memo.hits - hits, contrast_memo.misses - misses) == (1, 1)
+    assert (memo.hits, memo.misses) == (1, 1)
     np.testing.assert_array_equal(first, second)
     np.testing.assert_array_equal(
         second,
