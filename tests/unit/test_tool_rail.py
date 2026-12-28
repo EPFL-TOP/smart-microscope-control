@@ -11,6 +11,7 @@ import pytest
 from smc.ui import field_editor
 from smc.ui.tool import (
     EDIT_CARD,
+    EDIT_CARD_CELLS,
     LABEL_SAVE_LIST,
     LACKS_WHY_CHOOSE,
     LACKS_WHY_STARTED,
@@ -242,6 +243,24 @@ def test_edit_card_names_the_keys_the_editor_listens_to() -> None:
     assert first == (
         "N and P go from field to field; a click on the frame moves the field there"
     )
-    assert second == "D deletes the field, A adds one where the stage is, Z undoes"
-    for key in "npdaz":
+    assert second == (
+        "D deletes the field, A adds one where the stage is, Z undoes; "
+        "C corrects the cells, V accepts them"
+    )
+    for key in "npdazcv":
+        assert key in field_editor.EDIT_KEYS
+
+
+def test_the_cells_card_says_what_a_click_does_in_the_mode() -> None:
+    # m5 §43 D4 (#1194): in the Cells mode a click does not move the field, so the card says
+    # what it does there; the headline and the one action stay the editor's.
+    assert EDIT_CARD_CELLS.steps == (
+        "N and P go from field to field; a click on a cell changes its class, off every cell "
+        "it adds one",
+        "V says every class shown is right, C goes back to the fields",
+    )
+    assert EDIT_CARD_CELLS.headline == EDIT_CARD.headline
+    assert EDIT_CARD_CELLS.press == EDIT_CARD.press
+    assert EDIT_CARD_CELLS.why == ""
+    for key in "npcv":
         assert key in field_editor.EDIT_KEYS
