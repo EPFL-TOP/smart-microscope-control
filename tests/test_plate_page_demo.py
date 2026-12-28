@@ -36,6 +36,8 @@ pytestmark = [
     pytest.mark.demo,
     # A failure a handler swallowed fails the test that did not expect it (#277).
     pytest.mark.usefixtures("handler_failures"),
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
 ]
 
 GOTO_WELL = EntryPoint(

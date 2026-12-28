@@ -44,7 +44,11 @@ from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.run.document import ReadRecord
 from smc.testing.synthetic import PlateSample, SampleCamera
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
+]
 
 SHAPE = (96, 128)  # (height, width): not square, on purpose (FM-73)
 PIXEL_UM = 1.0

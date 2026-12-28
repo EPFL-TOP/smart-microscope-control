@@ -94,6 +94,8 @@ pytestmark = [
         "error::DeprecationWarning", "error::PendingDeprecationWarning"
     ),
     pytest.mark.usefixtures("handler_failures"),
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
 ]
 
 #: *Start again*'s shipped minimum age, read at import, before the autouse fixture below sets it to 0.0
