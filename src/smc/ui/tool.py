@@ -38,6 +38,7 @@ __all__ = [
     "CHOOSE_AND_CLICK",
     "CONNECT_FIRST",
     "EDIT_CARD",
+    "EDIT_CARD_CELLS",
     "ENDING_LIVE",
     "LABEL_BEGIN",
     "LABEL_CONNECT",
@@ -371,9 +372,22 @@ EDIT_CARD: Final = RequestCard(
     "Look at each field at the 40x",
     (
         "N and P go from field to field; a click on the frame moves the field there",
-        "D deletes the field, A adds one where the stage is, Z undoes",
+        "D deletes the field, A adds one where the stage is, Z undoes; C corrects the cells, "
+        "V accepts them",
     ),
     f'Press "{LABEL_SAVE_LIST}"',
+    "",
+)
+#: The editor's card while it corrects the cells (m5 §43 D4, #1194): a click there changes a
+#: cell and moves no field, so the card says that; the headline and the one action are the same.
+EDIT_CARD_CELLS: Final = RequestCard(
+    EDIT_CARD.headline,
+    (
+        "N and P go from field to field; a click on a cell changes its class, off every cell "
+        "it adds one",
+        "V says every class shown is right, C goes back to the fields",
+    ),
+    EDIT_CARD.press,
     "",
 )
 
