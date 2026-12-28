@@ -34,7 +34,9 @@ __all__ = [
     "CELL_COLOURS",
     "CHECKED",
     "CHECKED_BEFORE",
+    "CHOSEN_AGAIN",
     "CLICK_HINT",
+    "FRAME_OFF_FIELD",
     "LOOKING",
     "NOT_A_CELL",
     "NOT_A_CELL_COLOUR",
@@ -89,6 +91,17 @@ NO_LIVE_CELLS: Final = (
     "No cell is judged under Live: L ends it, then T takes the field's frame"
 )
 OFF_FRAME: Final = "That point is outside the frame: nothing was changed"
+#: A click or a ``V`` on a frame that was not taken at the field it is named for (m5 §43 D1):
+#: the stage had moved without the editor, or a move stopped short of the field.
+FRAME_OFF_FIELD: Final = (
+    "This frame was not taken at {name}, nothing was changed: press N or P, or click it on "
+    "the well's picture, to go there again"
+)
+#: A click or a ``V`` on a frame of a list the run document no longer holds (m5 §43 D2).
+CHOSEN_AGAIN: Final = (
+    "The fields were chosen again since this frame was taken, nothing was changed: press N "
+    "or P to go to one"
+)
 
 
 @dataclass(frozen=True, slots=True)

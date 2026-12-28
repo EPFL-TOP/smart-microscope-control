@@ -169,6 +169,7 @@ from smc.ui.tool import (
     CHOICE_NOT_USABLE,
     CONNECT_FIRST,
     EDIT_CARD,
+    EDIT_CARD_CELLS,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -11316,6 +11317,131 @@ def test_a_live_frame_has_no_boxes_and_a_click_there_is_not_a_cell(
     _key(view, "v")
     assert calls == []
     assert view.message.object == NO_LIVE_CELLS
+
+
+def _card_words(view: ToolView) -> list[str]:
+    panel = view.edit_panel
+    return [str(pane.object) for pane in (panel.headline, panel.steps, panel.press)]
+
+
+def _words_of(card: RequestCard) -> list[str]:
+    steps = f"1. {card.steps[0]}\n2. {card.steps[1]}"
+    return [card.headline, steps, f"3. {card.press}"]
+
+
+def test_the_editors_card_follows_the_cells_mode_in_its_own_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §43 D4 (#1194): the card says what a click does in the mode the editor is in, at the
+    # press of C and not at the next tick only; a second view keeps its own (FM-151).
+    view, _calls_made, _cells = _cells_editor(page, monkeypatch)
+    other = ToolView(page)
+    other.tick()
+    other.walk_button.clicks += 1
+    assert _card_words(view) == _words_of(EDIT_CARD)
+
+    with monkeypatch.context() as held:
+        held.setattr(view, "tick", lambda: None)
+        _key(view, "c")
+        assert _card_words(view) == _words_of(EDIT_CARD_CELLS)
+
+    other.tick()
+    assert _card_words(other) == _words_of(EDIT_CARD)
+    view.tick()
+    assert _card_words(view) == _words_of(EDIT_CARD_CELLS)
+
+    _key(view, "c")
+    assert _card_words(view) == _words_of(EDIT_CARD)
+
+
+def test_a_refusal_is_read_in_the_enlarged_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §43 D3 (#1194): the full-window view covers the warning line, so its words are said
+    # under the picture too, while the view is enlarged and no longer.
+    from smc.ui.field_editor import CELLS_MODE_ON
+
+    view, _calls_made, _cells = _cells_editor(page, monkeypatch)
+    view.message.object = ""  # the walk's stubbed visit left the connect's outcome
+    view.image_view.enlarge_toggle.value = True
+    assert not view.enlarged_line.visible
+
+    _key(view, "c")
+    _key(view, "d")
+    assert view.enlarged_line.visible
+    assert view.enlarged_line.object == CELLS_MODE_ON
+
+    _key(view, "c")  # a press that works takes the line away
+    assert view.message.object == ""
+    assert not view.enlarged_line.visible
+
+    _key(view, "c")
+    _key(view, "d")
+    view.image_view.enlarge_toggle.value = False
+    assert view.message.object == CELLS_MODE_ON
+    assert not view.enlarged_line.visible
+    assert view.enlarged_line.object == ""
+    view.image_view.enlarge_toggle.value = True
+    assert view.enlarged_line.object == CELLS_MODE_ON
+
+
+def test_the_visits_problem_is_read_in_the_enlarged_editor(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §43 D3: the end of the field's line, a STOP or a write that failed, is behind the
+    # enlarged view too; a warning takes its place while there is one.
+    from smc.ui.field_editor import CELLS_MODE_ON
+
+    view, _calls_made, _cells = _cells_editor(page, monkeypatch)
+    view.message.object = ""  # the walk's stubbed visit left the connect's outcome
+    view.image_view.enlarge_toggle.value = True
+    assert not view.enlarged_line.visible
+
+    visit = dataclasses.replace(
+        _visit_of("A1_r000", frame=7), problem="stopped: the field was not reached"
+    )
+    monkeypatch.setattr(page, "field_visit", lambda: visit)
+    view.tick()
+    assert view.enlarged_line.object == visit.problem
+
+    _key(view, "c")
+    _key(view, "d")
+    assert view.enlarged_line.object == CELLS_MODE_ON
+    _key(view, "c")
+    assert view.enlarged_line.object == visit.problem
+
+    # Out of the editor the visit's problem is not the screen's: the warning line's alone.
+    _key(view, "Escape")
+    assert not view.enlarged_line.visible
+
+
+def test_a_warning_is_read_in_the_enlarged_view_on_the_choice_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §43 D3: the full-window view covers the warning line on every screen, not only the
+    # editor's.
+    view, _seed = _the_choice(page, monkeypatch)
+    monkeypatch.setattr(page, "choose_again", lambda band: None)
+    view.image_view.enlarge_toggle.value = True
+
+    view.choose_again_button.clicks += 1
+
+    assert view.message.object == BAND_SAME
+    assert view.enlarged_line.visible
+    assert view.enlarged_line.object == BAND_SAME
+
+
+def test_the_enlarged_line_stands_in_the_image_view_once(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _editing(page, monkeypatch)[0]
+
+    root = view.image_view.panel()
+    assert root.objects[2] is view.enlarged_line, "the first of the view's below"
+    for where in (view.right, view.layout):
+        found = [o for o in where.select(TextPane) if o is view.enlarged_line]
+        assert len(found) == 1
+    assert view.enlarged_line.styles["color"] == view.message.styles["color"]
 
 
 def test_a_key_while_a_field_goes_is_dropped_and_said_busy(

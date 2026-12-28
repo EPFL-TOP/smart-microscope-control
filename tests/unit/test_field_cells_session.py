@@ -31,6 +31,7 @@ from test_field_editor_session import (
 )
 
 from smc.hardware import Microscope
+from smc.hardware.capabilities import XY, XYStage
 from smc.inference.detector import Detection
 from smc.inference.errors import ModelError
 from smc.plugins.cells import propose
@@ -42,6 +43,8 @@ from smc.run.files import AtomicWriteError
 from smc.testing import FakeCore, StubDetector, stub_model
 from smc.ui import session as session_module
 from smc.ui.field_cells import (
+    CHOSEN_AGAIN,
+    FRAME_OFF_FIELD,
     NO_LIVE_CELLS,
     NOT_YET,
     OFF_FRAME,
@@ -535,3 +538,133 @@ def test_a_model_that_cannot_be_resolved_is_said_of_every_field(
     ended = session._cells_proposer
     session.start_cells()
     assert session._cells_proposer is not ended, "the walk starts it again"
+
+
+# --- a frame that is not the field's, or of a list chosen again (m5 §43 D1, D2) -----------------
+
+
+def _retake(session: StandSession) -> int:
+    """``T``: the frame taken where the stage is, with its classes; the frame's number."""
+    session.retake_field()
+    _done(session)
+    _classes(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert visit.name is not None
+    assert visit.frame_number is not None
+    return visit.frame_number
+
+
+def _choose_again(tmp_path: Path, attempt: str) -> None:
+    """A new ``route`` record, as *Choose again* on another tab or a run from the bench writes."""
+    record = _record("route", _route(), 6).model_copy(update={"attempt": attempt})
+    write_stage(tmp_path / "run.json", record)
+
+
+def test_a_frame_taken_away_from_its_field_is_not_judged(
+    session: StandSession, stand: Microscope, tmp_path: Path
+) -> None:
+    _seen(session, "B2_r001")
+    files = _frames(tmp_path)
+    # The stand's joystick: T then takes the frame where the stage is and keeps the name.
+    stand.require(XYStage).move_by_um(50.0, 0.0)
+    number = _retake(session)
+    refused = FRAME_OFF_FIELD.format(name="B2_r001")
+
+    assert session.click_cell(150.0, 150.0, frame_number=number) == refused
+    assert session.accept_cells(frame_number=number) == refused
+    assert _checks(tmp_path) == []
+    assert _frames(tmp_path) == files
+
+    number = _seen(session, "B2_r001")
+    assert session.accept_cells(frame_number=number) == ""
+
+
+def test_a_frame_taken_at_its_field_is_judged(
+    session: StandSession, stand: Microscope
+) -> None:
+    _seen(session, "B2_r001")
+    stand.require(XYStage).move_by_um(0.5, 0.0)
+    assert session.accept_cells(frame_number=_retake(session)) == ""
+
+    session.add_field_here()
+    _done(session)
+    _classes(session)
+    added = session.field_visit()
+    assert added is not None
+    assert added.name == "B2_a001"
+    assert added.frame_number is not None
+    assert session.accept_cells(frame_number=added.frame_number) == ""
+
+
+def test_a_frame_of_a_visit_that_stopped_short_is_not_judged(
+    session: StandSession,
+    stand: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    xy = stand.require(XYStage)
+    real = xy.move_to_um
+
+    def short(x_um: float, y_um: float) -> XY:
+        landed = real(x_um, y_um)
+        return XY(landed.x_um - 3.0, landed.y_um)
+
+    monkeypatch.setattr(xy, "move_to_um", short)
+    session.visit_field("B2_r001")
+    _done(session)
+    _classes(session)
+    visit = session.field_visit()
+    assert visit is not None
+    assert "no edit was written" in visit.problem
+    assert visit.frame_number is not None, "the frame is taken"
+
+    refused = session.accept_cells(frame_number=visit.frame_number)
+
+    assert refused == FRAME_OFF_FIELD.format(name="B2_r001")
+    assert _checks(tmp_path) == []
+
+
+def test_a_frame_of_a_list_chosen_again_is_not_judged(
+    session: StandSession, tmp_path: Path
+) -> None:
+    number = _seen(session, "B2_r001")
+    files = _frames(tmp_path)
+    _choose_again(tmp_path, "route-2")
+
+    assert session.accept_cells(frame_number=number) == CHOSEN_AGAIN
+    assert _checks(tmp_path) == []
+    assert _frames(tmp_path) == files, "the frame written for the refusal is removed"
+
+    number = _seen(session, "B2_r001")
+    assert session.accept_cells(frame_number=number) == ""
+    (check,) = _checks(tmp_path)
+    assert check.proposal.attempt == "route-2"
+
+
+def test_a_frame_taken_again_after_the_list_was_chosen_again_is_not_judged(
+    session: StandSession, tmp_path: Path
+) -> None:
+    _seen(session, "B2_r001")
+    _choose_again(tmp_path, "route-2")
+
+    # T takes the old visit's field where the stage stands: still the old list's field.
+    number = _retake(session)
+
+    assert session.accept_cells(frame_number=number) == CHOSEN_AGAIN
+    assert session.click_cell(150.0, 150.0, frame_number=number) == CHOSEN_AGAIN
+    assert _checks(tmp_path) == []
+
+
+def test_a_frame_judged_before_the_list_was_chosen_again_keeps_its_proposal(
+    session: StandSession, tmp_path: Path
+) -> None:
+    number = _seen(session, "B2_r001")
+    assert session.accept_cells(frame_number=number) == ""
+    _choose_again(tmp_path, "route-2")
+
+    assert session.click_cell(150.0, 150.0, frame_number=number) == ""
+
+    (check,) = _checks(tmp_path)
+    assert check.proposal.attempt == "route-1"
+    assert check.changes
