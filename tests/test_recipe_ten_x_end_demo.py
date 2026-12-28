@@ -75,6 +75,8 @@ pytestmark = [
     pytest.mark.demo,
     # No verdict here rests on the machine's disk: 1 TB free (#1199).
     pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+    # The detector's repeated detections are read from the process's memo (#1206).
+    pytest.mark.usefixtures("contrast_memo"),
 ]
 
 DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"

@@ -90,7 +90,11 @@ from test_recipe_demo import (
 )
 from test_well_objects_demo import TOLERANCE_UM, _embryos_by_well
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The detector's repeated detections are read from the process's memo (#1206).
+    pytest.mark.usefixtures("contrast_memo"),
+]
 
 CHANNELS = ("DAPI", "FITC")
 #: What each ask says as a sentence: the strip's and the timeline's words (m5 §30.15 D100).
