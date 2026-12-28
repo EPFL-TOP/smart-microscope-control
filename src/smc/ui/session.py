@@ -216,6 +216,8 @@ from smc.run.files import (
     write_atomically,
 )
 from smc.ui.field_cells import (
+    CHOSEN_AGAIN,
+    FRAME_OFF_FIELD,
     NO_LIVE_CELLS,
     NOT_YET,
     OFF_FRAME,
@@ -1530,12 +1532,15 @@ class _CellsPicture:
     """The frame of the editor's latest visit, for the cells judged on it (m5 §41 D6).
 
     ``check`` is the document's ``CellsCheck`` of this frame, ``None`` until something was
-    judged on it; ``before`` says that another frame of the field was. Under ``_lock``.
+    judged on it; ``before`` says that another frame of the field was; ``listed`` is the
+    ``route`` record the visit was made on, so that a frame of a list chosen again since is
+    not judged for the first time (m5 §43 D2). Under ``_lock``.
     """
 
     frame: Frame
     check: CellsCheck | None
     before: bool
+    listed: ReadRecord
 
 
 def _stop_named(route: RouteResult, name: str | None) -> RoutePosition | None:
@@ -6401,7 +6406,15 @@ class StandSession:
             # An undo or a redo whose field is in the list no more: the write alone.
             return go.line
         return self._field_seen(
-            stand, go, go.name, go.well, target, reached, move_s, problem
+            stand,
+            go,
+            go.name,
+            go.well,
+            target,
+            reached,
+            move_s,
+            problem,
+            walk.proposal_read,
         )
 
     def _field_add(self, stand: Microscope, walk: _FieldWalk, go: _FieldGo) -> str:
@@ -6434,7 +6447,15 @@ class StandSession:
             return self._field_said(failed)
         line = f"{name}: added in {well}"
         return self._field_seen(
-            stand, replace(go, line=line), name, well, position, position, 0.0, ""
+            stand,
+            replace(go, line=line),
+            name,
+            well,
+            position,
+            position,
+            0.0,
+            "",
+            walk.proposal_read,
         )
 
     def _field_seen(
@@ -6447,8 +6468,12 @@ class StandSession:
         reached: tuple[float, float] | None,
         move_s: float,
         problem: str,
+        listed: ReadRecord,
     ) -> str:
-        """The frame where the stage is, the channel, and the visit kept; the outcome."""
+        """The frame where the stage is, the channel, and the visit kept; the outcome.
+
+        ``listed`` is the ``route`` record the walk read, which the frame's cells keep (m5 §43 D2).
+        """
         number: int | None = None
         frame_s = 0.0
         taken: Frame | str | None = None
@@ -6484,7 +6509,7 @@ class StandSession:
         with self._lock:
             self._field_visit = visit
         if isinstance(taken, Frame):
-            self._cells_frame(taken, name)
+            self._cells_frame(taken, name, listed)
         return f"{go.line}: {problem}" if problem else go.line
 
     def _field_said(self, problem: str) -> str:
@@ -6553,11 +6578,12 @@ class StandSession:
 
         return self._judge(frame_number, change)
 
-    def _cells_frame(self, frame: Frame, name: str | None) -> None:
+    def _cells_frame(self, frame: Frame, name: str | None, listed: ReadRecord) -> None:
         """Give the visit's frame to the model, after the visit is kept (D1); on the worker.
 
         Never a Live frame: only a field's activity calls this. ``name`` is the field's, or
-        ``None`` for a point off every field.
+        ``None`` for a point off every field; ``listed`` is the ``route`` record the visit was
+        made on.
         """
         with self._lock:
             if self._cells_proposer is None and self._cells_wanted and not self._closed:
@@ -6572,7 +6598,9 @@ class StandSession:
                 check.field == name for check in doc.cells_checks
             )
         with self._lock:
-            self._cells_picture = _CellsPicture(frame=frame, check=None, before=before)
+            self._cells_picture = _CellsPicture(
+                frame=frame, check=None, before=before, listed=listed
+            )
         proposer.put(
             frame.number, frame.image, pixel_size_um=_known_um(frame.pixel_size_um)
         )
@@ -6597,6 +6625,13 @@ class StandSession:
             return FRAME_CHANGED
         if visit.name is None:
             return OFF_FIELD
+        # Where the frame was taken, not where the stage is now (m5 §43 D1): T takes the frame
+        # wherever the stage stands and keeps the field's name. ``not <=`` so that a ``nan``
+        # target refuses.
+        if visit.reached_um is None or not (
+            math.dist(visit.reached_um, visit.target_um) <= REACHED_TOLERANCE_UM
+        ):
+            return FRAME_OFF_FIELD.format(name=visit.name)
         picture = self._cells_picture
         if picture is None or picture.frame.number != frame_number:
             return NOT_YET
@@ -6694,6 +6729,16 @@ class StandSession:
                 f"the cells were not written: run document: {_flat(unreadable)}",
                 False,
             )
+        # A list chosen again (another tab, a run from the bench) since this frame was taken:
+        # its first judgement would name the new list and a field of the old one (m5 §43 D2). A
+        # frame judged before keeps its check, which names its own proposal. With no record,
+        # ``_new_check`` says the classes are not there.
+        if picture.check is None:
+            record = doc.provider("route", excluding=FieldsEditPlugin.name)
+            if record is not None and picture.listed != ReadRecord(
+                plugin=record.plugin, attempt=record.attempt
+            ):
+                return CHOSEN_AGAIN, False
         try:
             check = picture.check or self._new_check(
                 visit, picture.frame, doc, made, digest
