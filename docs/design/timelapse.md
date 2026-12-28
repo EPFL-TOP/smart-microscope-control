@@ -1258,7 +1258,7 @@ prototypes, reverted. Figures are px from the window's top at 1280 wide.
 
 #### 4.6.2 Decisions
 
-- **D64. The sheet stands in the left column**, under the marks screen's controls and over the two maps; nothing but *Live* and
+- **D64. The sheet stands in the left column** (*amended by §4.8 D80: it brings the current card into view*), under the marks screen's controls and over the two maps; nothing but *Live* and
   *End Live* is under the mosaic. The mosaic's box is the fit rule's alone (`calc(100vh - FRAME_BELOW_PX)`), and
   `ImageView.make_room_for_sheet` and `sheet_room_px` are removed: they had no other user. The sheet's box (the ticked line and
   the cards) scrolls on its own: `styles` `max-height: max(250px, calc(100vh - 380px))` and `overflow-y: auto`, never Panel's
@@ -1266,7 +1266,7 @@ prototypes, reverted. Figures are px from the window's top at 1280 wide.
 - **D65. The controls on one row**: *Drive*, `Previous (P)`, `Next (N)`, the editor's two labels (`field_editor.PREVIOUS_LABEL`,
   `NEXT_LABEL`; the marks screen's own two constants go). Under it `MARK_KEYS_LINE = "Keys: N next, P previous, K keep, D drop,
   Esc leave the review"`, then the status line (D69). `MARKS_HINT` is removed: the request card says the same two clicks.
-- **D66. One key map for the marks screen** (`MARK_KEYS`, `smc.ui.marks`), read as m5 §36 D9 reads the editor's (letters without
+- **D66. One key map for the marks screen** (*amended by §4.8 D81: `K`/`D` with none current, a press during a drive*) (`MARK_KEYS`, `smc.ui.marks`), read as m5 §36 D9 reads the editor's (letters without
   their case, no modifier, no repeat, no `Space`, no `Enter`):
 
   | Key | Action |
@@ -1291,7 +1291,7 @@ prototypes, reverted. Figures are px from the window's top at 1280 wide.
   every key. A focused `SELECT` keeps the keys whose name is longer than one character (the arrows, `Escape`, `PageUp`,
   `PageDown`, `Delete`), which are its own; a letter goes to smc. A focused checkbox or button keeps none. One listener a view
   (m5 §36 D9); the server acts by the screen it reads then (FM-169): the editor, the choice, the marks, else nothing.
-- **D69. One status line** under the controls, `mark_note`; `mark_at_line` and `marks_line` are removed (the list of a well's
+- **D69. One status line** (*amended by §4.8 D81: the standing line's cases, and when an action's words go*) under the controls, `mark_note`; `mark_at_line` and `marks_line` are removed (the list of a well's
   marks is the circles and the cards). It says, first of these that there is:
   1. the last action's words (`Going to B2_1`, `Still going to ...`, `B2_1 is the last one`, `B2_1 will not be imaged`, a click's
      line, a refusal);
@@ -1301,7 +1301,7 @@ prototypes, reverted. Figures are px from the window's top at 1280 wide.
   A drive that ends `done` clears the words, so that the line says where the stage is: **no `assumed: ...` in the tool** (the
   run's record and the log keep it, and the strip says the autofocus is off). A drive that ends otherwise says `{name} was not
   reached: {why}`, `{why}` the run's own words without their title.
-- **D70. The well select of the marks screen lists the wells in plate order**, the sheet's and `N`'s (D51), by
+- **D70. The well select of the marks screen lists the wells in plate order** (*amended by §4.8 D82: the well shown*), the sheet's and `N`'s (D51), by
   `smc.run.document.well_sort_key`, made public. The choice screen's select keeps the route's order.
 - **D71. `ASK_MARKS`' first line** reads `the objects found, if any, are circled on each well's mosaic, each with a card`: the
   cards are not under the mosaic any more, and on a well where nothing was found the old line said circles that are not there.
@@ -1385,6 +1385,55 @@ current, however it ends.
 result, and an XY limit is refused inside the move call, so that "called" is not "sent".
 
 **Not verified**: at a stand; the 1 µm against a real stage's jitter at rest.
+
+### 4.8 The keyboard review's leftovers (#1185)
+
+Fixed by #1185's plan (design session, 2026-12-28), from the reviews of #1184 (#1144). It amends §4.6 D64, D66, D69 and D70.
+It changes no recipe step, no plugin, no file of a run folder, nothing under the layer and nothing under `src/smc/selection/`.
+
+Measured 2026-12-28 on the real `ToolView`, `main` `0a9f30bc`. With objects and none current, the line read `press N to go to
+the first object` while Live went, the stand was halted or closed, or `Escape` had just been pressed during a drive: each such
+press of `N` is refused or dropped. A card's *Go to* during a drive said `goto-point is running` on the warning line, which
+stayed after the drive ended. The current object's card left the sheet's box after the first rows.
+
+- **D80. The sheet brings the current card into view** after a visit, at each press of `N`/`P` or *Previous*/*Next* (also at an
+  end of the list and while a drive goes, when the operator may have scrolled away) and when the current object changes, never
+  on a tick: the operator's own scroll stays. One hidden component a view (`smc.ui.sheet_scroll.SheetScroll`) is told the
+  current card's class (`smc-mark-<name>`, on the current card alone) and a count of presses. It looks for the card every
+  50 ms until it is built and still, then scrolls the sheet's box alone, within the part of the box the window shows (the
+  whole box when the card does not fit in it), **never with `scrollIntoView`**, which would move the window under the mosaic.
+- **D81. The standing line says what comes before `N`** (amends D69's third and fourth lines and D66's `K`/`D` with none
+  current). With a current object it is `MARK_AT`, whatever the stand does. With objects and none current, the first of these
+  that applies:
+
+  | The stand | The line |
+  |---|---|
+  | a drive goes | `Still going to B2_1` |
+  | halted | `press Resume, then N to go to the first object` |
+  | closed | `press Connect the stand, then N to go to the first object` |
+  | Live goes | `press End Live, then N to go to the first object` |
+  | another activity goes | `<activity> is running: press N when it ends` |
+  | else | `press N to go to the first object` |
+
+  With no object: during Live, `no object to go to yet: press End Live, then click the mosaic to add one` (the mosaic is not
+  shown then); during another activity, `no object to go to yet: <activity> is running`; else `NO_MARK_TO_VISIT` (a halted or
+  closed stand can still be marked). `K` and `D` with none current change nothing and say the standing line. **An action's
+  words hold only while what they were said about holds**: they go when the current object or the halt differs from when they
+  were said (another tab's visit, a *Resume*), and *Going to*, *Still going to* and a `mark when it ends` refusal also when
+  nothing runs, or another activity than then runs. **A press during a drive** (a key, *Previous*, *Next*, a card's *Go to*, a
+  tap with *Drive* armed) is dropped and said on the status line, never on the warning line; *Drive* stays armed. A tap off
+  every mark with *Drive* armed says `Drive is on: ...` only when a drive would start, else the standing line.
+- **D82. A tab with no well chosen shows the current object's well** (amends D70), else the plate's first: a reload, or a second
+  tab in the middle of a review. The operator's own choice in the tab holds.
+
+**Not chosen.** Scroll on every tick: it takes the operator's scroll away. Scroll from the server: Panel gives no position of a
+card. New words for `Escape` during a drive: the standing line already says `Still going to`.
+
+**Not done**: no hover or arrows between a card and its circle, no reframing of a picture on a resize (§4.6.4); the other
+refusals on the warning line are unchanged, each names a press that works.
+
+**Not verified (for the owner, at the rehearsal of #1071)**: the scroll and the keys in the stand's browser on Windows, and
+the sheet with a real plate's number of embryos.
 
 ## 5. Tests (by issue)
 

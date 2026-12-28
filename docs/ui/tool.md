@@ -444,8 +444,9 @@ NIS-Elements.
 ### The marks
 
 On the **Marks** screen (a recipe that asks for marks, [`timelapse.md`](../design/timelapse.md)
-§3, §4.4, §4.6) the right half is the mosaic of one well, chosen in the list above it (the wells in
-plate order), and under it only *Live* and *End Live* (no Z buttons: a mark's Z is its field's). The
+§3, §4.4, §4.6, §4.8) the right half is the mosaic of one well, chosen in the list above it (the wells in
+plate order; until you choose one it is the current object's well, so that a page loaded again or a
+second tab in the middle of a review shows where you are, else the plate's first), and under it only *Live* and *End Live* (no Z buttons: a mark's Z is its field's). The
 left half is the question (*Choose the objects to image*, in three steps), the button *Chosen: go
 on*, one row with *Drive (a click on a mark moves the stage there)*, **Previous (P)** and **Next
 (N)**, the keys (`Keys: N next, P previous, K keep, D drop, Esc leave the review`), **one status
@@ -463,12 +464,17 @@ ticked: the time-lapse images them in this order`).
 
 - **Tick a card** (or untick it) to say that the time-lapse is to image that object; the circle
   changes colour on the mosaic. **Go to** sends the stage there, as a click on the mark with
-  Drive armed does, and the card's border is the current object's.
+  Drive armed does, and the card's border is the current object's. While the stage still goes a
+  *Go to* is dropped and the status line says `Still going to B2_1`, as a key or a button does.
+  **The sheet scrolls by itself** so that the current object's card is in view after a visit, at
+  each press of *Next*, *Previous*, `N` or `P` (also at an end of the list) and when another tab
+  moves the current object; a tick never scrolls, so your own scroll stays.
 - **Next** and **Previous** take the stage to the next or the previous object in the sheet's order
   from the one last visited (the first, when none was), and the well's mosaic follows; at the
   ends the page says `B2_6 is the last one` and moves nothing (the buttons do not wrap). With no
-  object at all they say `no object to go to yet: click the mosaic to add one`. A visit that
-  moved nothing (a limit or the frame of Z refused it, the autofocus stayed on, STOP came before
+  object at all they say `no object to go to yet: click the mosaic to add one` (during Live, `...
+  press End Live, then click the mosaic to add one`; while another activity runs, `... scan is
+  running`). A visit that moved nothing (a limit or the frame of Z refused it, the autofocus stayed on, STOP came before
   the move) leaves the current object as it was, so *Next* goes to the same one again; the way
   past a mark refused each time is the *Go to* of the card after it. A visit that stopped or
   failed after the stage had moved keeps the new one, since the stage is over it or on the way.
@@ -485,19 +491,35 @@ and a held key is read once:
 | `Escape` | leave the review: no object is current, *Drive* goes off, nothing moves |
 
 `K` and `D` move nothing and do not go on to the next object; pressed twice they change nothing.
-**`D` never removes a mark**: a click on its circle does. With no current object `K` and `D` say
-`press N to go to the first object`. While the stage still goes to an object a key is dropped, not
-queued, and the line says `Still going to B2_1` (the two buttons say the same); `Escape` is not
-dropped. A key goes to smc from a focused checkbox or button; a field that takes text keeps every
-key, and a focused list keeps the arrows, `Escape`, `PageUp`, `PageDown` and `Delete` (it passes the
-letters on).
+**`D` never removes a mark**: a click on its circle does. With no current object `K` and `D` change
+nothing and the line says what comes before `N`, as below. While the stage still goes to an object a
+key is dropped, not queued, and the line says `Still going to B2_1` (the two buttons, a card's
+*Go to* and a click on a mark with Drive on say the same); `Escape` is not dropped. A key goes to smc
+from a focused checkbox or button; a field that takes text keeps every key, and a focused list keeps
+the arrows, `Escape`, `PageUp`, `PageDown` and `Delete` (it passes the letters on).
 
 **The status line** says, first of these that there is: what your last action did (`Going to
 B2_1`, `B2_6 is the last one`, `B2_1 will not be imaged`, a click, a refusal); else, with a current
-object, `B2_1: 1 of 6, to image` (or `not to image`); else `press N to go to the first object`; with
-no mark, `no object to go to yet: click the mosaic to add one`. A drive that ends done clears the
-words, so that the line says where the stage is (the run's record keeps what it assumed); a drive
-that ends otherwise says `B2_1 was not reached: ...`, with the run's own reason.
+object, `B2_1: 1 of 6, to image` (or `not to image`), whatever the stand does; else, with objects and
+none current, what comes before `N`, the first that applies:
+
+| The stand | The line |
+|---|---|
+| a drive goes | `Still going to B2_1` |
+| halted | `press Resume, then N to go to the first object` |
+| closed | `press Connect the stand, then N to go to the first object` |
+| Live goes | `press End Live, then N to go to the first object` |
+| another activity goes | `scan is running: press N when it ends` |
+| else | `press N to go to the first object` |
+
+With no mark it says `no object to go to yet: click the mosaic to add one` (a halted or closed
+stand can still be marked; during Live `... press End Live, then click the mosaic to add one`, during
+another activity `no object to go to yet: scan is running`). What an action said goes when what it
+was said about no longer holds: the current object or the halt changed (another tab, a *Resume*), and
+`Going to`, `Still going to` and a `mark when it ends` refusal also when the drive or activity ended.
+A drive that ends done clears the words, so that the line says where the stage is (the run's record
+keeps what it assumed); a drive that ends otherwise says `B2_1 was not reached: ...`, with the run's
+own reason.
 
 - **Click an object smc did not find** on the mosaic: it is marked, **ticked**, `<well>_<n>` (`B4_1`, `B4_2`, ...), a circle
   with its name on the mosaic, and the line says where and at which Z
@@ -515,7 +537,9 @@ that ends otherwise says `B2_1 was not reached: ...`, with the run's own reason.
   that you do not want it.
 - **Drive**: switch it on, then click a mark: the stage goes to its X, Y and Z (`goto-point`, the
   autofocus switched off before the move as *Go to* does), and Drive switches itself off. A click
-  off every mark with Drive on moves nothing (`Drive is on: click a mark to go to it`). A mark
+  off every mark with Drive on moves nothing (`Drive is on: click a mark to go to it`, said while a
+  drive would start; else the line says what comes before `N`). While the stage still goes to an
+  object a click on a mark is dropped, said on the status line, and Drive stays on. A mark
   whose Z the stand will not take is refused before anything moves: the line says why, and the
   stage stays where it is. On the Zeiss before its first objective turn (Z's frame in doubt), a
   mark at the Z the drive already reads is reached in XY and Z is left where it is. While Live
