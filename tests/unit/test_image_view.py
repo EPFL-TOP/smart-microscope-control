@@ -371,6 +371,8 @@ def test_a_box_at_the_top_edge_draws_its_name_inside(pixel_size_um: float) -> No
     ]
     expected = ["top", "top", "bottom", "bottom"]
     view = ImageView()
+    # The labels read the column from the start, with no box yet and after a clear.
+    assert list(view.boxes_source.data["baseline"]) == []
 
     view.show(_frame(100, 200), bit_depth=16, pixel_size_um=pixel_size_um, boxes=boxes)
     assert list(view.boxes_source.data["baseline"]) == expected
@@ -379,6 +381,8 @@ def test_a_box_at_the_top_edge_draws_its_name_inside(pixel_size_um: float) -> No
     assert list(view.boxes_source.data["baseline"]) == []
     view.set_boxes(boxes)
     assert list(view.boxes_source.data["baseline"]) == expected
+    view.clear("nothing")
+    assert list(view.boxes_source.data["baseline"]) == []
 
 
 def _reframe(view: ImageView) -> list[int]:

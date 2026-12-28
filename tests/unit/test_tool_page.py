@@ -11058,6 +11058,22 @@ def test_the_visits_problem_is_read_in_the_enlarged_editor(
     assert not view.enlarged_line.visible
 
 
+def test_a_warning_is_read_in_the_enlarged_view_on_the_choice_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §43 D3: the full-window view covers the warning line on every screen, not only the
+    # editor's.
+    view, _seed = _the_choice(page, monkeypatch)
+    monkeypatch.setattr(page, "choose_again", lambda band: None)
+    view.image_view.enlarge_toggle.value = True
+
+    view.choose_again_button.clicks += 1
+
+    assert view.message.object == BAND_SAME
+    assert view.enlarged_line.visible
+    assert view.enlarged_line.object == BAND_SAME
+
+
 def test_the_enlarged_line_stands_in_the_image_view_once(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
