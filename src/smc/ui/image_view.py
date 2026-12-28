@@ -50,6 +50,7 @@ from bokeh.plotting import figure
 from smc.ui.frames import SPOT_RADIUS_PX, Box, Spot, display_image
 
 __all__ = [
+    "BOX_NAME_INSIDE_FRAC",
     "BOX_TEXT_CHARS",
     "ENLARGE_LABEL",
     "IMAGE_FIGURE_NAME",
@@ -78,6 +79,11 @@ STILL_MAX_SIDE_PX = 2048
 #: A box's text is cut here: a cells file is data (FM-125), and a label of a few hundred
 #: characters would cover the field.
 BOX_TEXT_CHARS = 60
+
+#: A box whose top lies within this share of the picture's height from the picture's top draws
+#: its name under the box's top line: above it, the name would be cut off by the picture's edge
+#: (m5 §43 D5, #1194; a box at row 0 of a 40x frame).
+BOX_NAME_INSIDE_FRAC: Final = 0.05
 
 ENLARGE_LABEL = "Enlarge"
 REDUCE_LABEL = "Reduce"
@@ -192,6 +198,7 @@ _EMPTY_BOXES: dict[str, list[Any]] = {
     "bottom": [],
     "colour": [],
     "text": [],
+    "baseline": [],
 }
 _EMPTY_SPOTS: dict[str, list[Any]] = {"x": [], "y": [], "colour": [], "text": []}
 
@@ -404,7 +411,7 @@ class ImageView:
                 text="text",
                 source=self.boxes_source,
                 text_color="colour",
-                text_baseline="bottom",
+                text_baseline=field("baseline"),
                 text_font_size="11px",
             )
         )
@@ -584,7 +591,7 @@ class ImageView:
             notes.append(f"{skipped} box{'' if skipped == 1 else 'es'} not drawn")
         # The boxes first, the picture last: the reframe (a ``CustomJS`` on the picture's data)
         # then reads the bounds of the boxes as they are now, not of the last picture's.
-        self.boxes_source.data = _box_columns(drawn, scale)
+        self.boxes_source.data = _box_columns(drawn, scale, extent[1])
         placed = [
             spot
             for spot in spots
@@ -692,7 +699,8 @@ class ImageView:
         encloses no area is left out; the next ``show`` and ``clear`` take them away.
         """
         drawn = [box for box in boxes if _encloses_an_area(box)]
-        self.boxes_source.data = _box_columns(drawn, self._scale)
+        height = 0.0 if self._extent is None else self._extent[1]
+        self.boxes_source.data = _box_columns(drawn, self._scale, height)
 
     def _empty_layers(self) -> None:
         """No box, no spot and no overlay: what a picture that carries none of them leaves."""
@@ -1008,8 +1016,16 @@ def _ring_data(overlay: Overlay | None, scale: float) -> dict[str, list[Any]]:
     }
 
 
-def _box_columns(drawn: Sequence[Box], scale: float) -> dict[str, list[Any]]:
-    """The boxes' data source: their edges in the figure's units, ``scale`` a pixel, their colour and text."""
+def _box_columns(
+    drawn: Sequence[Box], scale: float, height: float
+) -> dict[str, list[Any]]:
+    """The boxes' data source: their edges in the figure's units, ``scale`` a pixel, their colour and text.
+
+    ``baseline`` is where a box's name stands on its top line: above it, but under it for a box
+    near the picture's top, whose name would be cut off (``BOX_NAME_INSIDE_FRAC`` of ``height``,
+    the picture's in the same units, ``0.0`` before the first picture).
+    """
+    inside = BOX_NAME_INSIDE_FRAC * height
     return {
         "left": [box.col0 * scale for box in drawn],
         "right": [box.col1 * scale for box in drawn],
@@ -1017,6 +1033,7 @@ def _box_columns(drawn: Sequence[Box], scale: float) -> dict[str, list[Any]]:
         "bottom": [box.row1 * scale for box in drawn],
         "colour": [box.colour for box in drawn],
         "text": [box.text[:BOX_TEXT_CHARS] for box in drawn],
+        "baseline": ["top" if box.row0 * scale < inside else "bottom" for box in drawn],
     }
 
 
