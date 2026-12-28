@@ -57,8 +57,13 @@ from smc.data.draw import UNPLACED_GREY, Canvas, canvas_of
 from smc.drive import ONE_SHOT_AUTOFOCUS
 from smc.hardware import Microscope
 from smc.hardware.backends import mm
-from smc.hardware.capabilities import Autofocus, XYStage
-from smc.hardware.errors import CoreError, HardwareError
+from smc.hardware.capabilities import XY, Autofocus, XYStage, ZStage
+from smc.hardware.errors import (
+    CoreError,
+    HardwareError,
+    MotionStoppedError,
+    SafetyRefusedError,
+)
 from smc.hardware.profile import (
     AutofocusSection,
     HolderSection,
@@ -7087,10 +7092,8 @@ def test_a_key_while_a_visit_goes_is_dropped_and_said(
     assert page.current_mark() is None
 
 
-def _held_goto_point(
-    page: PlatePage, monkeypatch: pytest.MonkeyPatch
-) -> tuple[threading.Event, threading.Event]:
-    """``goto-point`` as installed, its XY move held until released: ``(entered, release)``."""
+def _install_goto_point(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``goto-point`` as installed: the real plugin, beside the page's two test plugins."""
     installed = EntryPoint(
         name="goto-point",
         value="smc.plugins.goto_point:GotoPointPlugin",
@@ -7101,6 +7104,13 @@ def _held_goto_point(
         "_entry_points",
         [*(page.session._entry_points or []), installed],
     )
+
+
+def _held_goto_point(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> tuple[threading.Event, threading.Event]:
+    """``goto-point`` as installed, its XY move held until released: ``(entered, release)``."""
+    _install_goto_point(page, monkeypatch)
     stage = page.session._stand().require(XYStage)
     move = stage.move_to_um
     entered, release = threading.Event(), threading.Event()
@@ -7205,6 +7215,286 @@ def test_a_drive_that_ends_in_the_middle_of_a_tick_leaves_no_wrong_line(
     view.tick()
 
     assert view.mark_note.object == line
+
+
+# --- what a visit that did not get there leaves current (timelapse §4.7 D79, #1172) -------------
+
+
+def _at_the_marks(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    """The marks screen with ``THREE_MARKS`` and ``goto-point`` installed; no visit yet."""
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    _install_goto_point(page, monkeypatch)
+    return view
+
+
+def _at_the_first_mark(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> ToolView:
+    """``_at_the_marks``, after a first visit to ``B2_1`` that ended done."""
+    view = _at_the_marks(page, monkeypatch)
+    _drive(page, view, "n")
+    assert page.current_mark() == "B2_1"
+    assert view.mark_note.object == "B2_1: 1 of 3, to image"
+    return view
+
+
+def _drive(page: PlatePage, view: ToolView, key: str) -> None:
+    """The key's visit, its end waited for and the tick that reads it."""
+    _key(view, key)
+    assert page.join(WAIT_S)
+    view.tick()
+
+
+def _refused(*args: Any, **kwargs: Any) -> Any:
+    raise SafetyRefusedError("XY target is outside the soft limits")
+
+
+def _current_cards(view: ToolView) -> list[bool]:
+    return [CURRENT_CARD_NAME in card.css_classes for card in view.sheet.objects]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    "ends",
+    ["a-guard-refuses", "a-guard-refuses-and-xy-reads-0.5-um-off", "stop-before"],
+)
+def test_a_visit_that_moved_nothing_gives_back_the_mark_before_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    stage = page.session._stand().require(XYStage)
+    move, read = stage.move_to_um, stage.position_um
+    reads: list[None] = []
+
+    def stopped(*args: Any, **kwargs: Any) -> Any:
+        page.stop()
+        return move(*args, **kwargs)
+
+    def drifting() -> XY:
+        at = read()
+        if threading.current_thread().name != "smc-ui-goto-point":
+            return at
+        reads.append(None)
+        return at if len(reads) == 1 else XY(at.x_um + 0.5, at.y_um)
+
+    monkeypatch.setattr(
+        stage, "move_to_um", stopped if ends == "stop-before" else _refused
+    )
+    if ends.endswith("um-off"):
+        monkeypatch.setattr(stage, "position_um", drifting)
+
+    _drive(page, view, "n")
+
+    assert page.current_mark() == "B2_1"
+    assert view.mark_note.object.startswith("B2_2 was not reached: ")
+    assert _current_cards(view) == [True, False, False]
+    if ends.endswith("um-off"):
+        assert len(reads) == 2  # the second one is the reading that was compared
+    if ends == "stop-before":
+        # The activity's STOP reached the run: a stop, not a failure, is said.
+        assert page.status().outcome == "Go to a mark stopped by STOP"
+
+    monkeypatch.setattr(stage, "move_to_um", move)
+    monkeypatch.setattr(stage, "position_um", read)
+    if ends == "stop-before":
+        page.resume()
+    _drive(page, view, "n")
+
+    assert page.current_mark() == "B2_2"
+    assert view.mark_note.object == "B2_2: 2 of 3, not to image"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    "ends", ["z-fails", "stop-in-the-travel", "z-fails-after-a-move-along-x"]
+)
+def test_a_visit_that_failed_after_xy_moved_keeps_the_new_mark(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    stand = page.session._stand()
+    stage, focus = stand.require(XYStage), stand.require(ZStage)
+    move = stage.move_to_um
+
+    def stopped_after(*args: Any, **kwargs: Any) -> Any:
+        move(*args, **kwargs)
+        raise MotionStoppedError("xy_stage XY")
+
+    def z_fails(*args: Any, **kwargs: Any) -> Any:
+        raise HardwareError("the focus drive did not answer")
+
+    if ends == "stop-in-the-travel":
+        monkeypatch.setattr(stage, "move_to_um", stopped_after)
+    else:
+        monkeypatch.setattr(focus, "move_to_um", z_fails)
+
+    if ends == "z-fails-after-a-move-along-x":
+        marks = {m.name: m for m in page.marks()}
+        assert marks["B3_1"].y_um == marks["B2_1"].y_um
+        view.sheet.objects[2][2].clicks += 1  # the card's *Go to* B3_1
+        assert page.join(WAIT_S)
+        view.tick()
+        reached, lit = "B3_1", [False, False, True]
+    else:
+        _drive(page, view, "n")
+        reached, lit = "B2_2", [False, True, False]
+
+    assert view.mark_note.object.startswith(f"{reached} was not reached: ")
+    assert page.current_mark() == reached
+    assert _current_cards(view) == lit
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_first_visit_refused_leaves_no_current_mark(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _at_the_marks(page, monkeypatch)
+    stage = page.session._stand().require(XYStage)
+    move = stage.move_to_um
+    monkeypatch.setattr(stage, "move_to_um", _refused)
+
+    _drive(page, view, "n")
+
+    assert view.mark_note.object.startswith("B2_1 was not reached: ")
+    assert page.current_mark() is None
+    assert _current_cards(view) == [False, False, False]
+
+    monkeypatch.setattr(stage, "move_to_um", move)
+    _drive(page, view, "n")
+    assert page.current_mark() == "B2_1"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_two_refused_visits_keep_the_mark_before_them(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    stage = page.session._stand().require(XYStage)
+    monkeypatch.setattr(stage, "move_to_um", _refused)
+    _drive(page, view, "n")
+
+    view.sheet.objects[2][2].clicks += 1  # the card's *Go to* B3_1
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert view.mark_note.object.startswith("B3_1 was not reached: ")
+    assert page.current_mark() == "B2_1"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_done_visit_keeps_the_new_mark_though_xy_reads_unchanged(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A dry run, or a mark at the point the stage is on: nothing to move and it ends done.
+    view = _at_the_first_mark(page, monkeypatch)
+    stage = page.session._stand().require(XYStage)
+    monkeypatch.setattr(stage, "move_to_um", lambda *a, **k: stage.position_um())
+    before = stage.position_um()
+
+    _drive(page, view, "n")
+
+    assert stage.position_um() == before
+    assert page.current_mark() == "B2_2"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize("unread", ["before-the-drive", "after-the-drive"])
+def test_a_visit_with_an_unreadable_xy_keeps_the_new_mark(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    unread: str,
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    stage = page.session._stand().require(XYStage)
+    read = stage.position_um
+    reads: list[None] = []
+    bad = 1 if unread == "before-the-drive" else 2
+
+    def unreadable() -> XY:
+        if threading.current_thread().name != "smc-ui-goto-point":
+            return read()
+        reads.append(None)
+        if len(reads) == bad:
+            raise HardwareError("the XY stage did not answer")
+        return read()
+
+    monkeypatch.setattr(stage, "position_um", unreadable)
+    monkeypatch.setattr(stage, "move_to_um", _refused)
+
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        _drive(page, view, "n")
+
+    assert page.current_mark() == "B2_2"
+    assert "XY could not be read: HardwareError: the XY stage did not answer" in (
+        caplog.text
+    )
+    # The drive's words are the refusal's, not the read's.
+    outcome = page.status().outcome
+    assert outcome is not None
+    assert "outside the soft limits" in outcome
+    assert "did not answer" not in outcome
+
+
+def _hold_then_refuse(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> tuple[threading.Event, threading.Event]:
+    """The next XY moves wait for ``release`` and are then refused: ``(entered, release)``."""
+    stage = page.session._stand().require(XYStage)
+    entered, release = threading.Event(), threading.Event()
+
+    def held_then_refused(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(WAIT_S), "the test never released the move"
+        return _refused()
+
+    monkeypatch.setattr(stage, "move_to_um", held_then_refused)
+    return entered, release
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_visit_pressed_as_a_refused_drive_ends_keeps_the_mark_before_both(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The mark before is read once the new drive has started, when the one before it has ended
+    # and its answer is in: read before, it would be the refused mark, never reached (D79).
+    view = _at_the_first_mark(page, monkeypatch)
+    entered, release = _hold_then_refuse(page, monkeypatch)
+    refuse_if_busy = page.session.refuse_if_busy
+
+    def as_it_ends() -> None:
+        release.set()
+        assert page.join(WAIT_S)
+        refuse_if_busy()
+
+    try:
+        _key(view, "n")  # B2_2, held
+        assert entered.wait(WAIT_S)
+        monkeypatch.setattr(page.session, "refuse_if_busy", as_it_ends)
+        page.visit_mark("B3_1")
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+
+    assert page.current_mark() == "B2_1"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_escape_during_a_drive_that_is_refused_leaves_no_current_mark(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    entered, release = _hold_then_refuse(page, monkeypatch)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+        _key(view, "Escape")
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert page.current_mark() is None
 
 
 @pytest.mark.parametrize("key", sorted(MARK_KEYS))
