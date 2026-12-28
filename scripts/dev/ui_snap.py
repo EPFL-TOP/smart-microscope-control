@@ -882,6 +882,12 @@ TOOL_NEXT = "Next (N)"
 TOOL_NEXT_CLASS = "smc-tool-next"
 TOOL_SHEET_CLASS = "smc-tool-sheet"
 TOOL_CARD_CLASS = "smc-card"
+#: The sheet's scrolling box and the current card (``tool_page.SHEET_BOX_NAME``,
+#: ``CURRENT_CARD_NAME``), and what *Next* says at the end of the sheet (``LAST_MARK``), each
+#: pinned by a test (timelapse §4.8 D80, #1185).
+TOOL_SHEET_BOX_CLASS = "smc-tool-sheet-box"
+TOOL_CURRENT_CARD_CLASS = "smc-current"
+TOOL_LAST_MARK = "{name} is the last one"
 TOOL_MARK_AT = re.compile(r"^(\S+): (\d+) of (\d+), (to image|not to image)$")
 #: A visit that did not get there (``marks.NOT_REACHED_MARK``), the line of a tick by *K* and *D*
 #: (``StandSession.tick_mark``), and the line with marks and none current (``marks.FIRST_STEP``).
@@ -4547,11 +4553,75 @@ def _act_tool_mark_keys(page: Any, stand: Stand) -> list[tuple[str, str]]:
     ]
 
 
+def _current_card_in_view(page: Any) -> str:
+    """Where the current card stands in the sheet and the window: ``in view (...)`` when wholly inside both, else ``OUT of view (...)``, with the rows (timelapse §4.8 D80, #1185).
+
+    The sheet's box scrolls on its own, so that a card can be in the window and out of the box.
+    A card a pixel off is in view (assumed: the browser's sub-pixel positions).
+    """
+    card = page.locator(f".{TOOL_CARD_CLASS}.{TOOL_CURRENT_CARD_CLASS}")
+    if not card.count():
+        return "OUT of view (no card is current)"
+    rows = card.first.bounding_box()
+    sheet = page.locator(f".{TOOL_SHEET_BOX_CLASS}").first.bounding_box()
+    if rows is None or sheet is None:
+        return "OUT of view (the card or the sheet is not drawn)"
+    window = page.viewport_size["height"]
+    top = max(sheet["y"], 0.0)
+    bottom = min(sheet["y"] + sheet["height"], window)
+    card_top, card_bottom = rows["y"], rows["y"] + rows["height"]
+    inside = card_top >= top - 1.0 and card_bottom <= bottom + 1.0
+    return (
+        f"{'in view' if inside else 'OUT of view'} (card y {card_top:.0f} to "
+        f"{card_bottom:.0f}, sheet {top:.0f} to {bottom:.0f} in a window of {window})"
+    )
+
+
+def _selected_well(page: Any) -> str:
+    """The well the well select shows now (its selected option's words), ``none`` when it draws none."""
+    option = page.locator(f".{TOOL_MOSAIC_WELL_CLASS} option:checked")
+    if not option.count():
+        return "none"
+    return str(option.first.inner_text()).strip()
+
+
+def _walk_the_current_card(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Where the current card stands after the last card's *Go to*, ``N`` at the end with the sheet scrolled away, a new load of the page and ``P`` at 1280 x 620 (timelapse §4.8 D80, D82, #1185).
+
+    A card's box is focused before each key, which also scrolls the sheet to the first card: the
+    press is what brings the current card back. The viewport is the run's again and the page
+    loaded anew at the end, so that ``tool-mark-driven`` starts as before.
+    """
+    _the_sheet(page).last.locator("button").click()
+    found = _visit_line([_wait_for_the_visit(page)])
+    name = "" if found is None else found[0]
+    _focus_a_card(page)
+    page.keyboard.press("n")
+    _wait_for_the_words(page, TOOL_LAST_MARK.format(name=name))
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    readings = [("card after N at the end", _current_card_in_view(page))]
+    _reload_the_marks(page)
+    readings.append(("card after a new load", _current_card_in_view(page)))
+    readings.append(("well shown after a new load", _selected_well(page)))
+    try:
+        _short_page(page)
+        _focus_a_card(page)
+        page.keyboard.press("p")
+        _wait_for_the_visit(page, other_than=name)
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        readings.append(("card after P at 620 px", _current_card_in_view(page)))
+    finally:
+        _after_short(page, stand)
+        _reload_the_marks(page)
+    return readings
+
+
 def _after_tool_mark_keys(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """The sheet's count and the well the select shows, after the keys."""
+    """The sheet's count and the well the select shows after the keys, then where the current card stands as the walk goes on (timelapse §4.8, #1185)."""
     return [
         ("line over the sheet", _ticked_line(page)),
         ("well select", _well_options(page)),
+        *_walk_the_current_card(page, stand),
     ]
 
 
