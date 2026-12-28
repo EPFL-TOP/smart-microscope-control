@@ -142,6 +142,7 @@ from smc.ui.marks import (
     MARK_KEYS,
     MARK_KEYS_LINE,
     NO_FRAME_HERE,
+    NO_MARK_DURING_LIVE,
     NO_MARK_TO_VISIT,
     THUMB_PX,
     thumbnail,
@@ -7561,7 +7562,28 @@ def test_the_line_asks_for_resume_connect_or_end_live_before_n(
     view.tick()
 
     assert view.mark_note.object == line
+    # K and D with none current say the same line, never the old "press N" (§4.8 D81).
+    for key in ("k", "d"):
+        view._say_mark("something said before")
+        _key(view, key)
+        assert view.mark_note.object == line
     if hold is _go_live:
+        page.live(False)
+        settle(page)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_next_with_no_mark_during_live_says_the_mosaic_is_not_there_to_click(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(page, monkeypatch)
+    page.live(True)
+    view.tick()
+    try:
+        view.next_button.clicks += 1
+
+        assert view.mark_note.object == NO_MARK_DURING_LIVE
+    finally:
         page.live(False)
         settle(page)
 

@@ -42,8 +42,15 @@ def test_the_browser_side_places_the_card_once_its_box_is_still_and_scrolls_no_w
     assert "tries < 60" in esm
     assert "card.height > 0" in esm
     assert "every((value, i) => value === last[i])" in esm
-    # The box scrolls, never the window: scrollIntoView would move the mosaic too.
-    assert "box.scrollTop +=" in esm
+    # Once built and still, the card is placed, once.
+    assert "place(box, card, frame);\n          return;" in esm
+    # The box scrolls, never the window: scrollIntoView would move the mosaic too. Down when the
+    # card is under the part the window shows, up when it is over it.
+    assert (
+        "if (card.bottom > bottom) {\n"
+        "      box.scrollTop += Math.min(card.bottom - bottom, card.top - top);" in esm
+    )
+    assert "} else if (card.top < top) {\n      box.scrollTop += card.top - top;" in esm
     assert "scrollIntoView" not in esm
     assert "window.scroll" not in esm
     assert "window.innerHeight" in esm
