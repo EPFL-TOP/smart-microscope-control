@@ -24,7 +24,8 @@ Next and Previous of the marks screen (D52) and ``thumbnail`` the crop of a card
 
 The marks are also chosen at the keyboard (timelapse §4.6): ``MARK_KEYS`` is the screen's one key
 map (D66), and the screen's one status line (D69) is said by ``mark_standing_line`` when no
-action has words of its own, and by ``drive_end_words`` when a drive to a mark ends.
+action has words of its own, and by ``drive_end_words`` when a drive to a mark ends. The
+standing line says what comes before ``N`` when a press of it would be refused (§4.8 D81).
 """
 
 from __future__ import annotations
@@ -40,14 +41,18 @@ from PIL import Image
 from smc.data.draw import Canvas
 from smc.plugins.slots import ScanFrame, WellObject
 from smc.run import Mark, MosaicField, ordered_marks
+from smc.ui.field_editor import BUSY
 from smc.ui.frames import SPOT_RADIUS_PX
 from smc.ui.plate_drawing import MapFlips
-from smc.ui.tool import LABEL_END_LIVE
+from smc.ui.tool import LABEL_CONNECT, LABEL_END_LIVE, LIVE_ACTIVITY
 from smc.ui.well_mosaic import drawn_point
 
 __all__ = [
     "FIRST_STEP",
+    "FIRST_STEP_AFTER",
+    "FIRST_STEP_WHEN_IT_ENDS",
     "GOTO_MARK_DURING_LIVE",
+    "GOTO_POINT",
     "MARK_AT",
     "MARK_KEYS",
     "MARK_KEYS_LINE",
@@ -57,7 +62,9 @@ __all__ = [
     "MAX_MARKS",
     "NOT_REACHED_MARK",
     "NO_FRAME_HERE",
+    "NO_MARK_DURING_LIVE",
     "NO_MARK_TO_VISIT",
+    "NO_MARK_WHILE_RUNNING",
     "THUMB_PX",
     "THUMB_SIDE_UM",
     "TOO_MANY_MARKS",
@@ -129,21 +136,57 @@ MARK_KEYS_LINE: Final = "Keys: N next, P previous, K keep, D drop, Esc leave the
 MARK_TO_IMAGE: Final = "to image"
 MARK_NOT_TO_IMAGE: Final = "not to image"
 MARK_AT: Final = "{name}: {i} of {n}, {state}"
-#: The line while there are marks and none is current, and what ``K`` and ``D`` say then.
+#: The line while there are marks and none is current, and ``N`` is not refused.
 FIRST_STEP: Final = "press N to go to the first object"
+#: The line when ``N`` would be refused and a press of the page clears the way (timelapse §4.8
+#: D81): ``{press}`` is *Resume*, *Connect the stand* or *End Live*, the button's own label.
+FIRST_STEP_AFTER: Final = "press {press}, then N to go to the first object"
+#: The same when another activity goes, which nobody ends from this screen.
+FIRST_STEP_WHEN_IT_ENDS: Final = "{running} is running: press N when it ends"
 #: The line with no mark at all, and what *Next* says then.
 NO_MARK_TO_VISIT: Final = "no object to go to yet: click the mosaic to add one"
+#: The same while Live goes, when the mosaic is not shown (D27), and while another activity goes,
+#: when a click on it is refused.
+NO_MARK_DURING_LIVE: Final = (
+    f"no object to go to yet: press {LABEL_END_LIVE}, then click the mosaic to add one"
+)
+NO_MARK_WHILE_RUNNING: Final = "no object to go to yet: {running} is running"
+#: The activity of a drive to a mark (``PlatePage.goto_mark``), whose title the drive's
+#: outcome starts with.
+GOTO_POINT: Final = "goto-point"
+#: The header's button that clears a halt (``ToolView.resume_button``, which a test pins it to).
+_LABEL_RESUME: Final = "Resume"
 #: A drive to a mark that did not end ``done``; ``{why}`` is the run's own words without their
 #: title (timelapse D69).
 NOT_REACHED_MARK: Final = "{name} was not reached: {why}"
 
 
-def mark_standing_line(marks: Sequence[Mark], current: str | None) -> str:
-    """The marks screen's status line when no action has words of its own (timelapse D69).
+def mark_standing_line(
+    marks: Sequence[Mark],
+    current: str | None,
+    *,
+    running: str | None = None,
+    halted: bool = False,
+    connected: bool = True,
+    going_to: str = "the mark",
+) -> str:
+    """The marks screen's status line when no action has words of its own (timelapse D69, §4.8 D81).
 
-    ``MARK_AT`` for the ``current`` mark, its place counted in the order the sheet shows and
-    the time-lapse images in (``ordered_marks``); ``FIRST_STEP`` while there are marks and none
-    is current (a mark removed in another tab is not current); ``NO_MARK_TO_VISIT`` with none.
+    ``MARK_AT`` for the ``current`` mark, whatever the stand does, its place counted in the order
+    the sheet shows and the time-lapse images in (``ordered_marks``). While there are marks and
+    none is current (a mark removed in another tab is not current), the line says what stands
+    between the operator and a press of ``N`` that works: a drive that goes (``going_to``, its
+    mark), a halt, a closed stand, Live or another activity; else ``FIRST_STEP``. With no mark,
+    what stands between the operator and a click on the mosaic: Live, or another activity; a
+    halted or closed stand can still be marked.
+
+    Args:
+        marks: Every well's marks.
+        current: The mark the stage was last taken to.
+        running: The activity that goes, ``None`` when none does.
+        halted: Whether a STOP holds the stand.
+        connected: Whether the session holds a stand.
+        going_to: The mark the drive that goes was started to.
     """
     ordered = ordered_marks(marks)
     for i, mark in enumerate(ordered, start=1):
@@ -154,7 +197,23 @@ def mark_standing_line(marks: Sequence[Mark], current: str | None) -> str:
                 n=len(ordered),
                 state=MARK_TO_IMAGE if mark.ticked else MARK_NOT_TO_IMAGE,
             )
-    return FIRST_STEP if ordered else NO_MARK_TO_VISIT
+    if not ordered:
+        if running == LIVE_ACTIVITY:
+            return NO_MARK_DURING_LIVE
+        if running is not None:
+            return NO_MARK_WHILE_RUNNING.format(running=running)
+        return NO_MARK_TO_VISIT
+    if running == GOTO_POINT:
+        return BUSY.format(name=going_to)
+    if halted:
+        return FIRST_STEP_AFTER.format(press=_LABEL_RESUME)
+    if not connected:
+        return FIRST_STEP_AFTER.format(press=LABEL_CONNECT)
+    if running == LIVE_ACTIVITY:
+        return FIRST_STEP_AFTER.format(press=LABEL_END_LIVE)
+    if running is not None:
+        return FIRST_STEP_WHEN_IT_ENDS.format(running=running)
+    return FIRST_STEP
 
 
 def drive_end_words(name: str, outcome: str | None, *, title: str) -> str:

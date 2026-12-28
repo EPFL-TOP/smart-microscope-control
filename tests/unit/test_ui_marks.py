@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -363,6 +365,89 @@ def test_the_standing_line_says_the_current_mark_the_first_step_or_that_none_exi
     assert mark_standing_line(marks, "B9_9") == FIRST_STEP
     assert mark_standing_line([], None) == NO_MARK_TO_VISIT
     assert mark_standing_line([], "B2_1") == NO_MARK_TO_VISIT
+
+
+@pytest.mark.parametrize(
+    ("facts", "line"),
+    [
+        ({}, "press N to go to the first object"),
+        ({"running": "goto-point", "going_to": "B2_1"}, "Still going to B2_1"),
+        ({"running": "goto-point"}, "Still going to the mark"),
+        ({"running": "goto-point", "halted": True}, "Still going to the mark"),
+        ({"halted": True}, "press Resume, then N to go to the first object"),
+        (
+            {"halted": True, "running": "live"},
+            "press Resume, then N to go to the first object",
+        ),
+        (
+            {"halted": True, "connected": False},
+            "press Resume, then N to go to the first object",
+        ),
+        (
+            {"connected": False},
+            "press Connect the stand, then N to go to the first object",
+        ),
+        ({"running": "live"}, "press End Live, then N to go to the first object"),
+        ({"running": "scan"}, "scan is running: press N when it ends"),
+    ],
+    ids=[
+        "idle",
+        "a-drive",
+        "a-drive-of-another-tab",
+        "a-drive-being-stopped",
+        "halted",
+        "halted-and-live",
+        "halted-and-closed",
+        "closed",
+        "live",
+        "another-activity",
+    ],
+)
+def test_the_standing_line_says_what_comes_before_n(
+    facts: dict[str, Any], line: str
+) -> None:
+    # The press of N is refused in each of these but the first (timelapse §4.8 D81, #1185).
+    assert mark_standing_line([_mark("B2_1")], None, **facts) == line
+    # A current mark that another tab removed is none: the same line.
+    assert mark_standing_line([_mark("B2_1")], "B9_9", **facts) == line
+
+
+def test_the_standing_line_with_no_mark_sends_no_click_where_there_is_no_mosaic() -> (
+    None
+):
+    # The mosaic is not shown during Live, and a click is refused while anything else runs.
+    assert mark_standing_line([], None, running="live") == (
+        "no object to go to yet: press End Live, then click the mosaic to add one"
+    )
+    assert mark_standing_line([], None, running="scan") == (
+        "no object to go to yet: scan is running"
+    )
+    assert mark_standing_line([], None, running="goto-point") == (
+        "no object to go to yet: goto-point is running"
+    )
+    # A halted or closed stand can still be marked: the click is the mosaic's, not the stage's.
+    assert mark_standing_line([], None, halted=True) == NO_MARK_TO_VISIT
+    assert mark_standing_line([], None, connected=False) == NO_MARK_TO_VISIT
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {},
+        {"running": "goto-point", "going_to": "B2_1"},
+        {"halted": True},
+        {"connected": False},
+        {"running": "live"},
+        {"running": "scan"},
+    ],
+    ids=["idle", "a-drive", "halted", "closed", "live", "another-activity"],
+)
+def test_a_current_mark_reads_the_same_whatever_the_stand_does(
+    facts: dict[str, Any],
+) -> None:
+    assert mark_standing_line([_mark("B2_1")], "B2_1", **facts) == (
+        "B2_1: 1 of 1, to image"
+    )
 
 
 def test_a_drive_that_ends_done_says_nothing_and_one_that_does_not_says_the_mark_was_not_reached() -> (
