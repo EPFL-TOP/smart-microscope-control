@@ -150,6 +150,7 @@ from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, TextPane, plate_drawing
 from smc.ui.session import RunClock, _map_frames
+from smc.ui.sheet_scroll import mark_card_class
 from smc.ui.shift_overlay import (
     SHIFT_APPLIED,
     SHIFT_NONE,
@@ -242,6 +243,7 @@ from smc.ui.tool_page import (
     QUESTION_CHANGED,
     RECIPE_LINE,
     RIGHT_VIEWS,
+    SHEET_BOX_NAME,
     SHEET_STYLES,
     SHIFT_ADDED,
     SHIFT_NOT_ADDED,
@@ -7495,6 +7497,339 @@ def test_escape_during_a_drive_that_is_refused_leaves_no_current_mark(
     view.tick()
 
     assert page.current_mark() is None
+
+
+# --- the line never asks for a press that is refused, the sheet follows (timelapse §4.8, #1185) ----
+
+
+def _at_three_marks(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ToolView, ScanPlanResult]:
+    """The marks screen with ``THREE_MARKS``, none current, and every visit recorded as none at all."""
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    monkeypatch.setattr(page, "goto_mark", lambda name: None)
+    return view, plan
+
+
+def _marks_of(view: ToolView) -> list[tuple[str, ...]]:
+    """Each card's classes that name a mark, in the sheet's order."""
+    return [
+        tuple(c for c in card.css_classes if c.startswith("smc-mark-"))
+        for card in view.sheet.objects
+    ]
+
+
+def _halt(page: PlatePage) -> None:
+    page.stop()
+
+
+def _close_the_stand(page: PlatePage) -> None:
+    page.disconnect()
+    assert page.join(WAIT_S)
+
+
+def _go_live(page: PlatePage) -> None:
+    page.live(True)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    ("hold", "line"),
+    [
+        (_halt, "press Resume, then N to go to the first object"),
+        (_close_the_stand, "press Connect the stand, then N to go to the first object"),
+        (_go_live, "press End Live, then N to go to the first object"),
+    ],
+    ids=["halted", "closed", "live"],
+)
+def test_the_line_asks_for_resume_connect_or_end_live_before_n(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    hold: Callable[[PlatePage], None],
+    line: str,
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    assert view.mark_note.object == FIRST_STEP
+    # The word of the line is the button's own.
+    assert view.resume_button.label == "Resume"
+
+    hold(page)
+    view.tick()
+
+    assert view.mark_note.object == line
+    if hold is _go_live:
+        page.live(False)
+        settle(page)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_escape_while_a_drive_goes_says_it_still_goes_until_it_ends(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    entered, release = _held_goto_point(page, monkeypatch)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+        _key(view, "Escape")
+        assert view.mark_note.object == "Still going to B2_1"
+        view.tick()
+        assert view.mark_note.object == "Still going to B2_1"
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert view.mark_note.object == FIRST_STEP
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_cards_go_to_during_a_drive_is_said_on_the_marks_line_and_gone_when_it_ends(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    entered, release = _held_goto_point(page, monkeypatch)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+
+        view.sheet.objects[2][2].clicks += 1  # the card's *Go to* B3_1
+
+        assert view.mark_note.object == "Still going to B2_1"
+        # Never the warning line, which would keep the words after the drive (timelapse D66).
+        assert view.message.object == ""
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+
+    assert view.mark_note.object == "B2_1: 1 of 3, to image"
+    assert view.message.object == ""
+    assert page.current_mark() == "B2_1"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize("field", ["B2_0005", "B2_0003"], ids=["on-a-mark", "off"])
+def test_a_drive_tap_during_a_drive_stays_armed_and_leaves_the_warning_line_empty(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    entered, release = _held_goto_point(page, monkeypatch)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+        view.drive_toggle.value = True
+        at = _field(plan, field)
+
+        _tap_mosaic(view, at.x_um, at.y_um)
+
+        assert view.drive_toggle.value is True
+        assert view.mark_note.object == "Still going to B2_1"
+        assert view.message.object == ""
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+    assert page.current_mark() == "B2_1"
+    assert [m.name for m in page.marks()] == ["B3_1", "B2_2", "B2_1"]
+
+
+def _run_slow(page: PlatePage) -> None:
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+@pytest.mark.parametrize(
+    ("hold", "line"),
+    [
+        (_halt, "press Resume, then N to go to the first object"),
+        (_close_the_stand, "press Connect the stand, then N to go to the first object"),
+        (_run_slow, "slow is running: press N when it ends"),
+    ],
+    ids=["halted", "closed", "another-activity"],
+)
+def test_drive_on_is_not_said_while_the_stand_is_held(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    hold: Callable[[PlatePage], None],
+    line: str,
+) -> None:
+    # "click a mark to go to it" would invite a drive the session refuses (timelapse §4.8).
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    hold(page)
+    view.tick()
+    view.drive_toggle.value = True
+    empty = _field(plan, "B2_0003")
+
+    _tap_mosaic(view, empty.x_um, empty.y_um)
+
+    assert view.mark_note.object == line
+    assert view.drive_toggle.value is True
+    Slow.release.set()
+    assert page.join(WAIT_S)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_going_to_is_gone_when_the_drive_ended_though_live_started(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    _put_marks(page, plan, THREE_MARKS)
+    view.tick()
+    entered, release = _held_goto_point(page, monkeypatch)
+    try:
+        _key(view, "n")
+        assert entered.wait(WAIT_S)
+        view.tick()
+        assert view.mark_note.object == "Going to B2_1"
+    finally:
+        release.set()
+    assert page.join(WAIT_S)
+    # Another activity started before this tick: the drive is over all the same.
+    page.live(True)
+    view.tick()
+
+    assert view.mark_note.object == "B2_1: 1 of 3, to image"
+    page.live(False)
+    settle(page)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_another_tabs_visit_takes_this_tabs_words(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _at_three_marks(page, monkeypatch)
+    view.next_button.clicks += 1
+    _key(view, "k")
+    assert view.mark_note.object == "B2_1 will be imaged"
+    view.tick()
+    assert view.mark_note.object == "B2_1 will be imaged"
+
+    page.visit_mark("B3_1")  # another tab's visit
+    view.tick()
+
+    assert view.mark_note.object == "B3_1: 3 of 3, to image"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_words_said_while_stopped_go_once_resumed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view = _at_the_first_mark(page, monkeypatch)
+    stage = page.session._stand().require(XYStage)
+    move = stage.move_to_um
+
+    def stopped(*args: Any, **kwargs: Any) -> Any:
+        page.stop()
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "move_to_um", stopped)
+    _drive(page, view, "n")
+    assert view.mark_note.object.startswith("B2_2 was not reached: ")
+    view.tick()
+    assert view.mark_note.object.startswith("B2_2 was not reached: ")
+
+    view.resume_button.clicks += 1
+
+    assert view.mark_note.object == "B2_1: 1 of 3, to image"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_tab_with_no_well_chosen_shows_the_current_marks_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _at_three_marks(page, monkeypatch)
+    other = shown(page)
+    assert other.mosaic_well.value == "B2"  # the plate's first, no mark current yet
+
+    view.sheet.objects[2][2].clicks += 1  # this tab goes to B3_1
+    other.tick()
+
+    assert other.mosaic_well.value == "B3"
+    assert _title(other).startswith("B3")
+    # A page loaded again shows it too.
+    assert shown(page).mosaic_well.value == "B3"
+    # A well the operator chose holds, whatever the current mark is.
+    other.on_mosaic_well("B2")
+    page.visit_mark("B3_1")
+    other.tick()
+    assert other.mosaic_well.value == "B2"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_sheets_scroller_is_told_the_current_card(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _at_three_marks(page, monkeypatch)
+    assert view.sheet_box.css_classes == [SHEET_BOX_NAME]
+    assert view.sheet_scroll.box == SHEET_BOX_NAME
+    assert view.sheet_scroll in view.layout.objects
+    assert view.sheet_scroll.target == ""
+
+    _key(view, "n")
+    assert view.sheet_scroll.target == mark_card_class("B2_1") == "smc-mark-B2_1"
+    assert _marks_of(view) == [("smc-mark-B2_1",), (), ()]
+
+    _key(view, "n")
+    assert view.sheet_scroll.target == "smc-mark-B2_2"
+    assert _marks_of(view) == [(), ("smc-mark-B2_2",), ()]
+
+    _key(view, "Escape")
+    assert view.sheet_scroll.target == ""
+    assert _marks_of(view) == [(), (), ()]
+
+    _key(view, "n")
+    assert view.sheet_scroll.target == "smc-mark-B2_1"
+    page.new_plate()
+    view.tick()
+    assert view.sheet_scroll.target == ""
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_press_of_next_or_previous_asks_the_sheet_again_though_nothing_changed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _at_three_marks(page, monkeypatch)
+    _key(view, "n")
+    asked = view.sheet_scroll.presses
+    target = view.sheet_scroll.target
+
+    view.previous_button.clicks += 1  # at the start: nothing moves
+    assert view.mark_note.object == "B2_1 is the first one"
+    assert (view.sheet_scroll.presses, view.sheet_scroll.target) == (asked + 1, target)
+    _key(view, "p")
+    assert view.sheet_scroll.presses == asked + 2
+    # Ticks, keep, drop and Escape ask nothing: the user's own scroll stays.
+    for key in ("k", "d", "Escape"):
+        _key(view, key)
+    view.tick()
+    assert view.sheet_scroll.presses == asked + 2
+
+    # A press that comes while a drive goes asks too: the user may have scrolled away.
+    real = page.status
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real(), running="goto-point")
+    )
+    _key(view, "n")
+    assert view.sheet_scroll.presses == asked + 3
+    monkeypatch.setattr(page, "status", real)
+
+    # Off the marks screen a press asks nothing.
+    finish(page)
+    view.on_mark_step(1)
+    assert view.sheet_scroll.presses == asked + 3
 
 
 @pytest.mark.parametrize("key", sorted(MARK_KEYS))
