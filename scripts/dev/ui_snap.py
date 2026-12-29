@@ -1380,6 +1380,23 @@ def embryo_profile(profile: Path, folder: Path) -> Path:
     return path.resolve()
 
 
+def tool_profile(profile: Path, folder: Path, *, dark: bool, embryos: bool) -> Path:
+    """The profile a server of the operator's tool is given: the dark copy, the embryos' copy, or ``profile`` itself, the copy written in ``folder``.
+
+    One preparation for the script's own server and for the person who walks the stand
+    (``walk_stand.py``, #1215), so that both see the same plate.
+
+    Raises:
+        ChainFailedError: The copy could not be made (``dark_profile``, ``embryo_profile``).
+    """
+    if dark:
+        return dark_profile(profile, folder)
+    if embryos:
+        # The wells' embryos are on the mosaics only when the wells are scanned whole (D54).
+        return embryo_profile(profile, folder)
+    return profile
+
+
 def server_command(
     python: str,
     profile: Path,
@@ -1909,10 +1926,17 @@ class Stand:
             if failure is not None:
                 raise ChainFailedError(failure)
 
-    def run_dark_seed(self, scratch: Path) -> None:
-        """Keep a camera calibration at the map objective and at the scan objective, over the glass the dark cells' survey reads (``ui_snap_dark.py seed``): the recipe checks the scan objective's kept one (#988)."""
+    def run_dark_seed(self, scratch: Path, *, times: bool = True) -> None:
+        """Keep a camera calibration at the map objective and at the scan objective, over the glass the dark cells' survey reads (``ui_snap_dark.py seed``): the recipe checks the scan objective's kept one (#988). ``times=False`` keeps none of the step times made up for the picture (``--no-times``, #1215)."""
         outcome = run_step(
-            [self.python, str(DARK_SCRIPT), "seed", str(self.profile), str(scratch)],
+            [
+                self.python,
+                str(DARK_SCRIPT),
+                "seed",
+                str(self.profile),
+                str(scratch),
+                *([] if times else ["--no-times"]),
+            ],
             label="camera-calibration at the two objectives",
             log=self.chain_log,
             cwd=ROOT,
@@ -1946,6 +1970,26 @@ class Stand:
                 "own failure: the run document may not be readable or writable)"
             )
         return outcome.failure() or ""
+
+
+def keep_tool_calibrations(
+    stand: Stand, scratch: Path, *, dark: bool, times: bool = True
+) -> None:
+    """Keep the camera calibrations the tool's recipe reads, before its server starts.
+
+    On a dark stand the calibrations are those of both objectives, over the survey's glass
+    (``run_dark_seed``); on another it is the map objective's alone, where the demo opens.
+    ``walk_stand.py`` calls this same function, so that a person walks the stand with what
+    ``/ui-check`` walks it with (#1215). ``times`` reaches the dark seed alone: the other
+    seed keeps none.
+
+    Raises:
+        ChainFailedError: A calibration did not end ``done``.
+    """
+    if dark:
+        stand.run_dark_seed(scratch, times=times)
+    else:
+        stand.run_chain([CALIBRATION_STEP])
 
 
 def _act_empty(page: Any, stand: Stand) -> None:
@@ -7024,11 +7068,12 @@ def _serve_tool(
     # server: their recipe is refused before its first step (``NEEDS_REFUSED``, #868).
     dark = not dry_run and not lapse and args.stand in DARK_STANDS
     try:
-        if dark:
-            profile = dark_profile(profile, tool_work)
-        elif lapse and args.stand in ONE_SHOT_STANDS:
-            # The wells' embryos are on the mosaics only when the wells are scanned whole (D54).
-            profile = embryo_profile(profile, tool_work)
+        profile = tool_profile(
+            profile,
+            tool_work,
+            dark=dark,
+            embryos=lapse and args.stand in ONE_SHOT_STANDS,
+        )
     except ChainFailedError as exc:
         return _not_reached(plans, exc.args[0], out), [], Counter(), None
     stand = Stand(
@@ -7047,10 +7092,7 @@ def _serve_tool(
     )
     if sample:
         try:
-            if dark:
-                stand.run_dark_seed(tool_work / "scratch.json")
-            else:
-                stand.run_chain([CALIBRATION_STEP])
+            keep_tool_calibrations(stand, tool_work / "scratch.json", dark=dark)
         except ChainFailedError as exc:
             reason = f"the tool's calibration seed failed: {exc.args[0]}"
             return _not_reached(plans, reason, out), [], Counter(), None
