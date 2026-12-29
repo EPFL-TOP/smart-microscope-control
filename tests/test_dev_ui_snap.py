@@ -11324,6 +11324,144 @@ def test_a_card_is_focused_by_its_checkbox(snap) -> None:
     card.locator.return_value.focus.assert_called_once_with()
 
 
+def _current_card_page(
+    card: dict[str, float] | None,
+    sheet: dict[str, float] | None,
+    *,
+    window: int = 800,
+) -> MagicMock:
+    """A page whose current card and sheet box have the boxes given, ``None`` for none."""
+    page = MagicMock()
+    page.viewport_size = {"width": 1280, "height": window}
+
+    def locator(selector: str) -> MagicMock:
+        box = {".smc-card.smc-current": card, ".smc-tool-sheet-box": sheet}[selector]
+        found = MagicMock()
+        found.count.return_value = 0 if box is None else 1
+        found.first.bounding_box.return_value = box
+        return found
+
+    page.locator.side_effect = locator
+    return page
+
+
+def test_the_current_card_reading_says_in_view_or_out_of_view(snap) -> None:
+    from smc.ui import tool_page
+
+    sheet = {"x": 0.0, "y": 360.0, "width": 360.0, "height": 400.0}
+    card = {"x": 0.0, "y": 400.0, "width": 150.0, "height": 210.0}
+
+    inside = snap._current_card_in_view(_current_card_page(card, sheet))
+    assert inside == (
+        "in view (card y 400 to 610, sheet 360 to 760 in a window of 800)"
+    )
+    # Under the sheet's box.
+    under = snap._current_card_in_view(_current_card_page({**card, "y": 700.0}, sheet))
+    assert under.startswith("OUT of view")
+    # In the box and under the window: the box runs past it at 620 px.
+    short = snap._current_card_in_view(
+        _current_card_page({**card, "y": 500.0}, sheet, window=620)
+    )
+    assert short.startswith("OUT of view")
+    # Above the box's top, scrolled past.
+    above = snap._current_card_in_view(_current_card_page({**card, "y": 340.0}, sheet))
+    assert above.startswith("OUT of view")
+    assert snap._current_card_in_view(_current_card_page(None, sheet)) == (
+        "OUT of view (no card is current)"
+    )
+
+    assert snap.TOOL_SHEET_BOX_CLASS == tool_page.SHEET_BOX_NAME
+    assert snap.TOOL_CURRENT_CARD_CLASS == tool_page.CURRENT_CARD_NAME
+    assert snap.TOOL_LAST_MARK == tool_page.LAST_MARK
+
+
+def _walk_page(
+    snap: Any, monkeypatch: pytest.MonkeyPatch, panes: list[list[str]], clock: Any
+) -> _ToolPage:
+    """The marks screen as the walk of the current card sees it: the sheet, the reload and the two readings faked."""
+    page = _ToolPage(panes=panes, clock=clock)
+    sheet = MagicMock()
+    sheet.last.locator.return_value.click.side_effect = lambda: page.order.append(
+        "click:the last card's Go to"
+    )
+    monkeypatch.setattr(snap, "_the_sheet", lambda page_: sheet)
+    monkeypatch.setattr(
+        snap, "_wait_for_the_marks", lambda page_: page.order.append("marks waited")
+    )
+    monkeypatch.setattr(snap, "_focus_a_card", lambda page_: page.order.append("focus"))
+    monkeypatch.setattr(snap, "_current_card_in_view", lambda page_: "in view (x)")
+    monkeypatch.setattr(snap, "_selected_well", lambda page_: "B3")
+    return page
+
+
+def test_the_walk_of_the_current_card_goes_to_the_end_reloads_and_comes_back_at_620(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _walk_page(
+        snap,
+        monkeypatch,
+        [
+            ["B3_1 will not be imaged"],
+            ["B3_1: 2 of 2, not to image"],
+            ["B3_1 is the last one"],
+            ["B3_1: 2 of 2, not to image"],
+            ["B2_1: 1 of 2, to image"],
+        ],
+        clock,
+    )
+
+    readings = snap._walk_the_current_card(page, _fake_stand())
+
+    loaded = ["reload", "load:networkidle", "marks waited"]
+    assert page.order == [
+        "click:the last card's Go to",
+        "focus",
+        "key:n",
+        *loaded,
+        "viewport:1280x620",
+        "focus",
+        "key:p",
+        "viewport:1280x800",
+        *loaded,
+    ]
+    assert readings == [
+        ("card after N at the end", "in view (x)"),
+        ("card after a new load", "in view (x)"),
+        ("well shown after a new load", "B3"),
+        ("card after P at 620 px", "in view (x)"),
+    ]
+
+
+def test_a_failure_of_the_walk_at_620_puts_the_viewport_back_and_loads_the_page_again(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    # P never reaches another mark: the wait ends at its bound.
+    page = _walk_page(
+        snap,
+        monkeypatch,
+        [
+            ["B3_1: 2 of 2, not to image"],
+            ["B3_1 is the last one"],
+            ["B3_1: 2 of 2, not to image"],
+        ],
+        clock,
+    )
+
+    with pytest.raises(snap.ChainFailedError):
+        snap._walk_the_current_card(page, _fake_stand())
+
+    assert page.order[-4:] == [
+        "viewport:1280x800",
+        "reload",
+        "load:networkidle",
+        "marks waited",
+    ]
+
+
 def test_the_walks_four_new_states_are_read_by_the_parts_of_their_screens(snap) -> None:
     def names(state: str) -> list[str]:
         return [name for name, _ in snap._tool_parts(_parts_page(), state)]
