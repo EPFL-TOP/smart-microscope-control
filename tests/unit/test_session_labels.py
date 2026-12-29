@@ -64,6 +64,8 @@ from smc.run import (
     write_stage,
 )
 from smc.run.labels import (
+    CellJudgement,
+    Checked,
     FieldJudgement,
     LabelFrame,
     ObjectJudgement,
@@ -266,6 +268,70 @@ def test_a_move_that_did_not_reach_leaves_no_label(
     assert _kept(tmp_path) == []
 
 
+@pytest.mark.parametrize("change", ["deleted", "moved"])
+def test_an_edit_the_document_refuses_is_not_labelled(
+    session: StandSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    _visit(session, "B2_r001")
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise RunDocumentError(Path("run.json"), "the document is not ours")
+
+    monkeypatch.setattr(session_module, "write_field_edits", refuse)
+    if change == "deleted":
+        session.delete_field("B2_r001")
+        _done(session)
+    else:
+        _nudge(session, 10.0)
+
+    assert _edits(session) is None
+    assert _lines(tmp_path, FieldJudgement) == []
+    assert _lines(tmp_path, LabelFrame) == []
+    assert _kept(tmp_path) == []
+
+
+def test_a_frame_taken_off_the_field_is_not_shown(
+    session: StandSession,
+    stand: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``T`` after the stage moved without the editor: the frame is of another place (m5 §42.1 D4)."""
+    xy = stand.require(XYStage)
+
+    def stopped(*args: Any, **kwargs: Any) -> XY:
+        raise MotionStoppedError("xy_stage XY")
+
+    monkeypatch.setattr(xy, "move_to_um", stopped)
+    session.visit_field("B2_r001")
+    _done(session)
+    monkeypatch.undo()
+    xy.move_by_um(120.0, 0.0)
+
+    session.retake_field()
+    _done(session)
+
+    assert session.field_visit() is not None
+    assert _lines(tmp_path, Shown) == []
+
+
+def test_a_frame_taken_again_after_the_list_was_chosen_again_is_not_shown(
+    session: StandSession, tmp_path: Path
+) -> None:
+    """The visit is of the old list: the same name in the new one is another item."""
+    _visit(session, "B2_r001")
+    record = _record("route", _route(), 6).model_copy(update={"attempt": "route-2"})
+    write_stage(tmp_path / "run.json", record)
+
+    session.retake_field()
+    _done(session)
+
+    assert [line.proposal for line in _lines(tmp_path, Shown)] == ["route:route-1"]
+
+
 def test_a_deleted_field_names_its_own_frame_not_the_next_one(
     session: StandSession, tmp_path: Path
 ) -> None:
@@ -358,6 +424,8 @@ def test_a_judgement_that_is_not_written_leaves_the_field_s_frame(
 
     assert said.startswith("the cells were not written"), said
     assert file.is_file(), "the field's label names it"
+    assert _lines(tmp_path, CellJudgement) == []
+    assert _lines(tmp_path, Checked) == []
 
 
 def test_choose_again_keeps_the_labels_and_begins_another_proposal(
@@ -555,6 +623,54 @@ def test_a_frame_that_cannot_be_kept_is_logged_once_and_the_label_has_none(
     assert [(line.file, line.digest) for line in judged] == [(None, None)] * 2
     said = [r for r in caplog.records if "frame was not kept" in r.getMessage()]
     assert len(said) == 1
+
+
+def test_a_line_that_cannot_be_built_is_a_label_that_cannot_be_written(
+    session: StandSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _visit(session, "B2_r001")
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("a matrix the line cannot take")
+
+    monkeypatch.setattr(session_module, "fields_proposal", broken)
+    session.delete_field("B2_r001")
+    _done(session)
+
+    assert [e.kind for e in _edits(session).done] == ["delete"]
+    assert "ValueError" in session.labels_problem()
+
+
+@pytest.mark.parametrize("damage", ["gone", "not a tiff"])
+def test_a_scan_frame_that_cannot_be_read_gives_a_line_with_no_digest(
+    session: StandSession, tmp_path: Path, damage: str
+) -> None:
+    _with_a_map(tmp_path)
+    frame = tmp_path / "scan" / "abc" / "B2_0000.tif"
+    if damage == "gone":
+        frame.unlink()
+    else:
+        frame.write_bytes(b"a sync client left this half written")
+
+    session.place_mark("B2", B2[0] + 10.0, B2[1])
+
+    (judged,) = _lines(tmp_path, ObjectJudgement)
+    assert (judged.file, judged.digest) == ("scan/abc/B2_0000.tif", None)
+    assert session.labels_problem() == ""
+
+
+def test_a_new_plate_starts_with_no_problem_of_the_last_one(
+    session: StandSession, tmp_path: Path
+) -> None:
+    (tmp_path / "run.labels.jsonl").mkdir()
+    _visit(session, "B2_r001")
+    session.delete_field("B2_r001")
+    _done(session)
+    assert session.labels_problem() != ""
+
+    session.new_run(tmp_path / "next" / "run.json")
+
+    assert session.labels_problem() == ""
 
 
 # --- the document ----------------------------------------------------------------------------

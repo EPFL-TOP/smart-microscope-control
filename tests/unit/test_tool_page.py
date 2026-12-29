@@ -122,6 +122,7 @@ from smc.run.document import (
     RunDocumentError,
     append_recipe_event,
 )
+from smc.run.labels import Shown, labels_path, read_labels
 from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
 from smc.ui import tool_page as tool_page_mod
@@ -6899,6 +6900,38 @@ def test_a_visit_sets_the_current_mark_only_once_the_stage_was_sent(
     monkeypatch.setattr(page, "goto_mark", lambda name: None)
     page.visit_mark("B2_1")
     assert page.current_mark() == "B2_1"
+
+
+def _labelled_shown(page: PlatePage) -> list[str]:
+    path = labels_path(page.run_doc)
+    if not path.exists():
+        return []
+    return [line.item for line in read_labels(path).lines if isinstance(line, Shown)]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_mark_is_labelled_shown_only_when_the_stage_was_sent_to_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A halted stand takes the press and refuses the move: the object was not seen (m5 §42.1 D6)."""
+    _at_the_marks(page, monkeypatch)
+
+    page.stop()
+    page.visit_mark("B2_1")
+    assert page.join(WAIT_S)
+    assert _labelled_shown(page) == []
+
+    page.resume()
+    page.visit_mark("B2_1")
+    assert page.join(WAIT_S)
+    assert _labelled_shown(page) == ["B2_1"]
+
+    # A drive that has already ended where it began, as its answer says.
+    unmoved = threading.Event()
+    unmoved.set()
+    monkeypatch.setattr(page, "goto_mark", lambda name: unmoved)
+    page.visit_mark("B2_2")
+    assert _labelled_shown(page) == ["B2_1"]
 
 
 def _scan_record(result: dict[str, Any] | None) -> StageRecord:

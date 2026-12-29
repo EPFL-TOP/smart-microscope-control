@@ -437,6 +437,36 @@ def test_each_change_of_the_marks_is_its_line() -> None:
     assert lines((placed,), (placed,)) == []
 
 
+@pytest.mark.parametrize(
+    ("stage_um", "file"),
+    [((0.0, 0.0), "fields/checked/a.tif"), ((5000.0, 0.0), None)],
+    ids=["on the frame", "off it: a frame of a map scanned again"],
+)
+def test_a_mark_names_the_frame_of_its_field_only_when_that_frame_holds_it(
+    stage_um: tuple[float, float], file: str | None
+) -> None:
+    calibrated = _frame().model_copy(
+        update={
+            "stage_um": stage_um,
+            "shift_um": (0.0, 0.0),
+            "matrix_um_per_px": ((0.25, 0.0), (0.0, 0.25)),
+        }
+    )
+
+    found = mark_lines(
+        (),
+        (_mark("B2_1"),),
+        proposals={},
+        frames={"B2_1_field": calibrated},
+        utc=_at(4),
+    )
+
+    assert [line.line for line in found] == (
+        ["frame", "object"] if file else ["object"]
+    )
+    assert found[-1].file == file  # type: ignore[union-attr]
+
+
 def test_the_objects_proposal_names_the_marks_an_adoption_added() -> None:
     result = WellObjectsResult(
         detector=AlgorithmUse(name="dark-objects", params={"a": 1}),

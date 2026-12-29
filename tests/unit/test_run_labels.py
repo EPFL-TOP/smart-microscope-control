@@ -523,6 +523,97 @@ def test_a_write_that_fails_says_why_and_the_next_one_is_tried(
     assert len(read_labels(labels_path(run_doc)).lines) == 1
 
 
+def test_a_proposal_that_was_not_written_goes_with_the_next_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The marks' proposal is written once, when they are adopted: lost, every later label of a mark would not say what proposed it."""
+    run_doc = tmp_path / "run.json"
+    book = LabelBook(run_doc)
+    real = labels_module.append_lines
+
+    def refuse(path: Path, texts: Any) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(labels_module, "append_lines", refuse)
+    assert book.write(_proposal("well-objects:a", "objects", "B2_1")) != ""
+    assert book.write(_object("B2_1", "ticked", 1)) != ""
+    monkeypatch.setattr(labels_module, "append_lines", real)
+
+    assert book.write(_object("B2_1", "unticked", 2)) == ""
+    assert book.write(_object("B2_1", "ticked", 3)) == ""
+
+    lines = read_labels(labels_path(run_doc)).lines
+    assert [line.line for line in lines] == ["proposal", "object", "object"]
+    assert [line.proposal for line in lines[1:]] == ["well-objects:a"] * 2  # type: ignore[union-attr]
+
+
+def test_a_mark_whose_proposal_could_not_be_read_at_first_is_named_at_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scanner holds the file for the read that builds the line, and lets go before the write."""
+    run_doc = tmp_path / "run.json"
+    proposal = _proposal("well-objects:a", "objects", "B2_1")
+    assert LabelBook(run_doc).write(proposal) == ""
+    book = LabelBook(run_doc)
+    real = Path.read_bytes
+    refused = [True]
+
+    def held(path: Path) -> bytes:
+        if refused[0]:
+            raise PermissionError(13, "Access is denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", held)
+    assert book.object_proposals() == {}
+    refused[0] = False
+
+    assert (
+        book.write(
+            _object("B2_1", "ticked", 1),
+            Shown(utc=_at(2), proposal=None, item="B2_1"),
+        )
+        == ""
+    )
+
+    lines = read_labels(labels_path(run_doc)).lines
+    assert [line.proposal for line in lines[1:]] == ["well-objects:a"] * 2  # type: ignore[union-attr]
+
+
+def test_a_file_another_program_holds_for_a_moment_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Antivirus or an indexer holds a file Windows just wrote (FM-24): the read and the append are tried again."""
+    run_doc = tmp_path / "run.json"
+    assert (
+        LabelBook(run_doc).write(_proposal("well-objects:a", "objects", "B2_1")) == ""
+    )
+    path = labels_path(run_doc)
+    real_open, real_read = Path.open, Path.read_bytes
+    refusals = {"append": 2, "read": 2}
+
+    def refuse(kind: str, target: Path) -> None:
+        if target == path and refusals[kind]:
+            refusals[kind] -= 1
+            raise PermissionError(13, "Access is denied")
+
+    def held_open(target: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if mode == "a+b":
+            refuse("append", target)
+        return real_open(target, mode, *args, **kwargs)
+
+    def held_read(target: Path) -> bytes:
+        refuse("read", target)
+        return real_read(target)
+
+    monkeypatch.setattr(Path, "open", held_open)
+    monkeypatch.setattr(Path, "read_bytes", held_read)
+
+    book = LabelBook(run_doc)
+    assert book.object_proposals() == {"B2_1": "well-objects:a"}
+    assert book.write(_object("B2_1", "ticked", 1)) == ""
+    assert refusals == {"append": 0, "read": 0}
+
+
 def test_a_folder_that_is_not_there_is_a_reason_and_not_made(tmp_path: Path) -> None:
     run_doc = tmp_path / "gone" / "run.json"
 

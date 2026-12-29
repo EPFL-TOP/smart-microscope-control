@@ -2273,7 +2273,11 @@ class PlatePage:
         # its answer is in.
         self._last_visit = (name, self.current_mark(), unmoved)
         # A card or a circle among others is not "shown": the stage sent to it is (m5 §42.1 D6).
-        self._session.mark_shown(name)
+        # A halted stand takes the press and refuses the move, and a drive that has already
+        # ended where it began showed nothing: neither object may later read as judged.
+        refused = unmoved is not None and unmoved.is_set()
+        if not refused and not self._session.status().halted:
+            self._session.mark_shown(name)
 
     def labels_problem(self) -> str:
         """``StandSession.labels_problem``: why the corrections are not saved as labels, or ``""``."""

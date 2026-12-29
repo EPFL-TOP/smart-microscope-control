@@ -354,6 +354,14 @@ def mark_lines(
     lines: list[LabelLine] = []
     for mark, verdict in changed:
         frame = frames.get(mark.field)
+        # A map scanned again gives its frames the same names, so the frame of that name may
+        # not be the one the mark was made on: where a frame can say, it has to hold the mark.
+        if (
+            frame is not None
+            and frame.matrix_um_per_px is not None
+            and not on_frame(frame, (mark.x_um, mark.y_um))
+        ):
+            frame = None
         if frame is not None and frame not in lines:
             lines.append(frame)
         lines.append(

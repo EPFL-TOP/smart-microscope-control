@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -570,6 +570,19 @@ def _once(line: LabelLine) -> tuple[str, ...] | None:
     return None
 
 
+def _named(line: LabelLine, proposals: Mapping[str, str]) -> LabelLine:
+    """``line`` with its object's proposal filled in, when it was built with none known.
+
+    ``object_proposals`` answers from what could be read when the line was built, and a file
+    that another program held then may open now.
+    """
+    if isinstance(line, ObjectJudgement | Shown) and line.proposal is None:
+        found = proposals.get(line.item)
+        if found is not None:
+            return line.model_copy(update={"proposal": found})
+    return line
+
+
 def _text(line: LabelLine) -> str:
     # ASCII: pydantic's own dump leaves a non-ASCII character as it is.
     return json.dumps(
@@ -582,8 +595,9 @@ class LabelBook:
 
     It leaves out a ``proposal``, a ``frame`` and a ``shown`` that the file has already,
     which it reads once, at its first write, so that a page or a service that starts again on
-    the same document goes on in the same file. The lines of one call go in one append. It
-    has its own lock, which ``stop()`` never takes (FM-70), and it takes no other.
+    the same document goes on in the same file. The lines of one call go in one append. A
+    proposal that a failed write left out goes with the next one, since later lines name it.
+    It has its own lock, which ``stop()`` never takes (FM-70), and it takes no other.
     """
 
     def __init__(self, run_doc: Path) -> None:
@@ -592,15 +606,22 @@ class LabelBook:
         self._lock = threading.Lock()
         self._keys: set[tuple[str, ...]] | None = None
         self._objects: dict[str, str] = {}
+        self._unsent: tuple[Proposal, ...] = ()
 
     def write(self, *lines: LabelLine) -> str:
         """Append ``lines`` that the file does not hold already; ``""``, or why not. Never raises ``OSError``."""
         with self._lock:
+            lines = (*self._unsent, *lines)
             try:
                 keys = self._read()
+                proposals = dict(self._objects)
+                for line in lines:
+                    if isinstance(line, Proposal) and line.of == "objects":
+                        proposals.update({item.item: line.id for item in line.items})
                 fresh: list[LabelLine] = []
                 new: set[tuple[str, ...]] = set()
                 for line in lines:
+                    line = _named(line, proposals)
                     key = _once(line)
                     if key is not None:
                         if key in keys or key in new:
@@ -609,8 +630,12 @@ class LabelBook:
                     fresh.append(line)
                 append_lines(self._path, [_text(line) for line in fresh])
             except OSError as exc:
+                self._unsent = tuple(
+                    {p.id: p for p in lines if isinstance(p, Proposal)}.values()
+                )
                 # The text, never the error (FM-98).
                 return exc.strerror or type(exc).__name__
+            self._unsent = ()
             keys |= new
             for line in fresh:
                 self._remember(line)
