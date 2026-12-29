@@ -49,7 +49,10 @@ def _phase_shift(reference: npt.NDArray[Any], moving: npt.NDArray[Any]) -> Any:
 
 def _projected(stack: npt.NDArray[Any], roi: RoiPx | None) -> npt.NDArray[np.float64]:
     """The maximum over Z of ``stack``, as ``float64``, cut to ``roi``'s box when one is given."""
-    projection = np.asarray(stack).max(axis=0).astype(np.float64)
+    # Declared: numpy 2.6's stubs type this chain as ``Any``.
+    projection: npt.NDArray[np.float64] = (
+        np.asarray(stack).max(axis=0).astype(np.float64)
+    )
     if roi is None:
         return projection
     height, width = projection.shape
