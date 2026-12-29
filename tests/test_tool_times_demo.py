@@ -204,11 +204,26 @@ def _done(page: PlatePage) -> str:
     return page.session._recipe_done(PLATE_TO_NIS, _RecipeAt(), timeline)
 
 
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The lines of level ``WARNING`` and above that smc's own loggers wrote."""
+    return [
+        record.getMessage()
+        for record in records_of(caplog, "smc")
+        if record.levelno >= logging.WARNING
+    ]
+
+
+def _listen(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="smc.ui.session")
+    caplog.clear()
+
+
 def test_a_run_on_a_stand_keeps_the_times_of_each_step(
-    closed_page: Callable[..., PlatePage],
+    closed_page: Callable[..., PlatePage], caplog: pytest.LogCaptureFixture
 ) -> None:
     page = closed_page()
     _finished(page)
+    _listen(caplog)
 
     _done(page)
 
@@ -219,32 +234,32 @@ def test_a_run_on_a_stand_keeps_the_times_of_each_step(
     assert kept.wells == 2
     assert set(kept.seconds) == set(KEYS)
     assert all(value > 0.0 for value in kept.seconds.values())
+    assert _warnings(caplog) == []
 
 
 def test_a_dry_run_keeps_no_time_and_reads_none(
-    closed_page: Callable[..., PlatePage],
+    closed_page: Callable[..., PlatePage], caplog: pytest.LogCaptureFixture
 ) -> None:
     keep_times(_made_up("demo"))
     before = _store("demo").read_bytes()
     page = closed_page(dry_run=True)
     _finished(page)
+    _listen(caplog)
 
     assert page.session.recipe_times(PLATE_TO_NIS) is None
     _done(page)
 
     assert _store("demo").read_bytes() == before
+    # A dry run keeps none by rule: there is nothing to explain.
+    assert _warnings(caplog) == []
 
 
-def test_a_run_with_a_dry_runs_record_keeps_no_time(
-    closed_page: Callable[..., PlatePage],
-) -> None:
-    page = closed_page()
-    _finished(page)
+def _write_a_dry_record(page: PlatePage, plugin: str) -> None:
     write_stage(
         page.run_doc,
         StageRecord(
-            plugin="scan",
-            provides="scan",
+            plugin=plugin,
+            provides=plugin,
             attempt="a1",
             status=StageStatus.done,
             started_utc=T0,
@@ -256,13 +271,30 @@ def test_a_run_with_a_dry_runs_record_keeps_no_time(
         ),
     )
 
+
+def test_a_run_with_a_dry_runs_record_keeps_no_time(
+    closed_page: Callable[..., PlatePage], caplog: pytest.LogCaptureFixture
+) -> None:
+    page = closed_page()
+    _finished(page)
+    # Two, written out of order: the line names them sorted.
+    _write_a_dry_record(page, "scan")
+    _write_a_dry_record(page, "cells")
+    _listen(caplog)
+
     _done(page)
 
     assert not _store("demo").exists()
+    said = _warnings(caplog)
+    assert len(said) == 1
+    assert "the time each step took was not kept" in said[0]
+    assert "the run document holds a dry run's record (cells, scan)" in said[0]
 
 
 def test_a_run_whose_document_cannot_be_read_keeps_no_time(
-    closed_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+    closed_page: Callable[..., PlatePage],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # The session answers an unreadable document with an empty one, which holds no dry run's
     # record: nothing says the run was a stand's, so no time is kept (FM-24).
@@ -271,12 +303,38 @@ def test_a_run_whose_document_cannot_be_read_keeps_no_time(
     monkeypatch.setattr(
         page.session,
         "document",
-        lambda: (RunDocument.new(), "held by a sync client"),
+        lambda: (RunDocument.new(), "held by a sync client:\ntry again"),
     )
+    _listen(caplog)
 
     _done(page)
 
     assert not _store("demo").exists()
+    said = _warnings(caplog)
+    assert len(said) == 1
+    assert "the time each step took was not kept" in said[0]
+    assert (
+        "the run document cannot be read: held by a sync client: try again" in said[0]
+    )
+
+
+def test_a_dry_run_whose_document_cannot_be_read_says_nothing_of_times(
+    closed_page: Callable[..., PlatePage],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    page = closed_page(dry_run=True)
+    _finished(page)
+    monkeypatch.setattr(
+        page.session,
+        "document",
+        lambda: (RunDocument.new(), "held by a sync client"),
+    )
+    _listen(caplog)
+
+    _done(page)
+
+    assert _warnings(caplog) == []
 
 
 def test_a_store_that_cannot_be_written_leaves_the_recipe_done(
