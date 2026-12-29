@@ -242,8 +242,23 @@ def _valid_json() -> dict[str, Any]:
         ),
         (json.dumps({**_valid_json(), "version": 2}).encode(), "version:"),
         (json.dumps({**_valid_json(), "note": "x"}).encode(), "note:"),
+        # ``json.loads`` raises a plain ``ValueError`` over 4300 digits, a ``RecursionError``
+        # past the nesting limit: both are a file this process will not read.
+        (
+            b'{"version": ' + b"1" * 5000 + b"}",
+            "not JSON that can be read (Exceeds the limit (4300 digits)",
+        ),
+        (b"[" * 200_000, "not JSON"),
     ],
-    ids=["not-json", "not-utf8", "naive-time", "version-2", "unknown-key"],
+    ids=[
+        "not-json",
+        "not-utf8",
+        "naive-time",
+        "version-2",
+        "unknown-key",
+        "a-number-past-the-digit-limit",
+        "nested-too-deep",
+    ],
 )
 def test_a_hand_edited_record_is_refused_with_its_label(
     tmp_path: Path, content: bytes, reason: str
