@@ -26,7 +26,7 @@ import os
 import secrets
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, TypeVar
@@ -34,6 +34,7 @@ from typing import Any, TypeVar
 __all__ = [
     "RESERVED_NAMES",
     "AtomicWriteError",
+    "append_lines",
     "new_token",
     "relative_to_run",
     "resolve_in_run",
@@ -152,6 +153,30 @@ def write_atomically(path: Path, data: bytes, *, make_parents: bool = True) -> N
         if isinstance(exc, OSError):
             raise AtomicWriteError(exc) from exc
         raise
+
+
+def append_lines(path: Path, texts: Sequence[str]) -> None:
+    """Append ``texts`` to ``path``, one a line, in one write; no line, no file (FM-352).
+
+    For a log that is only ever appended: a crash loses the line being written and no
+    other, so a last line that a crash or a power cut left without its newline is ended
+    first and the new ones are not glued to it. The file is opened and closed at each
+    call, so it is flushed at once, and the open is retried on ``PermissionError``
+    (FM-24). It makes no folder: the caller's run folder is there, and one that is not
+    is a failure to say, not a tree to make.
+
+    Raises:
+        OSError: The file could not be read or written.
+    """
+    if not texts:
+        return
+    data = "".join(f"{text}\n" for text in texts).encode("utf-8")
+    with retry_on_permission_error(lambda: path.open("a+b")) as handle:
+        if handle.seek(0, os.SEEK_END) > 0:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                data = b"\n" + data
+        handle.write(data)
 
 
 def temporary_path(path: Path) -> Path:
