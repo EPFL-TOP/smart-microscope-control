@@ -463,6 +463,20 @@ def test_ctrl_c_lets_the_server_end_by_itself_before_it_is_stopped(
     assert stopped == ([] if ends_by_itself else [child])
 
 
+def test_a_shell_that_ignores_sigint_does_not_keep_ctrl_c_from_the_command_and_its_server(
+    walk: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A job in the background of a non-interactive shell inherits SIGINT ignored (FM-160): the
+    # server would never hear the terminal's Ctrl-C.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    monkeypatch.setattr(walk, "environment_problems", lambda root: ["differs"])
+    _no_seed_and_no_server(walk, monkeypatch)
+
+    assert walk.main(["demo-sample"]) == 1
+
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
 def test_ctrl_c_before_it_serves_is_exit_130_and_leaves_no_server(
     walk: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
