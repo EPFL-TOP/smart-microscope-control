@@ -447,7 +447,8 @@ In order, in `run`:
 
 1. `plan_of(params)`; channels named on a stand with no `Channels`, or a name `Channels.names()` lacks, refused
    before anything moves (`PluginRunError` naming the stand's names). The tracker resolved (`load_tracker`,
-   its `TrackerError` a `PluginRunError` with its words). The calibration chosen (D13).
+   its `TrackerError` a `PluginRunError` with its words). The calibration chosen (D13). A run none of whose positions the
+   layer would let Z reach is refused here (§4.9 D85).
 2. **The autofocus.** An `Autofocus` that reads locked is switched off and read back before the first move; a
    switch-off that fails or does not hold fails the run before anything moves (FM-19, FM-223, goto-well's rule).
    The record says so first. This version owns Z at every position (D4); #556 hands Z to the autofocus.
@@ -476,7 +477,8 @@ In order, in `run`:
   `"off"`) and the result says so in one `assumed` line. The acquisition never stops for a tracker.
 - **D19. A visit's own failure** (a move or a snap refused, a `HardwareError` that is not a halt) is recorded on
   its line (`problem`), and the loop goes on with the next position: LiLiTTool's invariant, the cycle always
-  advances. `MicroscopeHaltedError` and `MotionStoppedError` are not a visit's failure (2.11).
+  advances. `MicroscopeHaltedError` and `MotionStoppedError` are not a visit's failure (2.11). A first time point with no
+  image at all ends the run (§4.9 D86).
 - **D20. A dry run** walks the first time point's visits (the moves, the channel selections, no stack, no file,
   no tracker), and the result's last `assumed` line says `dry run: <n> visits of the first time point walked, no
   frame taken`. `time_points_done` is 0.
@@ -1435,6 +1437,70 @@ refusals on the warning line are unchanged, each names a press that works.
 **Not verified (for the owner, at the rehearsal of #1071)**: the scroll and the keys in the stand's browser on Windows, and
 the sheet with a real plate's number of embryos.
 
+### 4.9 A time-lapse that cannot take an image says so, before it starts and at its end (#1233)
+
+Fixed by #1233's plan (design session, 2026-12-29). It completes [m4](m4-zeiss.md) §15 (the frame of Z in doubt) for the
+time-lapse and its recipe, and amends D19, D31, D33 and §2.10. **Merging this section is the owner's choice of where the page
+says it** (D83, D84). It adds no step and no question to the recipe, whose version stays 4, and changes nothing in the layer:
+m4 D1 stands, no absolute Z is sent in doubt.
+
+Measured 2026-12-29 on `demo-zeiss-rough`, `main` `b4ec2d03`, with the page's own calls:
+
+- In doubt, two objects ticked: the time-lapse ends `done` in 0.1 s, `time_points_done` 3, no `.tif`, `6 of 6 visits had a
+  problem` (two objects at the three default time points). With `z-frame-in-doubt` off, the same walk writes 6 `.tif`.
+- At the marks, `Microscope.z_frame()` reads in doubt and `check_z_target_um` refuses every Z, the one the drive reads included.
+  A dry run reads and refuses the same. `demo-sample` declares no frame (`None`); `demo-zeiss` is absolute.
+- From Connect to the marks: 30 s on the fake. At the Zeiss the way out is a turn with nothing on the stage and a new smc, and a
+  new connection loses the plate's place (D60): **whatever is done in doubt before the marks is done again.**
+
+- **D83. The plate's question says it first, and does not refuse.** While the frame is in doubt, the card of the plate screen,
+  drawn when the stand is connected and before the plate goes on, has the headline `Before the plate goes on, turn the
+  objective once`, two steps before the question's own (`with nothing on the stage, turn to another objective and back on the
+  stand's touch screen`; `close smc and start it again: Disconnect then Connect is not enough`) and the why `the stand was
+  switched on and smc cannot set its height yet. The wells can be scanned and the objects chosen without this, but no
+  time-lapse can start.` It is drawn from the stand as read now, never from the stored question, so that it is gone after the
+  new start. A dry run, which ends before the time-lapse, does not show it.
+  - The words are the recipe's: a last field, `Recipe.z_first: AskTemplate | None = None`. The first question stays the one
+    that names every turn (FM-14).
+  - The session reads the frame at the connection, and again with the stand's reads only while it is in doubt: once absolute
+    it stays so for the life of the process.
+- **D84. *Chosen: go on* is refused in doubt**, by the marks question's `refuse_when`: nothing is stamped, the marks stay, and
+  the line says `the time-lapse cannot start: smc cannot set the stand's height until the objective is turned once after the
+  stand is switched on. Take the plate off, turn to another objective and back on the stand's touch screen, close smc and
+  start it again, then start a new plate`. A new plate on every stand: the plate was taken off, so its registration is no more
+  its place. `RecipeFacts.z_in_doubt` is read live at the press. The `timelapse` step refuses the same before its calibration,
+  for a document whose marks were answered before.
+- **D85. The plugin refuses before anything moves when no position can be reached** (§2.10, after step 1 and before the
+  autofocus): the lowest and the highest plane of each position, its drift included, are asked of `check_z_target_um`. All
+  positions refused: `PluginRunError`, `no image was taken: <position>: <the layer's words>: nothing moved`. One position
+  that passes, and the run goes on: a refused one stays its visits' problem (D19), so that one mark too high costs no night.
+- **D86. A first time point with no image ends the run `failed`** (D19 amended). When no visit of the first time point of an
+  attempt wrote a stack, the run ends there with `no image was taken at time point <n>: <position>: <why>`, the light off, and
+  that time point is not counted done in the checkpoint: *Try again* takes it. The operator is still at the stand then. A later
+  time point with no image does not end a night: what failed may come back. So a time-lapse that ended `done` in a real run
+  holds at least one image. A dry run takes none and is not judged.
+- **D87. The end's headline.** The recipe's `failed_words` turns both refusals into `No image was taken: ` and the reason, and
+  in doubt the reason is D84's words. The ended screen's title is then `No image was taken`, in place of the step's, read
+  by the recipe from its own words in the timeline (as D77 reads its own question).
+- **D88. No class, command or profile key in what the done screen says of the visits that failed.** The result gains `visits`,
+  `visits_failed` and `first_failure` (time point, position, the message without its class); the done screen says
+  `<n> of <m> visits had a problem, the first at time point <t + 1>, <position>: <message, in the page's words>`, in place of
+  the `assumed` line, which stays in the record with the class and the file's name for an expert. The page's words for a jog
+  that stays allowed lose the profile's key.
+
+**Not chosen.** *Refuse at Connect*: nothing would be done twice, but at the January visit a frame that never reads
+absolute (`GetMeasurementOrigin` through smc's own seam is not yet verified at the stand, m4 §15.3) would also stop the scan, the
+objects and the click, which need no absolute Z; and `demo-zeiss-rough`, in doubt at every open, could not be walked. *Say it at
+the focus question*: the plate is on the stage by then. *Say it only at the marks*: the registration and the scan are lost.
+*Reach the marks by jogs in doubt*: m4 D1 is the owner's.
+
+**Failure modes**: FM-14, FM-19 (a frame that cannot be read is in doubt), FM-98, FM-155, FM-169, FM-236, FM-350 (completed:
+a count in a green end is not enough when nothing succeeded), FM-353, FM-361.
+
+**Not verified (for the owner, at the Zeiss)**: the card after a power-on with no turn, its absence after the turn and a new
+smc, and the cost of the frame's read there. When the frame is in doubt because its read fails, the card's advice may not help:
+`smc z get` names the cause.
+
 ## 5. Tests (by issue)
 
 - **#989** `tests/unit/test_timelapse_plan.py` (validators, `plane_offsets_um`, `wait_before` with an overrun,
@@ -1469,6 +1535,9 @@ the sheet with a real plate's number of embryos.
   `tests/test_recipe_timelapse_demo.py` (the walk on `demo-zeiss` with the `zeiss-embryos` preset: proposals,
   visits, ticks, a click that adds one, a time-lapse of the ticked), `tests/test_dev_ui_snap.py`
   (`tool-marks` as proposed, `tool-mark-visited`, `tool-mark-driven` on a proposal).
+- **#1233** `tests/test_timelapse_demo.py` (D85, D86, D88's fields), `tests/unit/test_recipe_plate_to_timelapse.py`,
+  `tests/unit/test_tool_page.py`, `tests/test_recipe_rough_zeiss_demo.py` (the walk in doubt to the refusal at the marks, and
+  with the frame absolute to the images), `tests/test_dev_ui_snap.py` (`tool-lapse-plate`, `tool-lapse-end`).
 
 ## 6. Failure modes
 
