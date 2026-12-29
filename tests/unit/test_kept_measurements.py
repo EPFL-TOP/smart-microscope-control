@@ -271,6 +271,8 @@ def test_a_hand_edited_record_is_refused_with_its_label(
     assert info.value.label == "kept:demo/Nikon 10X S Fluor"
     assert info.value.reason.startswith(reason)
     assert "\n" not in info.value.reason
+    # The interpreter's advice to a programmer is no line of the tool's.
+    assert "set_int_max_str_digits" not in info.value.reason
     assert str(info.value).startswith("kept:demo/Nikon 10X S Fluor: ")
 
 

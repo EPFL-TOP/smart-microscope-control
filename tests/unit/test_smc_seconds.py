@@ -168,6 +168,27 @@ def test_a_process_that_died_in_an_action_leaves_no_time() -> None:
     assert seconds == {"scan": pytest.approx(1.0 + 10.0 + 1.0)}
 
 
+def test_a_short_wait_at_a_question_or_before_try_again_does_not_count() -> None:
+    # Five seconds, under rule 5's bound, so that only the rule for a wait leaves them out: an
+    # operator who answers, or presses *Try again*, at once still takes no time of smc's.
+    asked = (
+        event(0, "started", "focus"),
+        event(1, "asked", "focus", "ask focus"),
+    )
+    failed = (
+        event(0, "started", "cells"),
+        event(1, "ended", "cells", how="failed"),
+    )
+    answered = timeline(*asked, event(6, "answered", "focus", "ask focus"))
+    tried = timeline(*failed, event(6, "started", "cells"))
+
+    assert smc_seconds(answered) == {"focus": pytest.approx(1.0)}
+    assert smc_seconds(tried) == {"cells": pytest.approx(1.0)}
+    # The same while the wait still goes on.
+    assert smc_seconds(timeline(*asked), now=at(6)) == {"focus": pytest.approx(1.0)}
+    assert smc_seconds(timeline(*failed), now=at(6)) == {"cells": pytest.approx(1.0)}
+
+
 def test_a_recipe_left_with_no_event_leaves_the_wait_out() -> None:
     # The run document could not be read between two actions, so the recipe stopped with no
     # event of its own; the next press stamped on ten minutes later.

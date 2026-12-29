@@ -254,7 +254,7 @@ def test_a_dry_run_keeps_no_time_and_reads_none(
     assert _warnings(caplog) == []
 
 
-def _write_a_dry_record(page: PlatePage, plugin: str) -> None:
+def _write_a_record(page: PlatePage, plugin: str, *, dry_run: bool) -> None:
     write_stage(
         page.run_doc,
         StageRecord(
@@ -265,7 +265,7 @@ def _write_a_dry_record(page: PlatePage, plugin: str) -> None:
             started_utc=T0,
             finished_utc=T0,
             profile="demo",
-            dry_run=True,
+            dry_run=dry_run,
             smc_version="0",
             params={},
         ),
@@ -277,9 +277,11 @@ def test_a_run_with_a_dry_runs_record_keeps_no_time(
 ) -> None:
     page = closed_page()
     _finished(page)
-    # Two, written out of order: the line names them sorted.
-    _write_a_dry_record(page, "scan")
-    _write_a_dry_record(page, "cells")
+    # Two dry ones, written out of order, beside one of the stand's: the line names the dry
+    # ones only, sorted.
+    _write_a_record(page, "scan", dry_run=True)
+    _write_a_record(page, "focus", dry_run=False)
+    _write_a_record(page, "cells", dry_run=True)
     _listen(caplog)
 
     _done(page)
