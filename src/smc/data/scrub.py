@@ -22,7 +22,7 @@ from typing import Any
 
 from smc.run import RunDocument
 
-__all__ = ["scrub_document", "scrub_text"]
+__all__ = ["scrub_document", "scrub_text", "scrub_value"]
 
 #: A string that starts like an absolute path *is* a path: it becomes its last
 #: component whole, spaces and all (``/Users/alice/My Models/m.pt``).
@@ -113,6 +113,15 @@ def _walk(value: Any, where: list[str], pointers: list[str]) -> Any:
             for index, item in enumerate(value)
         ]
     return value
+
+
+def scrub_value(value: Any) -> Any:
+    """``value``, any JSON value, with the paths in its strings reduced to their last component (§2.2).
+
+    What a record that copies a plugin's parameters outside the run document needs, so that
+    it can be copied as it is (the labels of a run, §2.6 L9). Keys are not rewritten.
+    """
+    return _walk(value, [], [])
 
 
 def scrub_document(document: RunDocument) -> tuple[RunDocument, tuple[str, ...]]:

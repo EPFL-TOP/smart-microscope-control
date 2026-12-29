@@ -122,6 +122,7 @@ from smc.run.document import (
     RunDocumentError,
     append_recipe_event,
 )
+from smc.run.labels import Shown, labels_path, read_labels
 from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
 from smc.ui import tool_page as tool_page_mod
@@ -136,6 +137,7 @@ from smc.ui.guide import (
     well_under,
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
+from smc.ui.labels import LABELS_NOT_SAVED
 from smc.ui.look import ACTION_MAX_PX, QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
 from smc.ui.marks import (
     FIRST_STEP,
@@ -3500,6 +3502,30 @@ def test_a_new_run_document_forgets_the_lock_press(
     view.tick()
 
     assert view.message.object == ""
+
+
+def test_labels_that_cannot_be_saved_are_said_once_a_plate_on_a_free_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    said = LABELS_NOT_SAVED.format(why="Is a directory")
+    view = shown(page)
+    monkeypatch.setattr(page.session, "labels_problem", lambda: said)
+    # A refusal of the press just made is not taken away by the labels' line.
+    view.message.object = "the stage is halted"
+    view.tick()
+    assert view.message.object == "the stage is halted"
+
+    view.message.object = ""
+    view.tick()
+    assert view.message.object == said
+
+    view.message.object = ""
+    view.tick()
+    assert view.message.object == "", "once a plate"
+
+    page.session.new_run(tmp_path / "next" / "run.json")
+    view.tick()
+    assert view.message.object == said
 
 
 # --- the warning line takes its height from the frame, and a lock made elsewhere (#1169) ---
@@ -6874,6 +6900,38 @@ def test_a_visit_sets_the_current_mark_only_once_the_stage_was_sent(
     monkeypatch.setattr(page, "goto_mark", lambda name: None)
     page.visit_mark("B2_1")
     assert page.current_mark() == "B2_1"
+
+
+def _labelled_shown(page: PlatePage) -> list[str]:
+    path = labels_path(page.run_doc)
+    if not path.exists():
+        return []
+    return [line.item for line in read_labels(path).lines if isinstance(line, Shown)]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_mark_is_labelled_shown_only_when_the_stage_was_sent_to_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A halted stand takes the press and refuses the move: the object was not seen (m5 §42.1 D6)."""
+    _at_the_marks(page, monkeypatch)
+
+    page.stop()
+    page.visit_mark("B2_1")
+    assert page.join(WAIT_S)
+    assert _labelled_shown(page) == []
+
+    page.resume()
+    page.visit_mark("B2_1")
+    assert page.join(WAIT_S)
+    assert _labelled_shown(page) == ["B2_1"]
+
+    # A drive that has already ended where it began, as its answer says.
+    unmoved = threading.Event()
+    unmoved.set()
+    monkeypatch.setattr(page, "goto_mark", lambda name: unmoved)
+    page.visit_mark("B2_2")
+    assert _labelled_shown(page) == ["B2_1"]
 
 
 def _scan_record(result: dict[str, Any] | None) -> StageRecord:
