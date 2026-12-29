@@ -36,7 +36,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -87,7 +86,7 @@ from smc.plugins.timelapse.plan import (
     wait_before,
 )
 from smc.plugins.timelapse.writer import LiLiTToolLayout
-from smc.run.files import AtomicWriteError, new_token
+from smc.run.files import AtomicWriteError, append_lines, new_token
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -836,19 +835,13 @@ def _os_text(exc: BaseException) -> str:
 
 
 def _append_line(path: Path, text: str) -> None:
-    """Append one line and close the file (D16): flushed at once, never rewritten.
+    """Append one line and close the file (D16): ``append_lines``, in folders made first.
 
-    A last line that a crash or a power cut left without its newline is ended first, so
-    that it alone is lost on a resume, not the line appended after it as well.
+    A torn last line is ended first, so that it alone is lost on a resume, not the line
+    appended after it as well (FM-352).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = (text + "\n").encode("utf-8")
-    with path.open("a+b") as handle:
-        if handle.seek(0, os.SEEK_END) > 0:
-            handle.seek(-1, os.SEEK_END)
-            if handle.read(1) != b"\n":
-                data = b"\n" + data
-        handle.write(data)
+    append_lines(path, (text,))
 
 
 def _join(first: str, second: str) -> str:
