@@ -8,6 +8,7 @@ would not be seen by the command.
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import signal
 import subprocess
@@ -63,10 +64,12 @@ class _Child:
         *,
         interrupt_on_first_poll: bool = False,
         ends_by_itself: bool = True,
+        interrupt_on_wait: bool = False,
     ) -> None:
         self.returncode = returncode
         self.interrupt = interrupt_on_first_poll
         self.ends_by_itself = ends_by_itself
+        self.interrupt_wait = interrupt_on_wait
         self.waits: list[float | None] = []
         self.killed = False
 
@@ -78,6 +81,9 @@ class _Child:
 
     def wait(self, timeout: float | None = None) -> int:
         self.waits.append(timeout)
+        if self.interrupt_wait:
+            self.interrupt_wait = False
+            raise KeyboardInterrupt
         if not self.ends_by_itself:
             raise subprocess.TimeoutExpired("server", timeout or 0.0)
         self.returncode = 0
@@ -193,6 +199,22 @@ def test_this_checkout_registers_what_pyproject_declares(walk: ModuleType) -> No
     assert walk.environment_problems(ROOT) == []
 
 
+def test_an_install_older_than_the_checkout_is_named_by_the_check(
+    walk: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What ended the owner's second walk: ``plate-walls: PluginNotFoundError``.
+    registered = walk.entry_points
+
+    def older(group: str) -> list[EntryPoint]:
+        return [e for e in registered(group=group) if e.name != "plate-walls"]
+
+    monkeypatch.setattr(walk, "entry_points", older)
+
+    assert walk.environment_problems(ROOT) == [
+        "smc.plugins: plate-walls is not registered"
+    ]
+
+
 def test_smc_imported_from_another_checkout_is_named(
     walk: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -232,6 +254,10 @@ def test_a_difference_refuses_with_the_refresh_command_before_anything_is_made(
     assert "smc.plugins: plate-walls is not registered" in err
     assert f"refresh this interpreter, in {walk.snap.ROOT}:" in err
     assert f'"{sys.executable}" -m pip install -e ".[dev,ui]"' in err
+    # PowerShell reads a line that starts with a quote as a string, not as a command (FM-175).
+    assert ("in PowerShell, put & in front of that line" in err) is (
+        sys.platform == "win32"
+    )
     assert not (tmp_path / "walks").exists()
 
 
@@ -358,6 +384,12 @@ def test_the_seed_and_the_server_keep_in_the_walks_store_whatever_the_environmen
     assert walked.run_doc == walked.folder / "plate" / "run.json"
     assert server[server.index("-p") + 1] == str(walked.profile)
     assert "--dry-run" not in server
+    # The dark copy is served over the glass its calibrations were seeded over, with the fake
+    # model server (``ui_snap_dark.py serve``); the embryos' copy by ``smc`` itself.
+    if stand == "demo-sample-rough":
+        assert server[1:3] == [str(walk.snap.DARK_SCRIPT), "serve"]
+    else:
+        assert server[1:3] == ["-m", "smc.cli"]
     # The page refuses a plate folder that holds files: nothing was written in this one.
     assert not list(walked.run_doc.parent.iterdir())
     # A Windows child with no window of its own would not hear the console's Ctrl-C.
@@ -475,6 +507,41 @@ def test_a_shell_that_ignores_sigint_does_not_keep_ctrl_c_from_the_command_and_i
     assert walk.main(["demo-sample"]) == 1
 
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_a_second_ctrl_c_during_the_grace_wait_stops_the_server_at_once(
+    walk: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    walked = _a_walk(walk, tmp_path)
+    child = _Child(interrupt_on_first_poll=True, interrupt_on_wait=True)
+    _, _, stopped = _servers(walk, monkeypatch, child)
+
+    try:
+        code = walk.serve(walked, 5006)
+    except KeyboardInterrupt:  # pytest would take it for its own Ctrl-C
+        pytest.fail("a second Ctrl-C during the grace wait escaped serve")
+
+    assert code == 0
+    assert stopped == [child]
+
+
+def test_a_redirected_cp1252_stream_takes_a_path_it_cannot_write(
+    walk: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Windows log file is cp1252 and strict: a name outside it must not end the command (FM-20).
+    name = "\N{LATIN CAPITAL LETTER L WITH STROKE}ukasz"
+    streams = [io.TextIOWrapper(io.BytesIO(), encoding="cp1252") for _ in range(2)]
+    monkeypatch.setattr(sys, "stdout", streams[0])
+    monkeypatch.setattr(sys, "stderr", streams[1])
+    monkeypatch.setattr(
+        walk, "environment_problems", lambda root: [f"smc is imported from {name}"]
+    )
+    _no_seed_and_no_server(walk, monkeypatch)
+
+    assert walk.main(["demo-sample"]) == 1
+
+    streams[1].flush()
+    assert b"smc is imported from ?ukasz" in streams[1].buffer.getvalue()
 
 
 def test_ctrl_c_before_it_serves_is_exit_130_and_leaves_no_server(

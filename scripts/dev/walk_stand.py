@@ -328,6 +328,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(problem, file=sys.stderr)
         print(f"refresh this interpreter, in {snap.ROOT}:", file=sys.stderr)
         print(f'"{sys.executable}" -m pip install -e ".[dev,ui]"', file=sys.stderr)
+        if sys.platform == "win32":  # PowerShell reads a quoted start as a string
+            print("in PowerShell, put & in front of that line", file=sys.stderr)
         return 1
     try:
         walk = prepare(args.stand, args.out, now=datetime.now())
