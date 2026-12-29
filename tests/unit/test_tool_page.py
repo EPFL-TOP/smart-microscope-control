@@ -136,6 +136,7 @@ from smc.ui.guide import (
     well_under,
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
+from smc.ui.labels import LABELS_NOT_SAVED
 from smc.ui.look import ACTION_MAX_PX, QUIET, RAIL_LEFT, RAIL_PX, SMALL_EM
 from smc.ui.marks import (
     FIRST_STEP,
@@ -3497,6 +3498,30 @@ def test_a_new_run_document_forgets_the_lock_press(
     view.tick()
 
     assert view.message.object == ""
+
+
+def test_labels_that_cannot_be_saved_are_said_once_a_plate_on_a_free_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    said = LABELS_NOT_SAVED.format(why="Is a directory")
+    view = shown(page)
+    monkeypatch.setattr(page.session, "labels_problem", lambda: said)
+    # A refusal of the press just made is not taken away by the labels' line.
+    view.message.object = "the stage is halted"
+    view.tick()
+    assert view.message.object == "the stage is halted"
+
+    view.message.object = ""
+    view.tick()
+    assert view.message.object == said
+
+    view.message.object = ""
+    view.tick()
+    assert view.message.object == "", "once a plate"
+
+    page.session.new_run(tmp_path / "next" / "run.json")
+    view.tick()
+    assert view.message.object == said
 
 
 # --- the warning line takes its height from the frame, and a lock made elsewhere (#1169) ---

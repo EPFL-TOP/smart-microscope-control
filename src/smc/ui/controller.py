@@ -2272,6 +2272,12 @@ class PlatePage:
         # The mark before is read after the drive started: the drive before it has ended, so
         # its answer is in.
         self._last_visit = (name, self.current_mark(), unmoved)
+        # A card or a circle among others is not "shown": the stage sent to it is (m5 §42.1 D6).
+        self._session.mark_shown(name)
+
+    def labels_problem(self) -> str:
+        """``StandSession.labels_problem``: why the corrections are not saved as labels, or ``""``."""
+        return self._session.labels_problem()
 
     def new_plate(self) -> Path:
         """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).
