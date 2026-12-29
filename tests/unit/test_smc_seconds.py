@@ -168,6 +168,50 @@ def test_a_process_that_died_in_an_action_leaves_no_time() -> None:
     assert seconds == {"scan": pytest.approx(1.0 + 10.0 + 1.0)}
 
 
+def test_a_recipe_left_with_no_event_leaves_the_wait_out() -> None:
+    # The run document could not be read between two actions, so the recipe stopped with no
+    # event of its own; the next press stamped on ten minutes later.
+    seconds = smc_seconds(
+        timeline(
+            event(0, "started", "map"),
+            event(1, "started", "map", "goto-well"),
+            event(11, "ended", "map", "goto-well", "done"),
+            event(611, "started", "map", "map"),
+            event(631, "ended", "map", "map", "done"),
+            event(632, "ended", "map", how="done"),
+        )
+    )
+
+    # 1 + 10 of the first action, 20 + 1 of the second, without the 600 s between them.
+    assert seconds == {"map": pytest.approx(32.0)}
+
+
+def test_nine_seconds_between_two_stamps_count_and_eleven_do_not() -> None:
+    def gap(seconds: float) -> dict[str, float]:
+        return smc_seconds(
+            timeline(
+                event(0, "started", "map"), event(seconds, "started", "map", "map")
+            )
+        )
+
+    assert gap(9) == {"map": pytest.approx(9.0)}
+    assert gap(10) == {"map": pytest.approx(10.0)}
+    assert gap(11) == {"map": 0.0}
+
+
+def test_now_leaves_out_a_recipe_that_was_left() -> None:
+    left = timeline(
+        event(0, "started", "map"),
+        event(1, "started", "map", "goto-well"),
+        event(11, "ended", "map", "goto-well", "done"),
+    )
+
+    # An hour after its last stamp nothing of this recipe is at work; nine seconds after it, the
+    # step goes on to its next action.
+    assert smc_seconds(left, now=at(3611)) == {"map": pytest.approx(11.0)}
+    assert smc_seconds(left, now=at(20)) == {"map": pytest.approx(20.0)}
+
+
 def test_an_actions_end_of_another_name_is_not_its_end() -> None:
     seconds = smc_seconds(
         timeline(

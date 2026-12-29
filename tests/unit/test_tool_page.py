@@ -12816,9 +12816,11 @@ def test_the_rail_draws_the_time_left_from_the_kept_run(
     def ago(seconds: float) -> datetime:
         return now - timedelta(seconds=seconds)
 
+    # The step's work is an action that goes for 120 s: only what an action does counts over
+    # more than a moment (m5 §40 D1, rule 5).
     stamp(page, "started", "focus-map", utc=ago(3720))
-    stamp(page, "started", "focus-map", "goto-well", utc=ago(3700))
-    stamp(page, "ended", "focus-map", "goto-well", how="done", utc=ago(3650))
+    stamp(page, "started", "focus-map", "goto-well", utc=ago(3720))
+    stamp(page, "ended", "focus-map", "goto-well", how="done", utc=ago(3600))
     stamp(
         page,
         "asked",
@@ -12845,6 +12847,7 @@ def test_the_rail_draws_the_time_left_from_the_kept_run(
         plate="24-well",
         wells=["B2", "B3"],
     )
+    stamp(page, "started", "focus-map", "lock", utc=ago(60))
     _with_line(
         page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(4, "The focus plane")
     )
@@ -12863,6 +12866,7 @@ def test_the_rail_says_more_than_once_the_step_outlasts_the_last_run(
     now = datetime.now(timezone.utc)
     reach(page, "map")
     stamp(page, "started", "map", utc=now - timedelta(seconds=200))
+    stamp(page, "started", "map", "map", utc=now - timedelta(seconds=200))
     _with_line(
         page,
         monkeypatch,
