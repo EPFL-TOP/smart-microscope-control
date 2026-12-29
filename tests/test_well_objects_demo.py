@@ -31,7 +31,11 @@ from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing.sample_stand import sample_of, scatter_embryos
 from test_tool_contracts_demo import Stand, _registration, _smc_run
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The detector's repeated detections are read from the process's memo (#1206).
+    pytest.mark.usefixtures("contrast_memo"),
+]
 
 #: The embryos' centres are placed on the stage to this: 12 pixels of the picture at 8 um.
 TOLERANCE_UM = 100.0
