@@ -417,6 +417,26 @@ at the first change or `V`; a proposal nobody touched is not written. A field ta
 no judgement of its own, and the line says `checked before on another frame`; *Choose again* keeps
 every check.
 
+### Your corrections, saved as labels
+
+What you change is also written as lines of `run.labels.jsonl` beside the run document, so that
+it can serve later to train the models ([ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md);
+the format is [algorithms §2.6](../design/algorithms.md)): what was proposed (the list of fields,
+the cells on a frame, the objects found in a well), what was shown to you and what you said of it
+(a field moved, deleted or added, an undo or a redo; a cell's class; a frame accepted; a mark
+ticked, unticked, removed or added). Lines are added and never rewritten; an undo is a line too.
+Nothing reads the file back: no step and no screen changes with it, and the run document is the
+same with it and without. No line holds a name, a machine or a full path.
+
+The label of a field moved or deleted names a 40x frame you saw, kept in
+`fields/checked/<token>.tif` beside the run document: one file for a stay on a field (a few MB),
+and none twice for a frame the cells were judged on, which `cells/checked/` holds already. A
+*Choose again* keeps the lines written before it, and a new plate has its own file.
+
+If the file or a frame cannot be written (a full disk, a file another program holds), your
+correction is made as always and the warning line says once, for each plate, `Your corrections
+are applied, but not saved as labels: <why>. The work goes on`. The next line is tried again.
+
 ### Looking at the shift between the objectives
 
 The list *adds* a shift to every field: the one measured between the two objectives, so that the
