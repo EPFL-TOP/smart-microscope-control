@@ -1327,6 +1327,9 @@ class ToolView:
         #: The failed lock this view's warning line says, as ``(number, text)`` of its answer,
         #: until a later engage locked (from any view) or another line took its place (#1169).
         self._lock_said: tuple[int, str] | None = None
+        #: Whether this view's warning line has said, for this plate, that the corrections are
+        #: not saved as labels (m5 §42.1 D8).
+        self._labels_said = False
         #: Whether this view's *Connect the stand* in the middle of a recipe has not yet ended
         #: (#1177): the press that is not the recipe's, whose outcome no screen draws.
         self._connect_pressed = False
@@ -5039,6 +5042,7 @@ class ToolView:
         self._run_doc = self.page.run_doc
         self._press = None
         self._lock_press = None
+        self._labels_said = False
         # A turn is one run's: the next document's first screen is no turn of the last one's.
         self._kept = None
         self._last_mode = None
@@ -5242,6 +5246,20 @@ class ToolView:
             # earlier press's, said as this one's, and the press forgotten. The next tick reads
             # a fresh status and says the recipe's own line, once (D31).
             self._report_a_refusal(status)
+        self._report_the_labels()
+
+    def _report_the_labels(self) -> None:
+        """Say once, on a free warning line, that the corrections are not saved as labels (m5 §42.1 D8).
+
+        Once a plate and a view. It waits for a free line rather than taking one: a refusal or
+        a failed lock is about the press the operator just made, and this is not.
+        """
+        if self._labels_said or self.message.object:
+            return
+        problem = self.page.labels_problem()
+        if problem:
+            self._labels_said = True
+            self._warn(problem)
 
     def _follow_live(self, status: PageStatus, state: ToolState) -> bool:
         """Carry out a press that found Live going, at the first tick that finds nothing going (D6); whether it ran the recipe.

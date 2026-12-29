@@ -18,7 +18,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from smc.data.scrub import _INSIDE, _STARTS_ABSOLUTE, scrub_document, scrub_text
+from smc.data.scrub import (
+    _INSIDE,
+    _STARTS_ABSOLUTE,
+    scrub_document,
+    scrub_text,
+    scrub_value,
+)
 from smc.run import (
     RECIPE_TEXT_TAIL_CHARS,
     RecipeEvent,
@@ -263,6 +269,26 @@ def _alice_document() -> RunDocument:
             checkpoint={"out": "/home/alice/cells/t.json"},
         ),
     )
+
+
+def test_scrub_value_takes_the_paths_out_of_every_string_of_a_json_value() -> None:
+    value = {
+        "model_path": "/Users/alice/models/m.pt",
+        "nested": [r"C:\Users\alice\x.pt", {"note": "see /home/alice/y.tif now"}],
+        "/Users/alice/key": 1,
+        "n": 3,
+        "none": None,
+    }
+
+    assert scrub_value(value) == {
+        "model_path": "m.pt",
+        "nested": ["x.pt", {"note": "see y.tif now"}],
+        "/Users/alice/key": 1,
+        "n": 3,
+        "none": None,
+    }
+    assert value["model_path"] == "/Users/alice/models/m.pt", "the input is kept"
+    assert scrub_value("/home/alice/z.pt") == "z.pt"
 
 
 def test_scrub_document_lists_the_pointers_of_the_rewritten_values_in_order() -> None:

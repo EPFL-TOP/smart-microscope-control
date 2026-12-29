@@ -142,6 +142,7 @@ from smc.plugins.slots import (
     WellGeometry,
     WellObjectsResult,
     load_cells,
+    load_frame,
 )
 from smc.plugins.slots.plate import (
     PlateOrientation,
@@ -215,6 +216,7 @@ from smc.run.files import (
     retry_on_permission_error,
     write_atomically,
 )
+from smc.run.labels import LabelBook, LabelFrame, LabelLine, Shown
 from smc.ui.field_cells import (
     CHOSEN_AGAIN,
     FRAME_OFF_FIELD,
@@ -287,6 +289,17 @@ from smc.ui.guide import (
     tool_title,
     turret_position,
     usual_orientation,
+)
+from smc.ui.labels import (
+    FIELDS_CHECKED_FOLDER,
+    LABELS_NOT_SAVED,
+    cell_lines,
+    field_lines,
+    fields_proposal,
+    mark_lines,
+    objects_proposal,
+    on_frame,
+    scan_frame,
 )
 from smc.ui.marks import (
     MAX_MARKS,
@@ -1495,6 +1508,8 @@ class _FieldWalk:
 
     proposal: RouteResult
     proposal_read: ReadRecord
+    #: The ``route`` record of ``proposal``, which its labels copy (m5 §42.1 D3).
+    record: StageRecord
     edits: FieldEdits | None
     ours: bool
     route: RouteResult
@@ -1544,6 +1559,106 @@ class _CellsPicture:
     check: CellsCheck | None
     before: bool
     listed: ReadRecord
+
+
+@dataclass(frozen=True, slots=True)
+class _FieldFrame:
+    """The frame of the field the user is on, for the labels of its edits (m5 §42.1 D4); under ``_lock``.
+
+    ``frame`` is the latest taken at that field, ``matrix_um_per_px`` the route's (``None``
+    when the frame is not its shape) and ``shift_um`` the walk's (``None``: not measured).
+    ``listed`` is the ``route`` record the field is of: a name of a list chosen again is
+    another field. ``kept`` is the frame kept first in this stay on the field, which serves
+    later edits while the field's centre is on it; ``None`` until one was needed.
+    """
+
+    name: str
+    well: str
+    frame: Frame
+    target_um: tuple[float, float]
+    matrix_um_per_px: tuple[tuple[float, float], tuple[float, float]] | None
+    shift_um: tuple[float, float] | None
+    channel: str | None
+    listed: ReadRecord
+    kept: LabelFrame | None = None
+
+
+def _label_frame(field: _FieldFrame, file: str, digest: str) -> LabelFrame:
+    """The label frame of ``field``'s frame, kept as ``file``; the objective is not read (m5 §42.1)."""
+    frame = field.frame
+    height, width = frame.image.shape
+    return LabelFrame(
+        file=file,
+        digest=digest,
+        well=field.well,
+        taken_utc=frame.taken_utc,
+        channel=field.channel,
+        pixel_size_um=_known_um(frame.pixel_size_um),
+        image_shape_px=(height, width),
+        matrix_um_per_px=field.matrix_um_per_px,
+        stage_um=frame.xy_um if frame.xy_um is not None else field.target_um,
+        shift_um=field.shift_um,
+    )
+
+
+def _field_frame_of(
+    walk: _FieldWalk, visit: FieldVisit, taken: Frame | str | None, listed: ReadRecord
+) -> _FieldFrame | None:
+    """The frame of the field ``visit`` is of, for its labels; ``None`` when it is no field's (m5 §42.1 D4, §43 D1).
+
+    No frame, a point off every field, a list chosen again since, or a frame taken off the
+    field (``T`` after the stage moved without the editor) is none. ``not <=`` so that a
+    ``nan`` target gives none.
+    """
+    if (
+        not isinstance(taken, Frame)
+        or visit.name is None
+        or listed != walk.proposal_read
+    ):
+        return None
+    if visit.reached_um is None or not (
+        math.dist(visit.reached_um, visit.target_um) <= REACHED_TOLERANCE_UM
+    ):
+        return None
+    route = walk.route
+    return _FieldFrame(
+        name=visit.name,
+        well=visit.well,
+        frame=taken,
+        target_um=visit.target_um,
+        matrix_um_per_px=route.matrix_um_per_px
+        if taken.image.shape == route.image_shape_px
+        else None,
+        shift_um=walk.shift_um,
+        channel=visit.channel,
+        listed=listed,
+    )
+
+
+def _write_frame(
+    run_dir: Path, folder: str, image: npt.NDArray[Any]
+) -> tuple[str, str]:
+    """``image`` as a TIFF under ``folder`` of the run folder: ``(its relative name, "")``, or ``("", why)``.
+
+    A frame a label names (the cells', m5 §41 D6; a field's, §42.1 D4). Written by
+    ``write_atomically`` (FM-38) under a name new for every write. When only the rename
+    failed, the temporary copy it keeps is removed: nothing refers to it, and each retry
+    would leave another.
+    """
+    relative = f"{folder}/{new_token()}.tif"
+    buffer = io.BytesIO()
+    try:
+        tifffile.imwrite(buffer, image)
+        write_atomically(run_dir / relative, buffer.getvalue())
+    except AtomicWriteError as exc:
+        if exc.kept is not None:
+            with contextlib.suppress(OSError):
+                exc.kept.unlink()
+        why = exc.cause.strerror or type(exc.cause).__name__
+        return "", f"{why} ({relative})"
+    except OSError as exc:
+        return "", _one_line(exc)
+    return relative, ""
 
 
 def _stop_named(route: RouteResult, name: str | None) -> RoutePosition | None:
@@ -2262,6 +2377,18 @@ class StandSession:
         # The walk asked for the model (``start_cells``): a field visited after a
         # Disconnect closed it, with the editor still open, starts it again.
         self._cells_wanted = False
+        # The labels of the user's corrections (m5 §42), one book a run document: the text
+        # of the first line that could not be written (and the same, until it is logged),
+        # the frame of the field the user is on, the frames kept, by frame number, and the
+        # digests of the scan's frames, by the scan's attempt and the field. The last three
+        # under ``_lock``; ``new_run`` forgets them all.
+        self._labels = LabelBook(run_doc)
+        self._labels_problem = ""
+        self._labels_unlogged = ""
+        self._field_frame: _FieldFrame | None = None
+        self._kept_frames: dict[int, tuple[str, str]] = {}
+        self._frame_not_kept = False
+        self._scan_digests: dict[tuple[str, str], str] = {}
         # The stand as the latest read saw it, what ``status()`` serves while an
         # activity goes (m3 §15.4): the newest read by ``began_s``, the start
         # (``time.monotonic()``) of the one read in flight off the loop, or ``None``,
@@ -5731,6 +5858,14 @@ class StandSession:
             self._field_visit = None
             proposer, self._cells_proposer = self._cells_proposer, None
             self._cells_picture = None
+            # The last plate's labels are its own file: a new book, and none of its frames
+            # (m5 §42.1 D7, FM-322).
+            self._labels = LabelBook(run_doc)
+            self._labels_problem = self._labels_unlogged = ""
+            self._field_frame = None
+            self._kept_frames = {}
+            self._frame_not_kept = False
+            self._scan_digests = {}
         if proposer is not None:
             proposer.close()
         log.info("new plate: the run document is now %s", run_doc)
@@ -6314,6 +6449,7 @@ class StandSession:
         return _FieldWalk(
             proposal=proposal,
             proposal_read=ReadRecord(plugin=record.plugin, attempt=record.attempt),
+            record=record,
             edits=edits,
             ours=ours,
             route=route,
@@ -6386,7 +6522,7 @@ class StandSession:
         # delete written for a field the stage never left for.
         stand = self._stand()
         if go.write_first is not None:
-            failed = self._write_field_edits(go.write_first)
+            failed = self._write_field_edits(walk, go.write_first)
             if failed:
                 return self._field_said(failed)
         if go.add:
@@ -6405,7 +6541,7 @@ class StandSession:
                 if miss > REACHED_TOLERANCE_UM:
                     problem = NOT_REACHED.format(miss=miss)
                 elif go.write_if_reached is not None:
-                    problem = self._write_field_edits(go.write_if_reached)
+                    problem = self._write_field_edits(walk, go.write_if_reached)
         elif go.retake:
             reached, problem = self._field_position(stand)
             target = go.target_um if go.target_um is not None else reached
@@ -6414,6 +6550,7 @@ class StandSession:
             return go.line
         return self._field_seen(
             stand,
+            walk,
             go,
             go.name,
             go.well,
@@ -6449,12 +6586,15 @@ class StandSession:
             to_um=point,
             after=after,
         )
-        failed = self._write_field_edits(_with_edit(walk, edit, given))
+        edits = _with_edit(walk, edit, given)
+        # The label names the frame taken there next, so it is written after it (§42.1 D4).
+        failed = self._write_field_edits(walk, edits, label=False)
         if failed:
             return self._field_said(failed)
         line = f"{name}: added in {well}"
-        return self._field_seen(
+        outcome = self._field_seen(
             stand,
+            walk,
             replace(go, line=line),
             name,
             well,
@@ -6464,10 +6604,13 @@ class StandSession:
             "",
             walk.proposal_read,
         )
+        self._label_edits(walk, edits)
+        return outcome
 
     def _field_seen(
         self,
         stand: Microscope,
+        walk: _FieldWalk,
         go: _FieldGo,
         name: str | None,
         well: str,
@@ -6514,11 +6657,35 @@ class StandSession:
             problem=problem,
             auto_shutter=self._auto_shutter_of(stand),
         )
+        field = _field_frame_of(walk, visit, taken, listed)
         with self._lock:
             self._field_visit, self._field_listed = visit, listed
+            # One stay on a field keeps the frame it kept first; another field, or a list
+            # chosen again, ends the stay.
+            previous = self._field_frame
+            if previous is not None and (previous.name, previous.listed) != (
+                name,
+                listed,
+            ):
+                previous = None
+            if field is not None and previous is not None:
+                field = replace(field, kept=previous.kept)
+            self._field_frame = previous if field is None else field
+        # The user was shown this field by itself (§42.1 D6).
+        if field is not None and not problem:
+            self._save_labels(lambda: self._shown_field(walk, field.name))
+            self._log_the_labels_problem()
         if isinstance(taken, Frame):
             self._cells_frame(taken, name, listed)
         return f"{go.line}: {problem}" if problem else go.line
+
+    def _shown_field(self, walk: _FieldWalk, name: str) -> tuple[LabelLine, ...]:
+        """The lines of a field shown: the proposal it is of, and that it was seen."""
+        proposal = fields_proposal(walk.record, walk.proposal)
+        return (
+            proposal,
+            Shown(utc=datetime.now(timezone.utc), proposal=proposal.id, item=name),
+        )
 
     def _field_said(self, problem: str) -> str:
         """A refusal on the worker: the visit keeps its field and says why; the outcome."""
@@ -6662,39 +6829,36 @@ class StandSession:
 
         The frame's pixels are written with the first judgement, outside the lock (one file
         of a few MB a frame judged), and removed again when the document cannot be written.
-        The document is then written under ``_lock``, as the marks are (FM-115), after the
-        refusals are asked again. A change that was not written is not shown.
+        A frame kept already, for the label of a field's edit (m5 §42.1 D4), is named and
+        neither written again nor removed (FM-115). The document is then written under
+        ``_lock``, as the marks are, after the refusals are asked again. A change that was
+        not written is not shown.
         """
         with self._lock:
             refusal = self._cells_refusal(frame_number)
             picture, run_doc = self._cells_picture, self._run_doc
+            shared = (
+                None if picture is None else self._kept_frames.get(picture.frame.number)
+            )
         if refusal or picture is None:
             return refusal or NOT_YET
         made = ""
-        digest = ""
-        if picture.check is None:
-            relative = f"{CHECKED_FOLDER}/{new_token()}.tif"
-            buffer = io.BytesIO()
-            try:
-                tifffile.imwrite(buffer, picture.frame.image)
-                write_atomically(run_doc.parent / relative, buffer.getvalue())
-            except AtomicWriteError as exc:
-                # The temporary copy ``write_atomically`` keeps when only the rename
-                # fails: nothing refers to it, and each retry would leave another.
-                if exc.kept is not None:
-                    with contextlib.suppress(OSError):
-                        exc.kept.unlink()
-                why = exc.cause.strerror or type(exc.cause).__name__
-                return f"the frame was not kept: {why} ({relative})"
-            except OSError as exc:
-                return f"the frame was not kept: {_one_line(exc)}"
-            made = relative
-            digest = frame_digest(picture.frame.image)
+        relative, digest = "", ""
+        if picture.check is None and shared is not None:
+            relative, digest = shared
+        elif picture.check is None:
+            made, why = _write_frame(
+                run_doc.parent, CHECKED_FOLDER, picture.frame.image
+            )
+            if why:
+                return f"the frame was not kept: {why}"
+            relative, digest = made, frame_digest(picture.frame.image)
         with self._lock:
             problem, copy_kept = self._write_judgement(
-                frame_number, run_doc, change, made, digest
+                frame_number, run_doc, change, relative, digest
             )
             kept = self._cells_picture
+        self._log_the_labels_problem()
         check = None if kept is None else kept.check
         # A copy of the document kept aside names the frame: it stays with it.
         if made and not copy_kept and (problem or check is None or check.frame != made):
@@ -6717,10 +6881,10 @@ class StandSession:
         frame_number: int,
         run_doc: Path,
         change: Callable[[CellsCheck], CellsCheck | str],
-        made: str,
+        relative: str,
         digest: str,
     ) -> tuple[str, bool]:
-        """The write of ``_judge``, under ``_lock``: the refusals again, the check, the document.
+        """The write of ``_judge``, under ``_lock``: the refusals again, the check, the document, its labels.
 
         Returns ``""`` or why not, and whether a copy of the new document was kept aside (only the
         rename failed): that copy names the frame, which then stays.
@@ -6749,7 +6913,7 @@ class StandSession:
                 return CHOSEN_AGAIN, False
         try:
             check = picture.check or self._new_check(
-                visit, picture.frame, doc, made, digest
+                visit, picture.frame, doc, relative, digest
             )
             if check is None:
                 return NOT_YET, False
@@ -6774,7 +6938,27 @@ class StandSession:
                 True,
             )
         self._cells_picture = replace(picture, check=changed)
+        self._label_cells(frame_number, picture.check, changed)
         return "", False
+
+    def _label_cells(
+        self, frame_number: int, before: CellsCheck | None, after: CellsCheck
+    ) -> None:
+        """The labels of one judgement of a frame's cells, once the document took it (m5 §42.1 D1); the caller holds ``_lock``.
+
+        The frame is kept under its number, so that a field's label names the same file. A
+        field's frame says more than the check does (the matrix and the shift), and is
+        written first: the writer keeps the first of one file.
+        """
+        self._kept_frames[frame_number] = (after.frame, after.frame_sha256)
+        field = self._field_frame
+        rich: tuple[LabelLine, ...] = ()
+        if field is not None and field.frame.number == frame_number:
+            found = _label_frame(field, after.frame, after.frame_sha256)
+            rich = (found,)
+            if field.kept is None:
+                self._field_frame = replace(field, kept=found)
+        self._save_labels(lambda: (*rich, *cell_lines(before, after)))
 
     def _new_check(
         self,
@@ -6895,14 +7079,172 @@ class StandSession:
             )
         return at, failed
 
-    def _write_field_edits(self, edits: FieldEdits) -> str:
-        """Write ``edits`` into the run document, read fresh (D2); ``""``, or why not."""
+    def _write_field_edits(
+        self, walk: _FieldWalk, edits: FieldEdits, *, label: bool = True
+    ) -> str:
+        """Write ``edits`` into the run document, read fresh (D2), then their labels; ``""``, or why not.
+
+        ``label=False`` leaves the labels to the caller, which has more to do first (an added
+        field names the frame taken after it).
+        """
         failed = ""
         try:
             write_field_edits(self._run_doc, edits)
         except RunDocumentError as exc:
             failed = f"the edit was not written: {_flat(exc.reason)}"
+        if not failed and label:
+            self._label_edits(walk, edits)
         return failed
+
+    # ------------------------------------------- the labels of the user's corrections (m5 §42)
+
+    def labels_problem(self) -> str:
+        """``""``, or ``LABELS_NOT_SAVED`` filled from the first label of this plate that could not be written, until a new plate (m5 §42.1 D8)."""
+        return self._labels_problem
+
+    def mark_shown(self, name: str) -> None:
+        """The stage was sent to the mark ``name``: the user is shown the object by itself (m5 §42.1 D6); never raises."""
+        self._save_labels(
+            lambda: (
+                Shown(
+                    utc=datetime.now(timezone.utc),
+                    proposal=self._labels.object_proposals().get(name),
+                    item=name,
+                ),
+            )
+        )
+        self._log_the_labels_problem()
+
+    def _save_labels(self, lines: Callable[[], Sequence[LabelLine]]) -> None:
+        """Write the lines ``lines`` builds; a label that cannot be written never stops the work (m5 §42.1 D8).
+
+        The first failure of a plate is kept as ``labels_problem()``'s text, for the warning
+        line and the log (FM-178); the next line is tried again. Building the lines is inside
+        the guard: a line that cannot be built is a label that cannot be written. Nothing is
+        logged here, since a caller may hold ``_lock`` (FM-62): ``_log_the_labels_problem``
+        does it once the lock is free.
+        """
+        try:
+            why = self._labels.write(*lines())
+        except Exception as exc:
+            why = f"{type(exc).__name__}: {_one_line(exc)}"
+        if why and not self._labels_problem:
+            self._labels_problem = self._labels_unlogged = LABELS_NOT_SAVED.format(
+                why=why
+            )
+
+    def _log_the_labels_problem(self) -> None:
+        """The warning of labels that cannot be written, once a plate; never called under ``_lock``."""
+        text, self._labels_unlogged = self._labels_unlogged, ""
+        if text:
+            log.warning("%s", text)
+
+    def _label_edits(self, walk: _FieldWalk, edits: FieldEdits) -> None:
+        """The labels of one change of the edits, once the document took it (m5 §42.1 D1, D2); on the worker, with no lock."""
+        before = walk.edits
+        known = (
+            ()
+            if before is None or before.proposal != edits.proposal
+            else (*before.done, *before.undone)
+        )
+        new = [edit for edit in edits.done if edit not in known]
+
+        def lines() -> tuple[LabelLine, ...]:
+            frame = self._edit_frame(new[0], edits.proposal) if len(new) == 1 else None
+            return (
+                fields_proposal(walk.record, walk.proposal),
+                *field_lines(
+                    before, edits, frame=frame, utc=datetime.now(timezone.utc)
+                ),
+            )
+
+        self._save_labels(lines)
+        self._log_the_labels_problem()
+
+    def _edit_frame(self, edit: FieldEdit, listed: ReadRecord) -> LabelFrame | None:
+        """The frame of ``edit``'s field that its label names, kept now if it must be; ``None`` when there is none (m5 §42.1 D4).
+
+        The frame on the screen, if it is kept already (the cells judged on it): no frame is
+        kept twice. Else the frame kept first in this stay on the field, while the field's
+        centre is on it. Else the frame on the screen, written now.
+        """
+        with self._lock:
+            field = self._field_frame
+            known = None if field is None else self._kept_frames.get(field.frame.number)
+            run_doc = self._run_doc
+        if field is None or field.name != edit.name or field.listed != listed:
+            return None
+        if known is not None:
+            found = _label_frame(field, *known)
+        else:
+            centre = edit.to_um if edit.from_um is None else edit.from_um
+            if (
+                field.kept is not None
+                and centre is not None
+                and on_frame(field.kept, centre)
+            ):
+                return field.kept
+            relative, why = _write_frame(
+                run_doc.parent, FIELDS_CHECKED_FOLDER, field.frame.image
+            )
+            if why:
+                # Once a plate (FM-178): the label is written with no frame.
+                if not self._frame_not_kept:
+                    self._frame_not_kept = True
+                    log.warning("a label's frame was not kept: %s", why)
+                return None
+            found = _label_frame(field, relative, frame_digest(field.frame.image))
+        with self._lock:
+            self._kept_frames[field.frame.number] = (found.file, found.digest or "")
+            if self._field_frame is field and (field.kept is None or known is None):
+                self._field_frame = replace(field, kept=found)
+        return found
+
+    def _mark_lines(
+        self, run_doc: Path, doc: RunDocument, after: tuple[Mark, ...]
+    ) -> tuple[LabelLine, ...]:
+        """The lines of one change of the marks from ``doc``'s, with the frames they lie on; the caller holds ``_lock``."""
+        before = doc.marks
+        fields = {mark.field for mark in set(before) ^ set(after)}
+        return mark_lines(
+            before,
+            after,
+            proposals=self._labels.object_proposals(),
+            frames=self._mark_frames(run_doc, doc, fields),
+            utc=datetime.now(timezone.utc),
+        )
+
+    def _mark_frames(
+        self, run_doc: Path, doc: RunDocument, fields: set[str]
+    ) -> dict[str, LabelFrame]:
+        """The frames of the map's scan that changed marks lie on, by field, each one's digest read once (m5 §42.1 D5).
+
+        A scan record that does not validate gives none; a frame that cannot be read says so
+        (``digest=None``) and the next change tries again. The caller holds ``_lock``.
+        """
+        record = doc.stages.get("scan")
+        if record is None or record.result is None or not fields:
+            return {}
+        try:
+            result = ScanResult.model_validate(record.result)
+        except ValidationError:
+            return {}
+        found: dict[str, LabelFrame] = {}
+        for frame in result.frames:
+            if frame.name not in fields:
+                continue
+            key = (record.attempt, frame.name)
+            digest = self._scan_digests.get(key)
+            if digest is None:
+                try:
+                    digest = frame_digest(load_frame(run_doc.parent, frame))
+                except Exception:
+                    # Gone, held or corrupt: ``None`` says the pixels were not read.
+                    digest = None
+                else:
+                    self._scan_digests[key] = digest
+            found[frame.name] = scan_frame(frame, result, digest)
+        return found
 
     def _run_recipe(
         self,
@@ -8192,6 +8534,12 @@ class StandSession:
                 )
                 return
             self._remember_marks(path, written)
+            old = {mark.name for mark in doc.marks}
+            added = [mark for mark in written.marks if mark.name not in old]
+            if added:
+                stage, found = record, result
+                self._save_labels(lambda: (objects_proposal(stage, found, added),))
+        self._log_the_labels_problem()
         log.info(
             "%d proposed objects adopted as marks (%d unticked proposals of before dropped, "
             "%d left out near a mark, %d on no field, no Z or an unlocked frame)",
@@ -8311,7 +8659,9 @@ class StandSession:
                 # The text, never the error (FM-98).
                 return f"the marks were not changed: {' '.join(exc.reason.split())}"
             self._remember_marks(path, written)
+            self._save_labels(lambda: self._mark_lines(path, doc, written.marks))
         log.info("%s", line)
+        self._log_the_labels_problem()
         return line
 
     def _field_under(
