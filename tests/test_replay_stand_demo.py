@@ -39,7 +39,11 @@ from smc.testing.fixtures import REPLAY_SET_REFS
 from smc.testing.replay_stand import ReplayCamera, label_turret, load_replay_set
 from smc.testing.synthetic import gaussian_blur
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
+]
 
 runner = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None})
 

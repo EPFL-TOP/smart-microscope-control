@@ -35,7 +35,11 @@ from smc.run import RunDocument, StageRecord, StageStatus
 from smc.testing.fixtures import SampleMicroscopeFactory
 from smc.ui.controller import PlatePage
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
+]
 
 REGISTRATION = EntryPoint(
     name="plate-registration",

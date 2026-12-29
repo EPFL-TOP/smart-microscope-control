@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import shutil
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -90,7 +91,11 @@ from test_recipe_demo import (
 )
 from test_well_objects_demo import TOLERANCE_UM, _embryos_by_well
 
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The detector's repeated detections are read from the process's memo (#1206).
+    pytest.mark.usefixtures("contrast_memo"),
+]
 
 CHANNELS = ("DAPI", "FITC")
 #: What each ask says as a sentence: the strip's and the timeline's words (m5 §30.15 D100).
@@ -376,6 +381,58 @@ def _zeiss_to_the_marks(
     return focus_um
 
 
+def _shown(page: PlatePage) -> list[tuple[str, bool, bool]]:
+    """What the page shows of its marks: the name, the tick and whether smc proposed it."""
+    return [(m.name, m.ticked, m.proposed) for m in ordered_marks(page.marks())]
+
+
+#: The one walk to the marks that four tests of this module start from, in this process: its run
+#: folder as it was left, and what the walking page showed (#1206). Whichever test runs first
+#: fills it, and two workers may each walk once: no claim depends on the order.
+_WALKED_ZEISS: list[tuple[Path, list[tuple[str, bool, bool]]]] = []
+
+#: What ``walked_zeiss`` gives: a maker of closed pages on a copy of the walk, and what the
+#: walking page showed.
+Walked = tuple[
+    Callable[..., tuple[PlatePage, list[Microscope]]], list[tuple[str, bool, bool]]
+]
+
+
+@pytest.fixture
+def walked_zeiss(
+    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Walked:
+    """A copy of one walk from Connect to the marks question, for the tests of what comes after it.
+
+    The walk is what costs, and the adoption of the proposals reads only what it left in the run
+    document: it is walked once, its folder kept, and each test gets a copy of its own. ``make()``
+    is a closed page on that copy, ``make(run_doc=...)`` a second page on a document. The scan's
+    frames are left out, 905 of the folder's 961 MiB, which no test here reads and the copies
+    would multiply (FM-392).
+    """
+    if not _WALKED_ZEISS:
+        page, opened = make_zeiss_page()
+        assert page.load_preset("zeiss-embryos").mismatches == ()
+        _zeiss_to_the_marks(page, opened)
+        shown = _shown(page)
+        kept = tmp_path_factory.mktemp("walked-zeiss") / "run"
+        shutil.copytree(
+            page.run_doc.parent, kept, ignore=shutil.ignore_patterns("scan")
+        )
+        page.close()
+        opened[-1].close()
+        _WALKED_ZEISS.append((kept, shown))
+    kept, shown = _WALKED_ZEISS[0]
+    copy = Path(shutil.copytree(kept, tmp_path / "copy"))
+
+    def make(*, run_doc: Path | None = None) -> tuple[PlatePage, list[Microscope]]:
+        return make_zeiss_page(run_doc=run_doc or copy / "run.json")
+
+    return make, shown
+
+
 def _step_end(page: PlatePage, step: str) -> list[str]:
     """The text of each ``ended`` event of the step itself, in order."""
     return [
@@ -596,15 +653,14 @@ def _numbered(result: WellObjectsResult) -> list[tuple[Any, int]]:
 
 
 def test_proposals_of_a_new_map_replace_the_unticked_and_keep_the_ticked(
-    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    walked_zeiss: Walked,
 ) -> None:
     # D47: the session writes the objects of ``well-objects`` as marks; a proposal nobody ticked
     # is dropped when the next ones are written, a mark the operator ticked or placed is kept and
     # its object, found again, is not added a second time. ``_adopt_proposals`` is what the end
     # of the proposals' run calls (the recipe's ``Run(proposes_marks=True)``).
-    page, opened = make_zeiss_page()
-    assert page.load_preset("zeiss-embryos").mismatches == ()
-    _zeiss_to_the_marks(page, opened)
+    make, _ = walked_zeiss
+    page, _ = make()
     assert [m.name for m in ordered_marks(page.marks())] == [
         "B2_1",
         "B2_2",
@@ -638,24 +694,22 @@ def test_proposals_of_a_new_map_replace_the_unticked_and_keep_the_ticked(
 
 
 def test_a_reloaded_page_shows_the_marks_the_ticks_and_the_detectors_name_and_params_again(
-    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    walked_zeiss: Walked,
 ) -> None:
     # D48: everything the page shows of the proposals is in the run document: a new page on the
     # same file (the operator closed the browser, or smc was restarted) reads the same marks, the
     # same ticks and the record that says which detector, with which parameters, found them.
-    page, opened = make_zeiss_page()
-    assert page.load_preset("zeiss-embryos").mismatches == ()
-    _zeiss_to_the_marks(page, opened)
+    make, shown = walked_zeiss
+    page, _ = make()
+    assert _shown(page) == shown
     assert page.tick_mark("B3_2", True) == "B3_2 will be imaged"
-    before = [(m.name, m.ticked, m.proposed) for m in ordered_marks(page.marks())]
+    before = _shown(page)
     assert len(before) == 6
     assert sum(ticked for _, ticked, _ in before) == 1
 
-    again, _ = make_zeiss_page(run_doc=page.run_doc)
+    again, _ = make(run_doc=page.run_doc)
 
-    assert [
-        (m.name, m.ticked, m.proposed) for m in ordered_marks(again.marks())
-    ] == before
+    assert _shown(again) == before
     record = RunDocument.load(again.run_doc).stages["well-objects"]
     assert record.result is not None
     found = WellObjectsResult.model_validate(record.result)
@@ -669,7 +723,7 @@ def test_a_reloaded_page_shows_the_marks_the_ticks_and_the_detectors_name_and_pa
 
 
 def test_a_record_that_cannot_be_adopted_leaves_the_marks_and_the_attempt_as_they_were_and_says_why(
-    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    walked_zeiss: Walked,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -677,9 +731,8 @@ def test_a_record_that_cannot_be_adopted_leaves_the_marks_and_the_attempt_as_the
     # that cannot be read and a write that fails each adopt nothing and say why in the log; the
     # attempt stays unwritten when the write failed, so that the recipe's `proposals` step finds
     # the objects not adopted (`PROPOSALS_AGAIN`) and *Try again* runs the plugin again.
-    page, opened = make_zeiss_page()
-    assert page.load_preset("zeiss-embryos").mismatches == ()
-    _zeiss_to_the_marks(page, opened)
+    make, _ = walked_zeiss
+    page, _ = make()
     caplog.set_level(logging.WARNING, logger="smc.ui.session")
     before = page.marks()
     attempt = RunDocument.load(page.run_doc).marks_proposed_from
@@ -732,15 +785,14 @@ def test_a_record_that_cannot_be_adopted_leaves_the_marks_and_the_attempt_as_the
 
 
 def test_a_proposal_within_merge_um_of_a_mark_the_operator_placed_is_not_added(
-    make_zeiss_page: Callable[..., tuple[PlatePage, list[Microscope]]],
+    walked_zeiss: Walked,
 ) -> None:
     # D47: the object found again beside a mark the operator placed is that mark, not a second
     # one; the radius is the plugin's `merge_um` as the record holds it. An object 400 um from the
     # hand mark is within 700, one past 700 is added. (The new-map test above places its hand
     # mark far from every object, so it would pass with any radius.)
-    page, opened = make_zeiss_page()
-    assert page.load_preset("zeiss-embryos").mismatches == ()
-    _zeiss_to_the_marks(page, opened)
+    make, _ = walked_zeiss
+    page, _ = make()
     result = WellObjectsResult.model_validate(
         RunDocument.load(page.run_doc).stages["well-objects"].result
     )

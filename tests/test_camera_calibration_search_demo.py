@@ -59,7 +59,11 @@ from smc.testing.synthetic import Blob, PlateSample, SampleCamera
 SHAPE = (384, 512)  # (height, width): not square, on purpose (FM-73)
 LOGGER = "smc.plugins.camera-calibration"
 KIND = "camera-calibration"
-pytestmark = pytest.mark.demo
+pytestmark = [
+    pytest.mark.demo,
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
+]
 
 #: The fields of a 96-well search at 1 µm a pixel, from the stage's origin, as
 #: the design's table gives them (§32.2): the start, then the inner ring's first three.

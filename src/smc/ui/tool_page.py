@@ -200,11 +200,10 @@ from smc.ui.look import (
     WARNING,
 )
 from smc.ui.marks import (
-    FIRST_STEP,
+    GOTO_POINT,
     MARK_KEYS,
     MARK_KEYS_LINE,
     MARK_RADIUS_PX,
-    NO_MARK_TO_VISIT,
     THUMB_PX,
     drive_end_words,
     mark_near,
@@ -234,6 +233,7 @@ from smc.ui.plate_page import (
     status_line,
 )
 from smc.ui.session import EngageAnswer, _file_path
+from smc.ui.sheet_scroll import SheetScroll, mark_card_class
 from smc.ui.shift_overlay import (
     SHIFT_APPLIED,
     SHIFT_APPLIED_NAME,
@@ -338,6 +338,7 @@ __all__ = [
     "NEXT_NAME",
     "PREVIOUS_NAME",
     "RIGHT_VIEWS",
+    "SHEET_BOX_NAME",
     "SHEET_NAME",
     "SHEET_STYLES",
     "TICKED_LINE",
@@ -553,9 +554,6 @@ MOSAIC_NO_FIELD = "no field under the click"
 DRIVE_LABEL = "Drive (a click on a mark moves the stage there)"
 DRIVE_ON = "Drive is on: click a mark to go to it"
 GOING_TO_MARK = "Going to {name}"
-#: The activity of a drive to a mark (``PlatePage.goto_mark``), whose title the drive's
-#: outcome starts with.
-GOTO_POINT: Final = "goto-point"
 #: How the session's refusal of a change of the marks ends (``StandSession._write_marks``):
 #: words that promise an end, which the marks screen's line drops once nothing runs (D69).
 _MARK_WHEN_IT_ENDS: Final = ": mark when it ends"
@@ -576,6 +574,8 @@ CARD_NO_PICTURE = "no picture of {well}"
 PREVIOUS_NAME = "smc-tool-previous"
 NEXT_NAME = "smc-tool-next"
 SHEET_NAME = "smc-tool-sheet"
+#: The sheet's scrolling box, which ``SheetScroll`` finds (timelapse §4.8 D80).
+SHEET_BOX_NAME = "smc-tool-sheet-box"
 CARD_NAME = "smc-card"
 CURRENT_CARD_NAME = "smc-current"
 #: The cards' width is the thumbnail's and a margin.
@@ -1555,10 +1555,13 @@ class ToolView:
         self.mark_keys_line = _prose(MARK_KEYS_LINE)
         self.mark_note = _prose()
         #: The last action's words on the status line (D69), ``""`` when the line says where
-        #: the stage is; ``_mark_words_of_the_drive`` says they go once nothing runs (*Going
-        #: to*, *Still going to*, a refusal that says ``mark when it ends``).
+        #: the stage is. They hold only while what they were said about holds (§4.8 D81):
+        #: ``_mark_said`` is the activity, the current mark and the halt when they were said,
+        #: and ``_mark_words_passing`` says they go with the activity (*Going to*, *Still going
+        #: to*, a refusal that says ``mark when it ends``).
         self._mark_words = ""
-        self._mark_words_of_the_drive = False
+        self._mark_words_passing = False
+        self._mark_said: tuple[str | None, str | None, bool] = (None, None, False)
         self.marks_screen = pn.Column(
             self.visit_row,
             self.mark_keys_line,
@@ -1578,8 +1581,11 @@ class ToolView:
             self.sheet,
             sizing_mode="stretch_width",
             styles=SHEET_STYLES,
+            css_classes=[SHEET_BOX_NAME],
             visible=False,
         )
+        # The browser's half of the sheet's scroll: the current card into view (§4.8 D80).
+        self.sheet_scroll = SheetScroll(box=SHEET_BOX_NAME)
 
         # The recipe (timelapse D35): chosen before the first press writes a stamp, then said.
         # The titles are the keys the operator reads; the names are what the page is told.
@@ -2149,6 +2155,8 @@ class ToolView:
             self.keys,
             # Hidden: the tab's title, the sound and the notification (m5 §40 D7).
             self.turn_notice,
+            # Hidden: the sheet's scroll to the current card (timelapse §4.8 D80).
+            self.sheet_scroll,
             # ``min_width=0``: Panel sums the children's fixed widths into a row's minimum, the
             # two hidden columns' 360 px each and the plate row's 300 + 200 + 140 included, and
             # that 1360 px made every screen wider than the stand's 1280 px window (#1072, F1,
@@ -2911,19 +2919,24 @@ class ToolView:
 
         Drive off, the page adds or removes a mark and says which (``click_mark``). Drive
         armed, a tap on a mark drives the stage there and disarms Drive; a tap off every mark
-        moves nothing and says so. A drive that is refused (Live goes, another activity, a
-        closed stand: ``goto_mark`` raises the session's words) is the guard's line and leaves
-        Drive armed: the operator clicks the mark again. A drive that starts is followed to its
-        end (``_follow_drive``): the line then says where the stage is, or why the mark was
-        not reached. The marks are read again on the server for both (FM-169).
+        moves nothing and says so, unless a drive would be refused anyway (the standing line
+        then says what comes first). While a drive goes a tap with Drive armed is dropped and
+        said on the line, and Drive stays armed (§4.8 D81). A drive that is refused (Live
+        goes, another activity, a closed stand: ``goto_mark`` raises the session's words) is
+        the guard's line and leaves Drive armed: the operator clicks the mark again. A drive
+        that starts is followed to its end (``_follow_drive``): the line then says where the
+        stage is, or why the mark was not reached. The marks are read again on the server for
+        both (FM-169).
         """
         if not self.drive_toggle.value:
             self._say_mark(self.page.click_mark(well, x_um, y_um, radius_um=radius_um))
             self.tick()
             return
+        if self._say_still_going(self.page.running):
+            return
         mark = mark_near(self.page.marks(), well, x_um, y_um, radius_um)
         if mark is None:
-            self._say_mark(DRIVE_ON)
+            self._say_mark(DRIVE_ON if self._free_to_drive() else "")
             return
         self.page.visit_mark(mark.name)
         self.drive_toggle.value = False
@@ -2939,12 +2952,17 @@ class ToolView:
         line says which end it is; with no mark at all it says there is none. A visit the
         guard refuses (Live goes, another activity, a closed stand) is the page's line, and
         the current mark does not change (``PlatePage.visit_mark``). While a drive goes,
-        nothing is queued and the line says so (``_say_still_going``).
+        nothing is queued and the line says so (``_say_still_going``). Every press on the
+        marks screen asks the sheet to show the current card again, also one that changes
+        nothing (§4.8 D80).
         """
         if self._shown == "marks" and self._say_unreadable():
             return
         status, _timeline, state = self._read()
-        if state.screen != "marks" or self._say_still_going(status):
+        if state.screen != "marks":
+            return
+        self.sheet_scroll.presses += 1
+        if self._say_still_going(status.running):
             return
         order = [m.name for m in ordered_marks(self.page.marks())]
         current = self.page.current_mark()
@@ -2953,7 +2971,7 @@ class ToolView:
             self._visit(target)
             return
         if not order:
-            self._say_mark(NO_MARK_TO_VISIT)
+            self._say_mark("")
         else:
             words = FIRST_MARK if step < 0 else LAST_MARK
             self._say_mark(words.format(name=current))
@@ -2974,13 +2992,25 @@ class ToolView:
             self._warn(_unreadable_line(unreadable))
         return True
 
-    def _say_still_going(self, status: PageStatus) -> bool:
-        """Whether a drive to a mark goes, whoever started it, and the line says so: a key or a button that comes meanwhile is dropped, not queued (timelapse §4.6 D66, m5 §36 D9)."""
-        if status.running != GOTO_POINT:
+    def _say_still_going(self, running: str | None) -> bool:
+        """Whether a drive to a mark goes, whoever started it, and the line says so: a key, a button or a tap that comes meanwhile is dropped, not queued (timelapse §4.6 D66, m5 §36 D9)."""
+        if running != GOTO_POINT:
             return False
         name = self.page.current_mark() or self._driving or "the mark"
         self._say_mark(BUSY.format(name=name), of_the_drive=True)
         return True
+
+    def _free_to_drive(self) -> bool:
+        """Whether a tap on a mark would start a drive now: nothing runs, and the stand is connected and not halted (§4.8 D81)."""
+        status = self._status
+        held = status is not None and (status.halted or not status.connected)
+        return self.page.running is None and not held
+
+    def _on_card_go(self, name: str) -> None:
+        """A card's *Go to*: a visit, or while a drive goes dropped and said on the marks line, never on the warning line (§4.8 D81)."""
+        if self._say_still_going(self.page.running):
+            return
+        self._visit(name)
 
     def _visit(self, name: str) -> None:
         """Take the stage to the mark ``name`` and show its well: Next, Previous and a card's *Go to* (timelapse D52, D53).
@@ -3015,7 +3045,7 @@ class ToolView:
         ``leave`` is never dropped: no mark is current any more, Drive goes off and nothing
         moves. ``next`` and ``previous`` are the buttons'. ``keep`` and ``drop`` tick and
         untick the current mark and do not go on to the next one, and never remove a mark;
-        with none current they write nothing and say to press ``N``.
+        with none current they write nothing and say the standing line (§4.8 D81).
         """
         if action == "leave":
             self.page.clear_current_mark()
@@ -3026,11 +3056,13 @@ class ToolView:
         if action in ("next", "previous"):
             self.on_mark_step(1 if action == "next" else -1)
             return
-        if self._say_still_going(self.page.status()):
+        if self._say_still_going(self.page.status().running):
             return
         current = self.page.current_mark()
         if current is None or current not in {m.name for m in self.page.marks()}:
-            self._say_mark(FIRST_STEP)
+            self._say_mark("")
+            # The view's marks are stale when another tab removed the current one.
+            self.tick()
             return
         self._on_card_tick(current, action == "keep")
 
@@ -3053,38 +3085,67 @@ class ToolView:
         """Keep the last action's words on the marks screen's one status line (timelapse §4.6 D69); ``""`` lets it say where the stage is again.
 
         ``of_the_drive`` marks *Going to* and *Still going to*, which the line drops once
-        nothing runs: a drive that ended done leaves the line saying where the stage is. A
-        refusal that says ``mark when it ends`` (a tick or a click while an activity goes) is
-        dropped the same way, known by its own words and not by a status read, which an
-        activity that ends during the press would get wrong.
+        nothing runs, or once another activity runs: a drive that ended done leaves the line
+        saying where the stage is. A refusal that says ``mark when it ends`` (a tick or a click
+        while an activity goes) is dropped the same way, known by its own words and not by a
+        status read, which an activity that ends during the press would get wrong. All words
+        go when the current mark or the halt changes (§4.8 D81): another tab's visit, or a
+        *Resume*, makes what they said untrue.
         """
         self._mark_words = words
-        self._mark_words_of_the_drive = of_the_drive or words.endswith(
-            _MARK_WHEN_IT_ENDS
+        self._mark_words_passing = of_the_drive or words.endswith(_MARK_WHEN_IT_ENDS)
+        self._mark_said = (
+            self.page.running,
+            self.page.current_mark(),
+            self._status is not None and self._status.halted,
         )
         self._draw_mark_line()
 
     def _draw_mark_line(self) -> None:
-        """The marks screen's one line: the last action's words, else where the stage is among the marks (D69)."""
+        """The marks screen's one line: the last action's words, else where the stage is among the marks or what comes before ``N`` (D69, §4.8 D81).
+
+        The stand's state is the last tick's (up to a second old), so that the line costs no
+        status read.
+        """
+        status = self._status
         text = self._mark_words or mark_standing_line(
-            self._view_marks(), self.page.current_mark()
+            self._view_marks(),
+            self.page.current_mark(),
+            running=None if status is None else status.running,
+            halted=status is not None and status.halted,
+            connected=status is None or status.connected,
+            going_to=self._driving or "the mark",
         )
         if self.mark_note.object != text or self.mark_note.visible != bool(text):
             _say(self.mark_note, text)
 
     def _follow_mark_line(self, status: PageStatus, state: ToolState) -> None:
-        """``_draw_mark_line`` for a tick on the marks screen: a drive's own words go once nothing runs."""
+        """``_draw_mark_line`` for a tick on the marks screen: the words whose facts no longer hold go first."""
         if state.screen != "marks":
             return
-        if self._mark_words_of_the_drive and status.running is None:
-            self._mark_words, self._mark_words_of_the_drive = "", False
+        if self._mark_words and self._mark_words_are_over(status):
+            self._mark_words, self._mark_words_passing = "", False
         self._draw_mark_line()
+
+    def _mark_words_are_over(self, status: PageStatus) -> bool:
+        """Whether what the line's words were said about no longer holds (timelapse §4.8 D81)."""
+        running, current, halted = self._mark_said
+        if current != self.page.current_mark() or halted != status.halted:
+            return True
+        if not self._mark_words_passing:
+            return False
+        # A recorded ``None`` (the drive ended before the words were kept) goes only when
+        # nothing runs, else at the next activity's end.
+        return status.running is None or (
+            running is not None and status.running != running
+        )
 
     def _forget_the_mark_line(self) -> None:
         """No action's words and no drive followed: a new document, or the screen left (D69)."""
         self._driving = None
         self._mark_words = ""
-        self._mark_words_of_the_drive = False
+        self._mark_words_passing = False
+        self._mark_said = (None, None, False)
         _say(self.mark_note, "")
 
     def _follow_drive(self, status: PageStatus) -> None:
@@ -3242,9 +3303,12 @@ class ToolView:
             if self._right != wanted:
                 self._show_right(wanted)
         if state.screen == "marks" and wells and not self._mosaic_chosen:
-            # The sheet starts at the plate's first well, and so does the picture until the
-            # operator chooses a well (D70), over the zoom's or the one the scan ended on.
-            self._mosaic_well = wells[0]
+            # Until the operator chooses a well (D70), the picture is the current mark's well
+            # (a reload, a second tab: §4.8 D82), else the plate's first, where the sheet
+            # starts, over the zoom's or the one the scan ended on.
+            current = self.page.current_mark()
+            well = next((m.well for m in self._view_marks() if m.name == current), None)
+            self._mosaic_well = well if well in wells else wells[0]
         halves = state.screen in ("focus", "going", "marks")
         offered = halves and ended is not None and (ended == "running" or bool(wells))
         self.right_view.visible = offered and state.screen != "marks"
@@ -5021,6 +5085,7 @@ class ToolView:
         self._sheet_key = None
         self._thumbs.clear()
         self.sheet.objects = []
+        self.sheet_scroll.target = ""
         self._syncing_well = True
         try:
             self.mosaic_well.options = {}
@@ -6114,6 +6179,8 @@ class ToolView:
             name: kept for name, kept in self._thumbs.items() if name in names
         }
         self.sheet.objects = cards
+        # The browser brings the current card into view when it changed (§4.8 D80).
+        self.sheet_scroll.target = "" if current is None else mark_card_class(current)
         _say(
             self.ticked_line,
             TICKED_LINE.format(k=sum(m.ticked for m in marks), n=len(marks))
@@ -6151,7 +6218,7 @@ class ToolView:
             self._guarded(lambda event: self._on_card_tick(name, bool(event.new))),
             "value",
         )
-        go.on_click(self._guarded(lambda event: self._visit(name)))
+        go.on_click(self._guarded(lambda event: self._on_card_go(name)))
         # The current card's border is the mark's colour on the mosaic (D53): the same border,
         # transparent, on the others, so that no card moves when the current one changes.
         border = MARK_SPOT_COLOUR if is_current else "transparent"
@@ -6161,7 +6228,11 @@ class ToolView:
             go,
             width=CARD_WIDTH_PX,
             margin=4,
-            css_classes=[CARD_NAME, *([CURRENT_CARD_NAME] if is_current else [])],
+            # The current card also names its mark, which ``SheetScroll`` looks for (D80).
+            css_classes=[
+                CARD_NAME,
+                *([CURRENT_CARD_NAME, mark_card_class(name)] if is_current else []),
+            ],
             styles={"border": f"3px solid {border}", "border-radius": "4px"},
         )
 

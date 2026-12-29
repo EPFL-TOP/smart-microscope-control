@@ -75,6 +75,8 @@ pytestmark = [
         "error::DeprecationWarning", "error::PendingDeprecationWarning"
     ),
     pytest.mark.usefixtures("handler_failures"),
+    # The demo's XY travels at 100 000 mm/s, not its 10: no test sleeps on it (#1206).
+    pytest.mark.usefixtures("fast_demo_xy"),
 ]
 
 T0 = datetime(2026, 11, 12, 9, 0, tzinfo=timezone.utc)

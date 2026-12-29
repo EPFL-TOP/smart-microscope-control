@@ -46,6 +46,8 @@ pytestmark = [
     pytest.mark.demo,
     # No verdict here rests on the machine's disk: 1 TB free (#1199).
     pytest.mark.usefixtures("a_disk_with_1_tb_free"),
+    # The detector's repeated detections are read from the process's memo (#1206).
+    pytest.mark.usefixtures("contrast_memo"),
 ]
 
 #: The shift the 40x images the plate with: what the Ti2-E measured (m3 §34.8), and what the

@@ -32,7 +32,14 @@ from smc.plugins.slots import PlateResult, ScanResult
 from smc.recipes import PLATE_TO_TIMELAPSE
 from smc.recipes import plate_to_timelapse as recipe_module
 from smc.recipes.plate_to_timelapse import ASK_FIND_PLATE, ASK_FOCUS_EYE, PLACE_LOST
-from smc.run import Mark, RunDocument, StageStatus, ordered_marks, write_stage
+from smc.run import (
+    Mark,
+    RunDocument,
+    StageRecord,
+    StageStatus,
+    ordered_marks,
+    write_stage,
+)
 from smc.testing.rough_stand import reset_open_counts
 from smc.ui.controller import PlatePage
 from smc.ui.guide import GOTO_UNPLACED_RESTARTS, MARK_PLACED_BEFORE, SCAN_HALTED
@@ -53,6 +60,10 @@ MakePage = Callable[..., tuple[PlatePage, list[Microscope]]]
 #: What the page's Go to a mark may land at, µm: the drive of ``test_recipe_timelapse_demo``'s own.
 XY_WITHIN_UM = 0.02
 Z_WITHIN_UM = 0.01
+#: The ``scan`` record of the walk with the power-on behaviours off, in this process, for the
+#: rescan test (#1206): the same walk (profile, presses, wells), so it is what that test would
+#: have walked for. Empty when the rescan test runs first, or alone, and it walks itself.
+_KEPT_SCAN: list[StageRecord] = []
 #: From one well of a 24-well plate to the next, um.
 PITCH_UM = 19_000.0
 #: How far from the middle of the well the operator leaves the light, by eye: 1.7 mm.
@@ -543,6 +554,7 @@ def test_with_the_power_on_behaviours_off_the_walk_reaches_the_marks_and_the_cli
     page, opened = make_rough_page(profile)
 
     focus_um = _to_the_marks(page, opened)
+    _KEPT_SCAN.append(RunDocument.load(page.run_doc).stages["scan"])
 
     stand = opened[-1]
     doc = RunDocument.load(page.run_doc)
@@ -642,17 +654,22 @@ def test_a_scan_from_before_the_wells_step_is_scanned_again_on_the_rough_stand(
     make_rough_page: MakePage, tmp_path: Path
 ) -> None:
     # FM-236, FM-300: a ``scan`` the step did not make (another run's, of other wells) is not
-    # the wells' map, and the step does not close on it. The first walk's page and stand are
-    # closed and the count of opens cleared before the second opens: the login hangs on the
-    # second open of a *process*, and a restarted smc is a new one (D19).
+    # the wells' map, and the step does not close on it. The other run's scan is the one of the
+    # walk with the power-on behaviours off, or, when this test runs first, a walk of its own.
+    # The first walk's page and stand are closed and the count of opens cleared before the
+    # second opens: the login hangs on the second open of a *process*, and a restarted smc is a
+    # new one (D19).
     profile = _after_the_power_on_and_the_turn(Profile.load(ROUGH))
-    first, first_opened = make_rough_page(profile)
-    _to_the_marks(first, first_opened)
-    before = RunDocument.load(first.run_doc).stages["scan"]
+    if _KEPT_SCAN:
+        before = _KEPT_SCAN[0]
+    else:
+        first, first_opened = make_rough_page(profile)
+        _to_the_marks(first, first_opened)
+        before = RunDocument.load(first.run_doc).stages["scan"]
+        first.close()
+        first_opened[-1].close()
     assert before.result is not None
     assert {f["well"] for f in before.result["frames"]} == {"B2", "B3"}
-    first.close()
-    first_opened[-1].close()
     reset_open_counts()
     second_doc = tmp_path / "second" / "run.json"
     second_doc.parent.mkdir()

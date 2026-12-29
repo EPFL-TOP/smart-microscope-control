@@ -39,7 +39,7 @@ from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
 from smc.recipes.shape import MARKS_ASK
 from smc.run import Mark, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
-from smc.ui.marks import FIRST_STEP
+from smc.ui.marks import FIRST_STEP_AFTER
 from smc.ui.plate_page import plate_drawing
 from smc.ui.tool import LABEL_CONNECT, LABEL_MARKED
 from smc.ui.tool_page import ToolView
@@ -201,7 +201,8 @@ def test_marks_in_two_wells_survive_a_restart_of_the_page(
     view.tick()
     assert view.image_view.spots_source.data["text"] == ["B2_1"]
     assert _cards(view) == ["B2_1", "B3_1"]
-    assert view.mark_note.object == FIRST_STEP
+    # The stand is closed after the restart, so ``N`` would be refused (timelapse §4.8 D81).
+    assert view.mark_note.object == FIRST_STEP_AFTER.format(press=LABEL_CONNECT)
     # A new mark in B2 is the next number, and the document holds all three.
     _tap_field(view, "B2", dx_um=-200.0, dy_um=150.0)
     assert [m.name for m in RunDocument.load(run_doc).marks] == ["B2_1", "B3_1", "B2_2"]

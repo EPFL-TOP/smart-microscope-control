@@ -19,7 +19,10 @@ Two kinds of test exist here (ADR-0005):
 runs the plugin's own tests (``test_testing_fixtures.py``). ``page_leaks``
 (``tests/page_leaks.py``) is the guard that no Panel server or page session
 outlives its test (#1083, FM-359); it is a module of ``tests/`` that a test of its own
-loads into an inner pytest run (``test_page_leaks.py``).
+loads into an inner pytest run (``test_page_leaks.py``). ``walk_memo``
+(``tests/walk_memo.py``) remembers the detector's contrast for the walk modules that
+ask for it, and ``fast_demo_xy`` here raises the demo stage's velocity for the modules
+that ask for it (#1206): neither is autouse.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ if TYPE_CHECKING:
     from smc.plugins.geometry import Matrix2
     from smc.plugins.slots import CameraCalibration
 
-pytest_plugins = ["smc.testing.fixtures", "pytester", "page_leaks"]
+pytest_plugins = ["smc.testing.fixtures", "pytester", "page_leaks", "walk_memo"]
 
 #: The Ti2-E at 10x, a camera at 180 degrees that is not mirrored (m3 §17.1, §19.1):
 #: the image's left is the stage's +X and its bottom the stage's +Y.
@@ -208,6 +211,26 @@ def a_disk_with_1_tb_free(monkeypatch: pytest.MonkeyPatch) -> None:
         return _DiskUsage(2 * 10**12, 10**12, 10**12)
 
     monkeypatch.setattr(shutil, "disk_usage", usage)
+
+
+@pytest.fixture
+def fast_demo_xy(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every stand opened after it has the demo's XY at 100 000 mm/s, not 10 (#1206)."""
+    from smc.hardware.microscope import Microscope
+
+    if request.node.get_closest_marker("wallclock") is not None:
+        return
+    real = Microscope.__dict__["from_core"].__func__
+
+    def from_core(cls, core, profile, *, dry_run=False):  # type: ignore[no-untyped-def]
+        stand = real(cls, core, profile, dry_run=dry_run)
+        if "XY" in core.getLoadedDevices() and core.hasProperty("XY", "Velocity"):
+            core.setProperty("XY", "Velocity", "100000")
+        return stand
+
+    monkeypatch.setattr(Microscope, "from_core", classmethod(from_core))
 
 
 @pytest.fixture
