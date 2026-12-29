@@ -1478,7 +1478,8 @@ Measured 2026-12-29 on `demo-zeiss-rough`, `main` `b4ec2d03`, with the page's ow
   attempt wrote a stack, the run ends there with `no image was taken at time point <n>: <position>: <why>`, the light off, and
   that time point is not counted done in the checkpoint: *Try again* takes it. The operator is still at the stand then. A later
   time point with no image does not end a night: what failed may come back. So a time-lapse that ended `done` in a real run
-  holds at least one image. A dry run takes none and is not judged.
+  holds at least one image. A dry run takes none and is not judged. It is the one exception to ADR-0013's *the cycle always
+  advances*, which protects a night already under way: here none has begun.
 - **D87. The end's headline.** The recipe's `failed_words` turns both refusals into `No image was taken: ` and the reason, and
   in doubt the reason is D84's words. The ended screen's title is then `No image was taken`, in place of the step's, read
   by the recipe from its own words in the timeline (as D77 reads its own question).
