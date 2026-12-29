@@ -968,6 +968,7 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert snap.TOOL_STILL_LINE == tool.STILL_LINE
     # The rail's two classes, the suggestion button's class and its verb, and how a card's why
     # starts (m5 §38, #1072): the facts `rail:` and `suggestion button:` find them by these.
+    assert snap.TOOL_HEADER_CLASS == tool_page.HEADER_ROW_NAME
     assert snap.TOOL_RAIL_CLASS == tool_page.RAIL_NAME
     assert snap.TOOL_RAIL_WORDS_CLASS == tool_page.RAIL_WORDS_NAME
     assert snap.TOOL_RAIL_TIME_CLASS == tool_page.RAIL_TIME_NAME
@@ -9090,12 +9091,13 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
     )
     assert all(r.reached for r in records)
     # Every tool state says how wide its page is and what the rail says (m5 §38.4): the fake
-    # page answers neither (``evaluate`` is no pair, and it draws no rail).
+    # page answers neither (``evaluate`` is no pair, and it draws no rail and no header row).
     look = [
         "page width: ?",
         "rail: not on the page",
         "rail time: not on the page",
         "tab title: ?",
+        "header row: not on the page",
     ]
     button = "button: Connect the stand (enabled)"
     # The two focus states say how many *Whole plate* buttons the screen draws (#911).
@@ -9205,12 +9207,47 @@ def test_a_reading_of_the_look_that_fails_is_a_question_mark_and_never_a_state_n
     monkeypatch.setattr(snap, "_rail_words", lambda page: "Done: 17 of 17 steps")
     monkeypatch.setattr(snap, "_rail_time", refuses)
     monkeypatch.setattr(snap, "_tab_title", lambda page: "smc: done")
+    monkeypatch.setattr(snap, "_header_row", refuses)
     assert snap._look_readings(MagicMock()) == [
         ("page width", "? (the page went away)"),
         ("rail", "Done: 17 of 17 steps"),
         ("rail time", "? (the page went away)"),
         ("tab title", "smc: done"),
+        ("header row", "? (the page went away)"),
     ]
+
+
+def test_the_header_rows_height_is_read_to_a_tenth_of_a_pixel(snap) -> None:
+    # #1179: a header 1 px higher moved every screen down and was said by no line.
+    page = MagicMock()
+    page.locator.return_value.count.return_value = 0
+    assert snap._header_row(page) == "not on the page"
+    row = MagicMock()
+    row.count.return_value = 1
+    row.first.bounding_box.return_value = _box(0, 0, 1280, 41.09)
+    page.locator.return_value = row
+    assert snap._header_row(page) == "41.1 px"
+    row.first.bounding_box.return_value = _box(0, 0, 1280, 42)
+    assert snap._header_row(page) == "42.0 px"
+    row.first.bounding_box.return_value = None
+    assert snap._header_row(page) == "not drawn"
+    page.locator.assert_called_with(f".{snap.TOOL_HEADER_CLASS}")
+
+
+def test_a_tool_state_says_no_sticky_header_line(snap, monkeypatch) -> None:
+    page = MagicMock()
+    page.viewport_size = {"width": 1280, "height": 800}
+    page.get_by_role.return_value.count.return_value = 0
+    monkeypatch.setattr(snap, "_tool_parts", lambda page, state: [])
+    monkeypatch.setattr(snap, "_frame_parts", lambda page: [])
+    # The tool has no sticky header: the browser's walk for one reads 0.
+    page.evaluate.return_value = 0
+
+    for state in snap.TOOL_STATES:
+        lines = snap._on_screen(page, state)
+        assert not [line for line in lines if line.startswith("header:")], state
+    # A bench state, on the same page, still says the sticky header's.
+    assert "header: 0 px" in snap._on_screen(page, "snap")
 
 
 def test_the_rails_time_and_the_tabs_title_read_as_they_are_drawn(snap) -> None:

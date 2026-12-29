@@ -120,11 +120,12 @@ right of the frame's centre, ``D``, ``A``, walks back to the well's first field,
 step ``50 um`` by its button, presses ``ArrowRight`` and puts the field and the step back
 (``arrow after the step:``); ``tool-edit-620`` reads the editor at 1280 x 620. Each reads the
 frame's title, the editor's card and the lines under the buttons. Every ``tool-*`` state also says ``page width: <scrollWidth> of <innerWidth>``,
-``rail: <words>``, ``rail time: <words>`` and ``tab title: <title>`` (m5 §38, #1072; §40, #1143):
-a page wider than its window is a finding of the summary, the rail's words say where the recipe
-is, its time says how long is left (from times made up for the picture: ``ui_snap_dark.py seed``
-keeps them on the simulated stand, so a dry run's states read ``time left not known yet``), and
-the tab's title says whose turn it is. ``tool-folder-refused`` presses the suggestion button
+``rail: <words>``, ``rail time: <words>``, ``tab title: <title>`` and ``header row: <h> px`` (m5
+§38, #1072; §40, #1143; #1179): a page wider than its window is a finding of the summary, the
+rail's words say where the recipe is, its time says how long is left (from times made up for the
+picture: ``ui_snap_dark.py seed`` keeps them on the simulated stand, so a dry run's states read
+``time left not known yet``), the tab's title says whose turn it is, and the header row's height
+says when the header grew. ``tool-folder-refused`` presses the suggestion button
 the refusal draws (``suggestion button:``, ``suggestion pressed:``), and ``tool-lacks`` reads the
 closing step of the card that names the recipe to choose instead.
 
@@ -825,6 +826,10 @@ TOOL_PLANE_ASKED = "Check the focus in B3 at "
 TOOL_FOCUS_AGAIN = "Focus B2 again"
 TOOL_MODE_CHIP_CLASS = "smc-tool-mode"
 TOOL_STATE_PANEL_CLASS = "smc-tool-state-panel"
+#: The header row itself (``smc.ui.tool_page.HEADER_ROW_NAME``, pinned): ``header row:``, its
+#: height on every tool state, so that a header that grows by a pixel is said and not only
+#: seen as a map that no longer fits (#1179).
+TOOL_HEADER_CLASS = "smc-tool-header"
 #: The rail of the header row (``smc.ui.tool_page.RAIL_NAME``, m5 §38 D2, pinned) and the class of
 #: the element inside it that holds its words: ``/ui-check`` reads them as ``rail:`` on every tool
 #: state, so that a screen that does not say where the recipe is shows in ``summary.txt``.
@@ -2943,7 +2948,7 @@ def _offsets_block_line(page: Any) -> str:
 def _on_screen(
     page: Any, state: str | None = None, sample: StandSample = DEMO_SAMPLE
 ) -> list[str]:
-    """One line for each part of ``_frame_parts`` (``_short_parts`` for a short-page state, ``_guided_parts`` for a guided one, ``_results_parts`` for ``results-all``): whether it is wholly in the viewport, and where; then the header's height and whether the offsets block is shown.
+    """One line for each part of ``_frame_parts`` (``_short_parts`` for a short-page state, ``_guided_parts`` for a guided one, ``_results_parts`` for ``results-all``): whether it is wholly in the viewport, and where; then the sticky header's height (the bench's: a tool state has none) and whether the offsets block is shown.
 
     A part that is not drawn, or whose box the browser does not give, says so and is
     never guessed to be in view. A page with no viewport size (a fake) gives nothing. The last
@@ -2964,7 +2969,9 @@ def _on_screen(
     else:
         parts = _frame_parts(page)
     lines = _part_lines(page, parts)
-    header = _header_height_px(page)
+    # The tool has no sticky header, so this read ``0 px`` on its states: they say ``header
+    # row:`` among the facts of the look instead (``_look_readings``).
+    header = None if state in TOOL_STATES else _header_height_px(page)
     if header is not None:
         lines.append(f"header: {header:.0f} px")
     lines.append(_offsets_block_line(page))
@@ -3548,14 +3555,30 @@ def _tab_title(page: Any) -> str:
     return title if isinstance(title, str) else "?"
 
 
+def _header_row(page: Any) -> str:
+    """The header row's height, to a tenth of a pixel, or ``not on the page`` / ``not drawn`` (#1179).
+
+    A tenth, and not a rounded pixel: a header that grew by one pixel moved every screen down,
+    and the rows below it showed only as a map that no longer fitted.
+    """
+    row = page.locator(f".{TOOL_HEADER_CLASS}")
+    if row.count() == 0:
+        return "not on the page"
+    box = row.first.bounding_box()
+    if box is None:
+        return "not drawn"
+    return f"{box['height']:.1f} px"
+
+
 def _look_readings(page: Any) -> list[tuple[str, str]]:
-    """The facts of every tool state (m5 §38.4, §40.4): ``page width``, ``rail``, ``rail time`` and ``tab title``, each ``?`` when its reading fails."""
+    """The facts of every tool state (m5 §38.4, §40.4): ``page width``, ``rail``, ``rail time``, ``tab title`` and ``header row``, each ``?`` when its reading fails."""
     readings: list[tuple[str, str]] = []
     for label, read in (
         ("page width", _page_width),
         ("rail", _rail_words),
         ("rail time", _rail_time),
         ("tab title", _tab_title),
+        ("header row", _header_row),
     ):
         try:
             readings.append((label, read(page)))

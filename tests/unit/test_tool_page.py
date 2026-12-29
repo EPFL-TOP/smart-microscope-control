@@ -12002,6 +12002,23 @@ def test_the_rail_is_in_the_header_after_the_chip_and_is_no_text_pane(
     assert not isinstance(view.rail, TextPane)
 
 
+def test_the_header_row_is_the_one_with_the_chip_and_the_rail(
+    page: PlatePage,
+) -> None:
+    # #1179: `/ui-check` reads this row's height by its class on every tool state.
+    view = shown(page)
+
+    named = [
+        row
+        for row in view.layout.objects
+        if tool_page.HEADER_ROW_NAME in row.css_classes
+    ]
+
+    assert len(named) == 1
+    assert view.mode_chip in named[0].objects
+    assert view.rail in named[0].objects
+
+
 def primary_buttons(view: ToolView) -> list[tuple[str, int | None]]:
     """The ``(label, max width)`` of each primary button the operator sees: those with no hidden ancestor, as a browser draws them."""
 
