@@ -1711,6 +1711,71 @@ def test_check_cli_exits_1_and_names_the_problem(tmp_path, capsys) -> None:
     assert lane.main(["--check", str(tmp_path / "missing.md")]) == 4
 
 
+# --- the length of a Point (#1235) ------------------------------------------------------
+
+
+def _draft(tmp_path, *lines: str) -> str:
+    path = tmp_path / "draft.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def test_a_point_longer_than_the_skill_allows_is_warned_about_and_still_ok(
+    tmp_path, capsys
+) -> None:
+    lane_lines = ["**S1 — x**", "S1.1 `/feature 5` (Sonnet)"]
+    facts = ["- a fact"] * (lane.POINT_MAX_LINES - len(lane_lines) + 1)
+    assert lane.main(["--check", _draft(tmp_path, *lane_lines, *facts)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("ok\nwarning: ")
+    assert f"{lane.POINT_MAX_LINES + 1} lines" in out
+    assert str(lane.POINT_MAX_LINES) in out.split("more than the")[1]
+    assert out.isascii()
+    # one line less, and nothing is said: the limit is the last length that passes
+    assert lane.main(["--check", _draft(tmp_path, *lane_lines, *facts[1:])]) == 0
+    assert capsys.readouterr().out == "ok\n"
+
+
+def test_a_long_line_counts_as_the_lines_it_takes_on_a_screen() -> None:
+    # A paragraph of history is one line of the file and many of the screen: a count of
+    # the file's lines alone would pass the Point the owner could not follow.
+    width = lane.POINT_LINE_CHARS
+    assert lane.screen_lines("x" * width) == 1
+    assert lane.screen_lines("x" * (width + 1)) == 2
+    assert lane.screen_lines("x" * (2 * width)) == 2
+    assert lane.screen_lines("x" * (2 * width + 1)) == 3
+    # a blank line is a line of the screen; the trailing ones of a file are not
+    assert lane.screen_lines("a\n\nb\n\n\n") == 3
+    # one long line past the limit warns, and the file's own count is said beside
+    (warning,) = lane.length_warnings("x" * (width * lane.POINT_MAX_LINES + 1))
+    assert f"{lane.POINT_MAX_LINES + 1} lines" in warning
+    assert "(1 in the file)" in warning
+    assert lane.length_warnings("x" * (width * lane.POINT_MAX_LINES)) == []
+
+
+def test_a_long_point_with_a_broken_lane_says_both_and_exits_1(
+    tmp_path, capsys
+) -> None:
+    # A warning must not hide a problem, nor a problem the warning.
+    broken = ["**S1 — x**", "S1.1 `/plan 5` (Sonnet) → merge its design PR"]
+    filler = ["- a fact"] * lane.POINT_MAX_LINES
+    assert lane.main(["--check", _draft(tmp_path, *broken, *filler)]) == 1
+    out = capsys.readouterr().out
+    assert "no develop or feature" in out
+    assert "\nwarning: " in out
+    assert "ok" not in out.splitlines()
+
+
+def test_the_point_skill_names_the_length_the_check_warns_at() -> None:
+    skill = " ".join(
+        (ROOT / ".claude" / "skills" / "point" / "SKILL.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    assert f"At most {lane.POINT_MAX_LINES} lines" in skill
+    assert f"longer than {lane.POINT_LINE_CHARS} characters" in skill
+
+
 def test_the_exit_codes_tell_a_gh_failure_an_unknown_lane_and_a_crash_apart(
     monkeypatch, capsys
 ) -> None:
