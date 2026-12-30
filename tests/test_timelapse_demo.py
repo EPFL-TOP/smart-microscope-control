@@ -812,6 +812,8 @@ def test_a_channel_the_stand_reads_otherwise_is_the_visits_problem(
     assert visit.problem == (
         f"channel FITC: {words}; its stack was taken and filed as FITC"
     )
+    # It names no class, so a page says it whole (D88).
+    assert result.first_failure == (0, "p1", visit.problem)
     # The stack is still taken: the frames are kept, and the line says what they hold.
     assert [Path(f).name for f in visit.files] == ["t0000_DAPI.tif", "t0000_FITC.tif"]
     assert (

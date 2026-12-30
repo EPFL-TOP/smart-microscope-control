@@ -411,7 +411,9 @@ def request_card(
 
     ``z_first`` is what the operator does before anything the question asks, while the frame of
     Z is in doubt (timelapse §4.9 D83): with a question that waits, the card has its headline
-    and its why, and its steps before the question's own.
+    and its why, and its steps before the question's own. The question's why is kept after it:
+    the press confirms every turn that line names, and the next step turns the turret under the
+    plate with no other question (FM-14).
     """
     press = "" if state.label is None else f'Press "{state.label}"'
     if not connected:
@@ -423,7 +425,7 @@ def request_card(
             asked = AskText(
                 headline=z_first.headline,
                 steps=(*z_first.steps, *asked.steps),
-                why=z_first.why,
+                why=f"{z_first.why} {asked.why}".strip(),
             )
         return RequestCard(
             asked.headline,

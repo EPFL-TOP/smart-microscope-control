@@ -745,7 +745,8 @@ def test_the_plate_card_says_the_turn_first_while_z_is_in_doubt() -> None:
         "Click the wells",
     )
     assert card.press == f'Press "{LABEL_PLATE_ON}"'
-    assert card.why == f"Why: {first.why}"
+    # FM-14: the press confirms the turns the question names, so they are still said.
+    assert card.why == f"Why: {first.why} Turns."
     # Connect and Begin say what they said: nothing waits for an answer there.
     closed = ToolState("plate", "stand", None, LABEL_CONNECT)
     begin = ToolState("plate", "stand", None, LABEL_BEGIN)

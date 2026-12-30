@@ -158,7 +158,7 @@ and the script serves only
 `demo-sample`, `demo`, `demo-zeiss`, `demo-sample-rough` and `demo-zeiss-rough`, the repository's own files (a `.cfg` only where every device it
 loads is a fake's: `[fake_mtb]` and `[sample]` in the profile, the `.cfg` beside it), and the bench always
 with `--dry-run`.
-The 32 `tool-*` states (the operator's tool at `/`) are served by **three more servers**, one
+The 34 `tool-*` states (the operator's tool at `/`) are served by **three more servers**, one
 after the other, each on a port of its own, with its own run document and stand data (never the
 developer's). After the bench's 17, on the stand that images a sample **and whose first
 recipe can run** (`demo-sample`; on `demo-zeiss` that recipe is refused, #868, so this server is
@@ -536,7 +536,7 @@ window, Live, Drive).
 3. **It opens `http://localhost:<port>/bench`**, the plate page (the bench), as the
    command prints it: the websocket accepts `localhost` only, not `127.0.0.1`. The
    operator's tool is at `http://localhost:<port>/` (`docs/ui/tool.md`); `ui_snap.py`
-   walks 32 states of it (the table's `tool-*` rows, on a simulated stand
+   walks 34 states of it (the table's `tool-*` rows, on a simulated stand
    and in dry run), so a live walk of the tool starts from what they photograph.
 4. **It drives the page with the MCP's own tools.** What can be inspected: buttons,
    inputs, selects, tabs and the `pre` text panes, in Panel's shadow DOM (whether

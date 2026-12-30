@@ -252,7 +252,8 @@ power-on. The profile says it (`[holder] xy_restarts_at_power_on = true`,
    once from the touch screen, to the 5x and back: Z is in the absolute frame from
    then on (#968). Forgotten, the tool's plate card says it first (*Before the plate goes
    on, turn the objective once*), and the time-lapse does not start without it (#1233).
-2. Start smc, or start it again if it was running: it reads Z's frame when it
+2. Start smc, or start it again if it was running (Ctrl+C in its window, then the
+   double-click; closing the browser's tab does not stop it): it reads Z's frame when it
    connects. Open the tool, choose *From the plate to a tracked time-lapse* and
    press *Connect the stand*.
 3. Put the plate on, choose it in the list, click the wells, and press *The plate

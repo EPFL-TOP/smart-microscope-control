@@ -2166,6 +2166,12 @@ _LAYER_PHRASES = (
         "Jogs (smc z jog) stay allowed within [safety] max_z_jog_um",
         "Jogs with the Z buttons stay allowed",
     ),
+    # A target outside the soft limits names the profile's section (#1233): the operator changes
+    # no profile, and an expert at the bench knows where the limits are.
+    (
+        "change [safety] in the profile if the limits are wrong",
+        "if the limits are wrong, an expert changes them in the stand's profile",
+    ),
 )
 
 

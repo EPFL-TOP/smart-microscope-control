@@ -5948,9 +5948,10 @@ class ToolView:
         ended = own.text if own is not None and own.kind == "ended" else ""
         outcome = ended or (status.outcome or "")
         if self._ended_as is not None and state.step == "timelapse":
-            # D87: the headline says that nothing was imaged, and the outcome only why.
+            # D87: the headline says that nothing was imaged, and the outcome only why, in the
+            # page's words: it may quote the layer (FM-254).
             title = self._ended_as
-            why = outcome.partition(f"{title}: ")[2]
+            why = page_words(outcome.partition(f"{title}: ")[2])
             outcome = why[:1].upper() + why[1:] if why else outcome
         _say(self.ended_title, title)
         _say(self.ended_outcome, outcome)

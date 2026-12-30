@@ -192,8 +192,10 @@ on a mark with **Drive** armed goes to it there as on any stand.
 **Before the stand's first objective turn** (the Zeiss after it was switched on, timelapse §4.9,
 #1233) smc cannot set the height, so no stack can be taken. The plate screen's card then begins with
 *Before the plate goes on, turn the objective once*: turn to another objective and back on the
-stand's touch screen with nothing on the stage, then close smc and start it again. The card is as
-usual after that. You may go on without the turn, to scan the wells and choose the objects, but
+stand's touch screen with nothing on the stage, then close smc and start it again: **Ctrl+C** in its
+window, or `nssm restart smc-ui` for the service ([how to stop it](service.md#the-double-click-beside-the-service));
+closing the browser's tab stops nothing, and a second double-click only opens the same page again. The
+card is as usual after that. It still names the turn the press confirms. You may go on without the turn, to scan the wells and choose the objects, but
 *Chosen: go on* is then refused on the line under the header (`the time-lapse cannot start: smc
 cannot set the stand's height until the objective is turned once ...`), nothing is started, and the
 objects stay chosen. A dry run ends before the time-lapse and says none of this.
