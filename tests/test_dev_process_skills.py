@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from types import ModuleType
 
@@ -370,3 +371,101 @@ def test_the_skills_compare_two_runs_with_the_script_that_does_it() -> None:
     assert (ROOT / "scripts" / "dev" / "ui_compare.py").is_file()
     for name in ("ui-check", "develop"):
         assert "ui_compare.py" in skill(name), name
+
+
+# --- #1235: a Point the lead can follow, and a plan that finds what pins a set.
+
+
+def point_example() -> list[str]:
+    """The lines of the Point that ``/point``'s skill shows, the one a session copies."""
+    raw = (SKILLS / "point" / "SKILL.md").read_text(encoding="utf-8")
+    block = raw.split("```markdown", 1)[1].split("```")[0]
+    return textwrap.dedent(block).strip().splitlines()
+
+
+def section(lines: list[str], title: str) -> list[str]:
+    """The lines under the bold title ``title`` up to the next blank or bold line."""
+    start = next(k for k, line in enumerate(lines) if line.startswith(f"**{title}**"))
+    found: list[str] = []
+    for line in lines[start + 1 :]:
+        if not line.strip() or line.startswith("**"):
+            break
+        found.append(line)
+    return found
+
+
+def test_the_owners_lane_of_the_point_says_what_to_type_how_long_where_and_what_waits() -> (
+    None
+):
+    # 2026-12-28: the owner's steps named a subject and no command, and the command given
+    # in chat failed twice at his desk (#1215).
+    point = skill("point")
+    for sentence in (
+        "how long it takes, what to type or open",
+        "`result:` where the result is written",
+        "`waits:` the step that waits for it",
+        "A step that is done is not listed",
+        "written as this session ran it",
+        "its interpreter (`.venv/bin/python`",
+        "One that was not run is not written",
+    ):
+        assert sentence in point, sentence
+    # The example a session copies has the same shape: a time, a backticked command or
+    # address, a result and what waits.
+    steps = [line for line in point_example() if line.startswith("S3.")]
+    assert len(steps) >= 2
+    for step in steps:
+        assert re.search(r"with you, \d+ (min|h):", step), step
+        assert re.search(r"`[^`]+`", step), step
+        assert "; result: " in step, step
+        assert "; waits: " in step, step
+
+
+def test_the_point_opens_with_facts_and_keeps_a_title_and_for_you_to_a_line() -> None:
+    point = skill("point")
+    assert "at most five lines of facts, one a line" in point
+    assert "No paragraph, nothing of how it came to be" in point
+    assert "names its subject in a few words (six at most)" in point
+    assert "no list of files" in point
+    assert (
+        "**For you** is one line an item: the decision asked, the answer proposed,"
+        " the issue" in point
+    )
+    example = point_example()
+    heading = next(k for k, line in enumerate(example) if line.startswith("## Point"))
+    assert heading == 0
+    assert example.index("**Where we are**") == 2
+    facts = section(example, "Where we are")
+    assert 1 <= len(facts) <= 5
+    assert all(line.startswith("- ") for line in facts), facts
+    for line in example:
+        title = re.match(r"\*\*[SA]\d+ \N{EM DASH} (.*)\*\*$", line)
+        if title:
+            assert len(title.group(1).split()) <= 6, line
+            assert "#" not in title.group(1), line
+    start = next(k for k, line in enumerate(example) if line.startswith("**For you**"))
+    items = []
+    for line in example[start + 1 :]:
+        if line.startswith("**"):
+            break
+        items.append(line)
+    assert items
+    for line in items:
+        assert re.fullmatch(r"- .+\? Proposed: .+\. #\d+", line), line
+
+
+def test_plan_looks_for_the_list_or_count_that_pins_a_set_it_adds_to() -> None:
+    # #1169 added a `/ui-check` state and missed a count a test pins; #1185 added a module
+    # and missed the module list of `test_plate_page_offsets.py`.
+    plan = skill("plan")
+    step = plan[
+        plan.index("Look up what the plan names") : plan.index(
+            "Post the plan as a comment"
+        )
+    ]
+    assert "a literal list or a count that pins the set" in step
+    assert "The files that hold one go into *Files*" in step
+    assert "#1169" in step
+    assert "#1185" in step
+    template = plan[plan.index("Post the plan as a comment") :]
+    assert "- sets looked up:" in template
