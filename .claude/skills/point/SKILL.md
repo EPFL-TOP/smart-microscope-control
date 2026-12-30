@@ -152,8 +152,9 @@ track*.
      result: <where>; waits: <step>`. A step that is done is not listed: read
      the issue or the comment it ends on before you write it.
    - **A shell command** in a step is written as this session ran it: the folder
-     it runs from, its interpreter (`.venv/bin/python`, never a bare `python`
-     that the lead's shell may not have) and its arguments. One that was not run
+     it runs from, its interpreter (`.venv/bin/python`, on Windows
+     `.venv\Scripts\python`, never a bare `python` that the lead's shell may not
+     have) and its arguments. One that was not run
      is not written (a server: started, its page asked once, stopped). A session
      command (`/plan 402`) is typed in a fresh session, with its model; a step
      at a stand or in a browser says what to open.

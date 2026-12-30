@@ -383,17 +383,6 @@ def point_example() -> list[str]:
     return textwrap.dedent(block).strip().splitlines()
 
 
-def section(lines: list[str], title: str) -> list[str]:
-    """The lines under the bold title ``title`` up to the next blank or bold line."""
-    start = next(k for k, line in enumerate(lines) if line.startswith(f"**{title}**"))
-    found: list[str] = []
-    for line in lines[start + 1 :]:
-        if not line.strip() or line.startswith("**"):
-            break
-        found.append(line)
-    return found
-
-
 def test_the_owners_lane_of_the_point_says_what_to_type_how_long_where_and_what_waits() -> (
     None
 ):
@@ -407,6 +396,7 @@ def test_the_owners_lane_of_the_point_says_what_to_type_how_long_where_and_what_
         "A step that is done is not listed",
         "written as this session ran it",
         "its interpreter (`.venv/bin/python`",
+        "on Windows `.venv\\Scripts\\python`",
         "One that was not run is not written",
     ):
         assert sentence in point, sentence
@@ -419,13 +409,29 @@ def test_the_owners_lane_of_the_point_says_what_to_type_how_long_where_and_what_
         assert re.search(r"`[^`]+`", step), step
         assert "; result: " in step, step
         assert "; waits: " in step, step
+    # A script in the example is run by the interpreter the skill names, never a bare
+    # `python`.
+    scripts = [
+        command
+        for step in steps
+        for command in re.findall(r"`([^`]+)`", step)
+        if ".py" in command
+    ]
+    assert scripts
+    for command in scripts:
+        assert command.startswith(".venv/bin/python "), command
 
 
 def test_the_point_opens_with_facts_and_keeps_a_title_and_for_you_to_a_line() -> None:
     point = skill("point")
     assert "at most five lines of facts, one a line" in point
+    assert (
+        "what is merged, what is open, what is red, what the owner's lane still holds"
+        in point
+    )
     assert "No paragraph, nothing of how it came to be" in point
     assert "names its subject in a few words (six at most)" in point
+    assert "the issues are on its steps, none in the title" in point
     assert "no list of files" in point
     assert (
         "**For you** is one line an item: the decision asked, the answer proposed,"
@@ -435,14 +441,20 @@ def test_the_point_opens_with_facts_and_keeps_a_title_and_for_you_to_a_line() ->
     heading = next(k for k, line in enumerate(example) if line.startswith("## Point"))
     assert heading == 0
     assert example.index("**Where we are**") == 2
-    facts = section(example, "Where we are")
+    # Everything up to *Today*, blank lines included: a paragraph of history under the
+    # facts would be read by nobody who stopped at the first blank line.
+    facts = example[3 : example.index("**Today**")]
+    while facts and not facts[-1].strip():
+        facts.pop()
     assert 1 <= len(facts) <= 5
     assert all(line.startswith("- ") for line in facts), facts
-    for line in example:
-        title = re.match(r"\*\*[SA]\d+ \N{EM DASH} (.*)\*\*$", line)
-        if title:
-            assert len(title.group(1).split()) <= 6, line
-            assert "#" not in title.group(1), line
+    heads = [line for line in example if re.match(r"\*\*[SA]\d+ ", line)]
+    assert len(heads) == 3
+    for line in heads:
+        title = re.fullmatch(r"\*\*[SA]\d+ \N{EM DASH} (.+)\*\*", line)
+        assert title, line
+        assert len(title.group(1).split()) <= 6, line
+        assert "#" not in title.group(1), line
     start = next(k for k, line in enumerate(example) if line.startswith("**For you**"))
     items = []
     for line in example[start + 1 :]:
@@ -464,6 +476,11 @@ def test_plan_looks_for_the_list_or_count_that_pins_a_set_it_adds_to() -> None:
         )
     ]
     assert "a literal list or a count that pins the set" in step
+    # Both lookups, and both in the skills as well as the tests: the count #1169 missed
+    # was in the /develop skill.
+    assert 'grep -rn "<a member already in the set>" tests .claude/skills' in step
+    assert 'grep -rnw "<the set\'s size now>" tests .claude/skills' in step
+    assert "the answer under *Decided here*: `sets looked up:" in step
     assert "The files that hold one go into *Files*" in step
     assert "#1169" in step
     assert "#1185" in step
