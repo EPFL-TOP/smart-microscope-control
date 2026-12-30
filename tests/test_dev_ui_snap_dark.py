@@ -288,20 +288,33 @@ def test_the_command_line_picks_serve_or_seed_and_refuses_anything_else(
     monkeypatch.setattr(
         dark,
         "seed",
-        lambda profile, scratch: seen.append(("seed", (profile, scratch))) or 9,
+        lambda profile, scratch, **kw: (
+            seen.append(("seed", (profile, scratch, kw))) or 9
+        ),
     )
 
     assert dark.main(["serve", "ui", "plate"]) == 7
     assert dark.main(["seed", "p.toml", "s.json"]) == 9
+    assert dark.main(["seed", "p.toml", "s.json", "--no-times"]) == 9
     assert seen == [
         ("serve", ["ui", "plate"]),
-        ("seed", (Path("p.toml"), Path("s.json"))),
+        ("seed", (Path("p.toml"), Path("s.json"), {})),
+        ("seed", (Path("p.toml"), Path("s.json"), {"times": False})),
     ]
 
-    for wrong in ([], ["serve"], ["seed", "p.toml"], ["seed", "a", "b", "c"], ["run"]):
+    for wrong in (
+        [],
+        ["serve"],
+        ["seed", "p.toml"],
+        ["seed", "a", "b", "c"],
+        ["seed", "a", "b", "--no-times", "d"],
+        ["run"],
+    ):
         assert dark.main(wrong) == 2
-    assert dark.USAGE in capsys.readouterr().err
-    assert len(seen) == 2
+    err = capsys.readouterr().err
+    assert dark.USAGE in err
+    assert "[--no-times]" in dark.USAGE
+    assert len(seen) == 3
 
 
 class _Stand:
@@ -400,6 +413,27 @@ def test_seeding_keeps_a_calibration_at_the_scan_objective_and_at_the_map_object
     assert kept is not None
     assert kept.wells == 2
     assert kept.seconds == {step.key: 60.0 for step in PLATE_TO_NIS.steps}
+
+
+def test_the_seed_asked_for_no_times_keeps_none(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A person's walk (walk_stand.py, #1215) shows no time left, as a first run at a stand does:
+    # the calibrations are kept all the same.
+    monkeypatch.setattr(dark, "smooth_glass", lambda: None)
+    _, ran = _seeding(monkeypatch)
+
+    assert dark.seed(Path("p.toml"), Path("scratch.json"), times=False) == 0
+
+    assert len(ran) == 2
+    assert (
+        read_times(
+            profile="demo-sample",
+            recipe=PLATE_TO_NIS.name,
+            recipe_version=PLATE_TO_NIS.version,
+        )
+        is None
+    )
 
 
 def test_seeding_a_stand_whose_xy_has_no_velocity_writes_no_property(

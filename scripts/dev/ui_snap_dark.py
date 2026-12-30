@@ -15,7 +15,7 @@ same in both and in the calibrations the recipe checks; the pytest walks of the 
 so that they draw the same glass (#1119).
 
     python scripts/dev/ui_snap_dark.py serve <smc.cli arguments>
-    python scripts/dev/ui_snap_dark.py seed <profile> <scratch.json>
+    python scripts/dev/ui_snap_dark.py seed <profile> <scratch.json> [--no-times]
 
 ``serve`` is ``python -m smc.cli <arguments>`` over that glass, with a fake model server in the
 same process (m5 §41 D11): the cell model's classes over the editor's 40x frame come from the dark
@@ -24,7 +24,9 @@ calibration at the map objective and at the scan objective of the profile (the s
 ``SMC_STAND_DATA``), as ``/ui-check``'s other servers' seed does for the 10x alone: version 7 of the
 recipe checks the scan objective's kept calibration before it measures the plate's shift. It also
 keeps times of a finished run of the recipe **made up for the picture** (60 s a step, two wells: no
-run took them), so that the rail of ``tool-going-scan`` draws a time (m5 §40.4).
+run took them), so that the rail of ``tool-going-scan`` draws a time (m5 §40.4). ``--no-times``
+keeps the calibrations alone: a person who walks the stand (``walk_stand.py``) must see no time
+left, as on a first run at a stand (#1215).
 
 Nothing here moves anything but the simulator: the profile is the repository's ``demo-sample``
 (or ``demo-sample-rough``, the same over a ``FakeCore`` that misbehaves, #1066) with a copy of its
@@ -56,7 +58,8 @@ FINE_PIXEL_UM = 0.5
 FINE_TEXTURE_STD = 40.0
 FINE_NOISE_STD = 20.0
 USAGE = (
-    "usage: ui_snap_dark.py serve <smc.cli arguments> | seed <profile> <scratch.json>"
+    "usage: ui_snap_dark.py serve <smc.cli arguments> | "
+    "seed <profile> <scratch.json> [--no-times]"
 )
 
 
@@ -148,8 +151,8 @@ def made_up_times(profile: str) -> None:
     )
 
 
-def seed(profile: Path, scratch: Path) -> int:
-    """Keep a camera calibration at the profile's map objective and at its scan objective, and then the times made up for the picture; ``0`` when all were kept, ``1`` with the reason on stderr when a calibration was not."""
+def seed(profile: Path, scratch: Path, *, times: bool = True) -> int:
+    """Keep a camera calibration at the profile's map objective and at its scan objective, and then, when ``times``, the times made up for the picture; ``0`` when all were kept, ``1`` with the reason on stderr when a calibration was not."""
     smooth_glass()
     from smc.hardware import Microscope
     from smc.hardware.capabilities import ObjectiveTurret
@@ -189,7 +192,8 @@ def seed(profile: Path, scratch: Path) -> int:
                 return 1
     finally:
         stand.close()
-    made_up_times(loaded.microscope.name)
+    if times:
+        made_up_times(loaded.microscope.name)
     return 0
 
 
@@ -198,6 +202,8 @@ def main(argv: list[str]) -> int:
         return serve(argv[1:])
     if len(argv) == 3 and argv[0] == "seed":
         return seed(Path(argv[1]), Path(argv[2]))
+    if len(argv) == 4 and argv[0] == "seed" and argv[3] == "--no-times":
+        return seed(Path(argv[1]), Path(argv[2]), times=False)
     print(USAGE, file=sys.stderr)
     return 2
 

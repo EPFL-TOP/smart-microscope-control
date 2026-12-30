@@ -386,7 +386,11 @@ only when that note ends on `Next: /hardware-session <stand> rehearse` (*Before*
    bench with `--dry-run`: a real profile is never served. Where the tool has the
    field editor (m5 §36), `before` writes its walk into the tool's section at the
    question `choice` (next and previous, a recentre by a click, a delete, an add,
-   Save, then the Time line read), and the rehearsal walks it like any step.
+   Save, then the Time line read), and the rehearsal walks it like any step. **A person who
+   wants to see a screen for himself** serves the same stand with `python
+   scripts/dev/walk_stand.py <the rough profile>` (`.venv/bin/python` in the rehearsal's
+   worktree; `--port` to run beside the script), never with `smc ui -p <profile>` alone, on which
+   no camera calibration is kept and the recipe ends at `calibrate-map` (#1215).
 5. **Three verdicts, the words fixed.** Each numbered tool step and each line of kind
    `cli`, `python`, `pc` or `unknown` has one:
    - **passed**: the line ran as written, or with the mapped values the verdict
