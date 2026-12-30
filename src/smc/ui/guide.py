@@ -2160,8 +2160,12 @@ _LAYER_PHRASES = (
     ),
     ("focus with smc z move, or by hand", "focus with the Z buttons, or by hand"),
     # An absolute Z refused while the frame of Z is in doubt says what stays allowed, and
-    # names the CLI's jog (#1191): on the page it is the Z buttons.
-    ("Jogs (smc z jog) stay allowed", "Jogs with the Z buttons stay allowed"),
+    # names the CLI's jog (#1191) and the profile's key of its limit (#1233): on the page it
+    # is the Z buttons, which offer no jog over the limit.
+    (
+        "Jogs (smc z jog) stay allowed within [safety] max_z_jog_um",
+        "Jogs with the Z buttons stay allowed",
+    ),
 )
 
 

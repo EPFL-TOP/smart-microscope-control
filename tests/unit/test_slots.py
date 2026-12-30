@@ -2624,6 +2624,9 @@ SLOTS_MAP = {
     "TimelapseResult",
     "TrackStepRecord",
     "Visit",
+    # timelapse §4.9: what a time-lapse with no image says, read by the recipe (#1233).
+    "NOTHING_IMAGED",
+    "visits_problem_head",
     # timelapse §4.4 D45: the objects found on each well's picture (#1068).
     "WellObject",
     "WellObjectsResult",
