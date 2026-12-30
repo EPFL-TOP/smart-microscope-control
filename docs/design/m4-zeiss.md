@@ -2159,6 +2159,8 @@ is `Z jog {dz} µm refused: the frame of Z is in doubt ({cause}), so the soft li
 cannot judge where it would end; nothing was sent. {advice}`, never forceable,
 from `Safety.check_z_jog_target_um(z_um, dz_um)`.
 
+The time-lapse and its recipe say the doubt before they start: [timelapse](timelapse.md) §4.9 (#1233).
+
 **Not verified, for the next Zeiss visit**, beside §15.3's list: the unit of
 `GetMeasurementOrigin` where MTB 3.14 offers only the overload with no argument
 (`Frame` compares with zero and does not depend on it; `MeasurementOrigin-um` and
