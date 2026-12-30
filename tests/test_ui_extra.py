@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -24,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_the_ui_extra_takes_linkify_within_markdown_its_own_bound() -> None:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     lines = data["project"]["optional-dependencies"]["ui"]
-    ui = {r.name: r for r in map(Requirement, lines)}
+    # The names as pip compares them: `linkify_it_py<3` is a bound on linkify-it-py too.
+    ui = {canonicalize_name(r.name): r for r in map(Requirement, lines)}
 
     assert "markdown-it-py" in ui
     assert "linkify" in ui["markdown-it-py"].extras
@@ -38,7 +40,7 @@ def test_the_installed_linkify_is_one_the_installed_markdown_it_supports() -> No
     asked = [
         r
         for r in map(Requirement, metadata.requires("markdown-it-py") or [])
-        if r.name == "linkify-it-py"
+        if canonicalize_name(r.name) == "linkify-it-py"
         and r.marker is not None
         and r.marker.evaluate({"extra": "linkify"})
     ]
