@@ -292,9 +292,10 @@ def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
         # Whether its first lock does not come (``Stand.first_lock_refused``, #1070).
         "first_lock_refused": False,
         # Whether the walk focuses the 40x and shows the plate (``Stand.focuses_the_forty`` and
-        # ``finds_plate``, #1156).
+        # ``finds_plate``, #1156). Its Z is set (``z_in_doubt``, #1233).
         "focuses_the_forty": False,
         "finds_plate": False,
+        "z_in_doubt": False,
         # Where `tool-marks`' click placed each well's mark (``Stand.mark_taps``).
         "mark_taps": {},
         "viewport": (1280, 800),
@@ -579,7 +580,9 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
     # `tool-mark-visited` between them: the proposals ticked and *Next* pressed. m5 §36 D15
     # (#1074): the field editor's after the shift's, on the same server: their edits change no
     # state before. m5 §41 D11 (#1075): `tool-edit-cells` after `tool-edit`, the cells' classes
-    # corrected on the frame.
+    # corrected on the frame. timelapse §4.9 (#1233): `tool-lapse-plate`, the plate's card
+    # while Z is in doubt, before anything answers it, and `tool-lapse-end` last, since
+    # *Chosen: go on* leaves the marks screen.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-lock-refused",
@@ -618,6 +621,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-dry-end",
     )
     assert snap.TOOL_LAPSE_STATES == (
+        "tool-lapse-plate",
         "tool-lapse-focus",
         "tool-lapse-going",
         "tool-marks",
@@ -625,15 +629,16 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-mark-visited",
         "tool-mark-keys",
         "tool-mark-driven",
+        "tool-lapse-end",
     )
     assert (
         *snap.TOOL_SCAN_STATES,
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-32:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-33] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 49
+    assert snap.STATE_NAMES[-34:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-35] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 51
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
@@ -646,6 +651,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-closed-short",
         "tool-focus-short",
         "tool-focus-condenser",
+        "tool-lapse-plate",
         "tool-marks-620",
     )
     assert snap.TOOL_CLOSED_STATES == (
@@ -684,6 +690,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-mark-visited": "tool-marks",
         "tool-mark-keys": "tool-mark-visited",
         "tool-mark-driven": "tool-marks",
+        "tool-lapse-end": "tool-mark-visited",
     }
 
 
@@ -693,13 +700,14 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     # m5 §35 D9 (#868): `demo-sample` gives the recipe everything it needs, so the card that
     # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
     # every other tool state is reached, but `tool-lock-refused` (#1169): its first lock comes,
-    # so there is no refused lock to photograph.
+    # so there is no refused lock to photograph, and `tool-lapse-plate` (#1233): its Z is set.
     sample = snap.plan_states("demo-sample", results=True)
     not_drawn = {
         "tool-lacks": snap.NOTHING_LACKS,
         "tool-lock-refused": snap.LOCK_COMES,
+        "tool-lapse-plate": snap.Z_IS_SET,
     }
-    assert [(p.name, p.reachable, p.reason) for p in sample[-32:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-34:]] == [
         (name, name not in not_drawn, not_drawn.get(name)) for name in snap.TOOL_STATES
     ]
     assert snap.NOTHING_LACKS == "demo-sample lacks nothing the recipe needs"
@@ -710,8 +718,8 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-32:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-32:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-34:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-34:]
         ]
 
 
@@ -784,7 +792,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-32:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-34:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-lock-refused", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -810,6 +818,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-focus-short", False, snap.NEEDS_REFUSED),
         ("tool-focus-condenser", False, snap.NEEDS_REFUSED),
         ("tool-dry-end", False, snap.NEEDS_REFUSED),
+        ("tool-lapse-plate", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-lapse-focus", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-lapse-going", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-marks", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -817,10 +826,11 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-mark-visited", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-mark-keys", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-mark-driven", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-lapse-end", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-32:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-32:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-34:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-34:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -838,7 +848,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its three states, `tool-marks`
     # and the visit and the drive to a mark that go on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-32:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-34:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
         ("tool-lock-refused", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
@@ -864,6 +874,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-focus-short", False, snap.NEEDS_REFUSED),
         ("tool-focus-condenser", False, snap.NEEDS_REFUSED),
         ("tool-dry-end", False, snap.NEEDS_REFUSED),
+        ("tool-lapse-plate", False, snap.Z_IS_SET),
         ("tool-lapse-focus", True, None),
         ("tool-lapse-going", True, None),
         ("tool-marks", True, None),
@@ -871,15 +882,20 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-mark-visited", True, None),
         ("tool-mark-keys", True, None),
         ("tool-mark-driven", True, None),
+        ("tool-lapse-end", True, None),
     ]
     assert {"demo", "demo-zeiss", "demo-zeiss-rough"} == snap.REFUSED_STANDS
     assert {"demo"} == snap.LAPSE_REFUSED_STANDS
     # `demo-zeiss-rough` (#1156) is planned as `demo-zeiss`: `plate-to-nis` is refused there,
     # the time-lapse recipe is walked, and what the stand refuses the run names in the page's
-    # words (none is listed here).
+    # words (none is listed here). Its Z alone is in doubt, so it alone has the card that asks
+    # for the turn (#1233).
     rough = snap.plan_states("demo-zeiss-rough", results=True)
     assert [(p.name, p.reachable, p.reason) for p in rough] == [
-        (p.name, p.reachable, p.reason) for p in zeiss
+        (p.name, True, None)
+        if p.name == "tool-lapse-plate"
+        else (p.name, p.reachable, p.reason)
+        for p in zeiss
     ]
 
 
@@ -1404,6 +1420,7 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
         "tool-mark-visited",
         "tool-mark-keys",
         "tool-mark-driven",
+        "tool-lapse-end",
     ]
     assert snap.STAND_CANNOT == {
         "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE},
@@ -1436,7 +1453,8 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
             (p.name, p.reachable, p.reason) for p in zeiss if p.name in snap.TOOL_STATES
         ]
     # No other stand is affected: `demo-sample` reaches everything but `tool-lacks`, which
-    # nothing there draws, and `tool-lock-refused`, since its first lock comes (#1169).
+    # nothing there draws, `tool-lock-refused`, since its first lock comes (#1169), and
+    # `tool-lapse-plate`, since its Z is set (#1233).
     assert [
         (p.name, p.reason)
         for p in snap.plan_states("demo-sample", results=True)
@@ -1444,6 +1462,7 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
     ] == [
         ("tool-lock-refused", snap.LOCK_COMES),
         ("tool-lacks", snap.NOTHING_LACKS),
+        ("tool-lapse-plate", snap.Z_IS_SET),
     ]
     plain = snap.plan_states("demo", results=True)
     assert next(p for p in plain if p.name == "wells-timed").reason == (
@@ -1539,7 +1558,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-dry-end",
         # The time-lapse recipe's walk to its marks screen, on a server of its own, last (timelapse
         # D36, §4.6 D72): the focus question, the scan going, the marks, the same at 620 px, a
-        # visit, the keys, and a click on a mark with Drive armed (timelapse §4.3 D44).
+        # visit, the keys, and a click on a mark with Drive armed (timelapse §4.3 D44); before
+        # them the plate's card while Z is in doubt, after them the end (§4.9, #1233).
+        "tool-lapse-plate",
         "tool-lapse-focus",
         "tool-lapse-going",
         "tool-marks",
@@ -1547,6 +1568,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-mark-visited",
         "tool-mark-keys",
         "tool-mark-driven",
+        "tool-lapse-end",
     ]
     assert list(snap.STATE_NAMES) == names
     assert snap.GUIDED_STATES == (
@@ -1594,22 +1616,25 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # that is not refused, `demo-sample` only; the time-lapse's walk to its marks screen, on its
     # own server, needs the sample to register too.
     # `tool-lock-refused` (#1169) is the second of the scan states: not on `demo-sample`.
-    failed_seed = [True, True, False, *[True] * 15, False, *[True] * 14]
+    # `tool-lapse-plate` (#1233) is the first of the time-lapse states: nor is it.
+    failed_seed = [True, True, False, *[True] * 15, False, *[True] * 7]
+    failed_seed += [False, *[True] * 8]
     failed_seed_demo = [
         *[True],
         *[False] * 14,
         *[False] * 3,
         *[True],
         *[False] * 7,
-        *[False] * 7,
+        *[False] * 9,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 33
+    assert len(failed_seed) == len(failed_seed_demo) == 35
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
     assert [p.name for p in full if not p.reachable] == [
         "tool-lock-refused",
         "tool-lacks",
+        "tool-lapse-plate",
     ]
     assert all(p.reason is None for p in full if p.reachable)
 
@@ -1651,7 +1676,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         snap.LOCK_COMES,
         *[None] * 15,
         snap.NOTHING_LACKS,
-        *[None] * 14,
+        *[None] * 7,
+        snap.Z_IS_SET,
+        *[None] * 8,
     ]
 
     failed = snap.plan_states(
@@ -3938,9 +3965,9 @@ def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run
     # time-lapse server's one.
     assert "browser warnings: 8" in summary
     # A run that names a state not reached ends exit 3, whatever the reason (the skill says
-    # so): `tool-lacks` and `tool-lock-refused` are the two `demo-sample` names, and nothing
-    # else there needs reading.
-    assert summary.count("\nnot reached: ") == 2
+    # so): `tool-lacks`, `tool-lock-refused` and `tool-lapse-plate` are the three
+    # `demo-sample` names, and nothing else there needs reading.
+    assert summary.count("\nnot reached: ") == 3
     assert code == 3
 
 
@@ -3997,8 +4024,12 @@ def test_a_traceback_a_browser_error_or_an_unclean_stop_of_either_tool_server_is
 
 
 def _never_on_demo_sample(snap: Any) -> dict[str, str]:
-    """The states `demo-sample` draws nothing for, with their reason: it lacks nothing (m5 §35 D9, #868) and its first lock comes (#1169)."""
-    return {"tool-lacks": snap.NOTHING_LACKS, "tool-lock-refused": snap.LOCK_COMES}
+    """The states `demo-sample` draws nothing for, with their reason: it lacks nothing (m5 §35 D9, #868) and its first lock comes (#1169), its Z is set (#1233)."""
+    return {
+        "tool-lacks": snap.NOTHING_LACKS,
+        "tool-lock-refused": snap.LOCK_COMES,
+        "tool-lapse-plate": snap.Z_IS_SET,
+    }
 
 
 def _assert_reached_on_demo_sample(snap: Any, summary: str, names: Any) -> None:
@@ -4167,12 +4198,14 @@ def test_the_zeiss_like_demo_serves_the_bench_the_dry_run_and_the_time_lapse_ser
         "tool-mark-visited",
         "tool-mark-keys",
         "tool-mark-driven",
+        "tool-lapse-end",
     )
     for name in snap.TOOL_STATES:
         if name in reached:
             assert f"== {name} ==\nreached" in summary
         else:
-            assert f"== {name} ==\nnot reached: {snap.NEEDS_REFUSED}" in summary
+            why = snap.Z_IS_SET if name == "tool-lapse-plate" else snap.NEEDS_REFUSED
+            assert f"== {name} ==\nnot reached: {why}" in summary
     assert code == 3
 
 
@@ -11476,3 +11509,132 @@ def test_the_walks_four_new_states_are_read_by_the_parts_of_their_screens(snap) 
     assert names("tool-lapse-going") == ["STOP", "state chip", "state panel", "image"]
     assert names("tool-marks-620") == names("tool-marks")
     assert names("tool-mark-keys") == names("tool-mark-visited")
+
+
+# --- a time-lapse that cannot take an image says so (timelapse §4.9, #1233) ---------------------
+
+
+def test_the_stands_whose_z_is_in_doubt_are_those_whose_rough_entry_is_on(
+    snap,
+) -> None:
+    # A stand that gains or loses the entry must turn this red, or its plate card would be
+    # looked for where it is never drawn, and `tool-lapse-end` would wait for the wrong end.
+    from smc.hardware.profile import Profile
+    from smc.testing.rough_stand import ZEISS_OBSERVER7
+
+    assert "z-frame-in-doubt" in {entry.name for entry in ZEISS_OBSERVER7}
+    doubtful = set()
+    for name in snap.ALLOWED_STANDS:
+        rough = Profile.load(snap.PROFILES_DIR / f"{name}.toml").rough
+        if (
+            rough is not None
+            and rough.like == "zeiss-observer7"
+            and "z-frame-in-doubt" not in rough.off
+        ):
+            doubtful.add(name)
+    assert doubtful == snap.Z_IN_DOUBT_STANDS
+    assert snap.Stand.__dataclass_fields__["z_in_doubt"].default is False
+    source = Path(snap.__file__).read_text(encoding="utf-8")
+    assert source.count("z_in_doubt=args.stand in Z_IN_DOUBT_STANDS") == 2
+
+
+def test_the_words_the_two_lapse_states_wait_for_are_the_recipes_own(snap) -> None:
+    from smc.recipes.plate_to_timelapse import Z_BEFORE_THE_PLATE, Z_NOT_SET
+
+    assert Z_BEFORE_THE_PLATE.headline == snap.TOOL_TURN_FIRST
+    assert Z_NOT_SET.startswith(snap.TOOL_Z_NOT_SET)
+
+
+def test_the_plate_card_in_doubt_is_read_at_the_stands_height_and_the_next_state_goes_on_from_it(
+    snap, monkeypatch
+) -> None:
+    page, stand = _marks_walk(snap, monkeypatch, z_in_doubt=True, holds_a_lock=False)
+    monkeypatch.setattr(snap, "_panes", lambda page_: ["strip", snap.TOOL_TURN_FIRST])
+    monkeypatch.setattr(snap, "_card_lines", lambda page_: [snap.TOOL_TURN_FIRST, "1"])
+    monkeypatch.setattr(snap, "_in_view", lambda page_, locator: "yes (the box)")
+
+    readings = snap._act_tool_lapse_plate(page, stand)
+
+    assert readings == [("card", f"{snap.TOOL_TURN_FIRST} | 1")]
+    assert page.order[:4] == [
+        "recipe",
+        "click:Connect the stand",
+        "wait:The plate is on: go on@240000",
+        "viewport:1280x620",
+    ]
+    page.shown.add(snap.TOOL_PLATE_ON)
+    after = dict(snap._after_tool_lapse_plate(page, stand))
+    assert after[f"{snap.TOOL_PLATE_ON} in the window"] == "yes (the box)"
+    assert page.order[-1] == "viewport:1280x800"
+    # The stand is open and the recipe chosen: the focus state does neither again.
+    done = len(page.order)
+    snap._act_tool_lapse_focus(page, stand)
+    assert page.order[done] == "select:Plate=96-well"
+    assert page.order.count("click:Connect the stand") == 1
+
+
+@pytest.mark.parametrize(
+    ("doubt", "refusal", "shown", "reached"),
+    [
+        (False, False, "Start a new plate", True),
+        (True, True, None, True),
+        # What #1233 was: a stand in doubt whose recipe ends done.
+        (True, False, "Start a new plate", False),
+        (False, True, None, False),
+        (False, False, "Try again", False),
+        (True, False, "Try again", False),
+    ],
+)
+def test_the_end_of_the_lapse_is_the_done_screen_or_in_doubt_the_refusal_and_nothing_else(
+    snap, monkeypatch, doubt: bool, refusal: bool, shown: str | None, reached: bool
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    line = f"Run the recipe: {snap.TOOL_Z_NOT_SET} until the objective is turned"
+    # The first read is the marks screen as the press left it: the wait is a poll.
+    page = _ToolPage(
+        panes=[["strip", "going"], ["strip", line if refusal else "words"]],
+        clock=clock,
+    )
+    stand = _fake_stand(z_in_doubt=doubt)
+    real = page.wait_for_timeout
+
+    def rest(ms: float) -> None:
+        real(ms)
+        if shown is not None:
+            page.shown.add(shown)
+
+    monkeypatch.setattr(page, "wait_for_timeout", rest)
+    monkeypatch.setattr(snap, "_chip_words", lambda page_: "smc is done")
+
+    if reached:
+        [(name, words)] = snap._wait_for_the_lapse(page, stand)
+        assert (name, words) == (
+            ("refusal", line) if refusal else ("chip", "smc is done")
+        )
+    else:
+        with pytest.raises(snap.ChainFailedError, match="did not end as it does"):
+            snap._wait_for_the_lapse(page, stand)
+    assert page.waits
+
+
+def test_a_lapse_that_never_ends_is_said_at_the_bound(snap, monkeypatch) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(panes=[["strip", "still going"]], clock=clock)
+    with pytest.raises(snap.ChainFailedError, match="did not end within 240 s"):
+        snap._wait_for_the_lapse(page, _fake_stand())
+
+
+def test_the_two_lapse_states_are_read_by_the_parts_of_their_screens(snap) -> None:
+    def names(state: str) -> list[str]:
+        return [name for name, _ in snap._tool_parts(_parts_page(), state)]
+
+    assert names("tool-lapse-plate") == [
+        "STOP",
+        "state chip",
+        "state panel",
+        snap.TOOL_PLATE_ON,
+        "map",
+    ]
+    assert names("tool-lapse-end") == ["STOP", "state chip"]
