@@ -5,7 +5,8 @@ such a night trustworthy:
 
 * **Everything that can be refused is refused before anything moves**: the plan
   (names that are folder names, FM-24), channels the stand does not have, a tracker
-  that does not load, an autofocus that does not switch off (step 1, 2).
+  that does not load, a stand on which no position's Z can be sent (D85), an autofocus
+  that does not switch off (step 1, 2).
 * **An engaged autofocus is switched off and read back before the first move**
   (FM-223, FM-19, goto-well's helper): a lock carried from one position to the next
   drives Z to the plane its offset names there, unguarded. This version owns Z with
@@ -16,6 +17,10 @@ such a night trustworthy:
   the layer refuses is that visit's problem, on its line (D19); a tracker that raises
   is that visit's problem too, and three failures in a row stop tracking that
   position only (D18). A halt and a stop of the motion are never a visit's failure.
+* **A night that has not begun is not protected**: when no visit of an attempt's first
+  time point wrote a stack, the run ends ``failed`` there, while the operator is still
+  at the stand, and that time point is not counted done (D86). A later time point with
+  no image ends nothing: what failed may come back.
 * **No time point is skipped**: one that starts late starts at once and is an
   overrun in the result (D6). The wait between time points is ``ctx.wait_s``, never
   ``time.sleep`` (FM-83).
@@ -41,7 +46,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 
 import numpy.typing as npt
 from pydantic import ValidationError
@@ -69,11 +74,13 @@ from smc.plugins.errors import PluginRunError, UpstreamError
 from smc.plugins.goto_well import switch_off_before_move
 from smc.plugins.slots import CameraCalibration
 from smc.plugins.slots.timelapse import (
+    NOTHING_IMAGED,
     CorrectionRecord,
     TimelapseCheckpoint,
     TimelapseResult,
     TrackStepRecord,
     Visit,
+    visits_problem_head,
 )
 from smc.plugins.timelapse.correction import correct, target_um
 from smc.plugins.timelapse.plan import (
@@ -120,6 +127,19 @@ Tracked = TrackState | Literal["off"]
 T = TypeVar("T")
 
 
+class _Problem(NamedTuple):
+    """A visit's problem, said twice: ``line`` with the exception's class, for the visit's line and the log, ``words`` without, for a page (D88)."""
+
+    line: str = ""
+    words: str = ""
+
+    def and_(self, line: str, words: str | None = None) -> _Problem:
+        """This problem, then another of the same visit; ``words`` is ``line`` when it names no class."""
+        return _Problem(
+            _join(self.line, line), _join(self.words, line if words is None else words)
+        )
+
+
 @dataclass
 class _Run:
     """What the loop carries from visit to visit, and what the result and the checkpoint say."""
@@ -143,7 +163,9 @@ class _Run:
     visited: int = 0
     #: Visits that ended with a problem, and the first one's ``(t, position, problem)``.
     failed_visits: int = 0
-    first_failure: tuple[int, str, str] | None = None
+    first_failure: tuple[int, str, _Problem] | None = None
+    #: Visits of the time point under way that wrote at least one stack (D86).
+    imaged: int = 0
     #: Lines for ``assumed`` that the loop met (a companion that could not be written).
     notes: list[str] = field(default_factory=list)
 
@@ -175,8 +197,9 @@ class TimelapsePlugin:
 
         Raises:
             PluginRunError: A check before anything moved refused the run (the plan, a
-                channel the stand lacks, a tracker that does not load, an autofocus
-                that does not switch off); a file could not be written.
+                channel the stand lacks, a tracker that does not load, no position
+                whose Z can be sent, an autofocus that does not switch off); the first
+                time point took no image; a file could not be written.
             StopRequested: The operator stopped it, or the stand was halted with a stop
                 asked (D21); the checkpoint says where, and a resume continues.
             MicroscopeHaltedError, MotionStoppedError: The stand was halted with no
@@ -198,14 +221,7 @@ class TimelapsePlugin:
         matrix, calibration_objective, pixel_size_um, why_untracked = _calibration(
             microscope, camera, ctx, tracking=tracker is not None
         )
-        assumed: list[str] = []
-        ctx.raise_if_stopped()
-        if switch_off_before_move(microscope, ctx, "the first position"):
-            assumed.append(_SWITCHED_OFF_LINE)
-        if why_untracked is not None:
-            assumed.append(why_untracked)
-        tracking = tracker if matrix is not None else None
-
+        # Before the autofocus is switched off: the drift says where a resume would go.
         checkpoint = ctx.checkpoint(TimelapseCheckpoint)
         names = [p.name for p in plan.positions]
         still: Vector3 = (0.0, 0.0, 0.0)
@@ -219,6 +235,16 @@ class TimelapsePlugin:
             token, start_t = checkpoint.token, checkpoint.time_points_done
             drift = {name: checkpoint.drift_um.get(name, still) for name in names}
             epochs = {name: checkpoint.epochs.get(name, 0) for name in names}
+        _refuse_unreachable(microscope, plan, drift)
+
+        assumed: list[str] = []
+        ctx.raise_if_stopped()
+        if switch_off_before_move(microscope, ctx, "the first position"):
+            assumed.append(_SWITCHED_OFF_LINE)
+        if why_untracked is not None:
+            assumed.append(why_untracked)
+        tracking = tracker if matrix is not None else None
+
         writer = (
             None
             if ctx.dry_run
@@ -290,10 +316,10 @@ class TimelapsePlugin:
         if state.first_failure is not None:
             # Each visit's problem is on its line (D19); a night of refused moves must
             # not read as a night of frames, so the result counts them.
-            t, name, problem = state.first_failure
+            t, name, first_problem = state.first_failure
             assumed.append(
-                f"{state.failed_visits} of {state.visited} visits had a problem, the "
-                f"first at t{t:04d} {name}: {problem} (each on its line of "
+                f"{visits_problem_head(state.failed_visits, state.visited)}, the "
+                f"first at t{t:04d} {name}: {first_problem.line} (each on its line of "
                 f"{VISITS_FILE})"
             )
         assumed += state.notes
@@ -317,6 +343,15 @@ class TimelapsePlugin:
             pixel_size_um=pixel_size_um,
             calibration_objective=calibration_objective,
             assumed=tuple(assumed),
+            visits=state.visited,
+            visits_failed=state.failed_visits,
+            first_failure=None
+            if state.first_failure is None
+            else (
+                state.first_failure[0],
+                state.first_failure[1],
+                state.first_failure[2].words,
+            ),
         )
 
 
@@ -340,6 +375,7 @@ def _loop(
     origin = _monotonic()
     for t in range(state.start_t, last_t):
         state.current = (t, plan.positions[0].name)
+        state.imaged = 0
         # A resume's schedule starts at the resume (D22): its first time point at once.
         wait_s, late_s = wait_before(
             plan, t - state.start_t, origin_s=origin, now_s=_monotonic()
@@ -384,6 +420,16 @@ def _loop(
             )
         if ctx.dry_run:
             return
+        if t == state.start_t and state.imaged == 0:
+            # A STOP on the last visit is a stop, not a night with no image.
+            ctx.raise_if_stopped()
+            # Not counted done and no checkpoint: *Try again* takes this time point (D86).
+            assert state.first_failure is not None  # no stack: each visit had a problem
+            _, name, failure = state.first_failure
+            raise PluginRunError(
+                _NAME,
+                f"{NOTHING_IMAGED} at time point {t + 1}: {name}: {failure.words}",
+            )
         assert state.writer is not None
         # The checkpoint before the companions: they are derived from the visits' lines
         # and written again at the next time point and at the end, so a viewer that
@@ -421,7 +467,7 @@ def _visit(
     files: list[str] = []
     step_record: TrackStepRecord | None = None
     correction_record: CorrectionRecord | None = None
-    problem = ""
+    problem = _Problem()
     try:
         landed = xy.move_to_um(target[0], target[1])
         readback = (landed.x_um, landed.y_um, None)
@@ -444,8 +490,7 @@ def _visit(
                 lit = channels.select(channel)
                 mislit = lit != channel
                 if mislit:
-                    problem = _join(
-                        problem,
+                    problem = problem.and_(
                         f"channel {channel}: the stand reads "
                         f"{'no preset' if lit is None else lit}; its stack was taken "
                         f"and filed as {channel}"
@@ -488,21 +533,23 @@ def _visit(
                     position,
                     stack.planes,
                 )
-                if isinstance(tracked, str):
-                    problem = _join(problem, tracked)
+                if isinstance(tracked, _Problem):
+                    problem = problem.and_(*tracked)
                 elif tracked is not None:
                     step_record, correction_record = tracked
     except (MicroscopeHaltedError, MotionStoppedError):
         raise
     except HardwareError as exc:
         # The visit's own failure (D19): on its line, and the loop goes on.
-        problem = _join(problem, _one_line(exc))
-    if problem:
-        _LOG.warning("timelapse: t%04d %s: %s", t, name, problem)
+        problem = problem.and_(_one_line(exc), _words(exc))
+    if problem.line:
+        _LOG.warning("timelapse: t%04d %s: %s", t, name, problem.line)
         state.failed_visits += 1
         if state.first_failure is None:
             state.first_failure = (t, name, problem)
     state.visited += 1
+    if files:
+        state.imaged += 1
     if ctx.dry_run:
         state.walked += 1
         return
@@ -518,7 +565,7 @@ def _visit(
         late_s=late_s,
         step=step_record,
         correction=correction_record,
-        problem=problem,
+        problem=problem.line,
     )
     assert state.writer is not None
     root = state.writer.root
@@ -537,14 +584,14 @@ def _track(
     t: int,
     position: TimelapsePosition,
     planes: npt.NDArray[Any],
-) -> tuple[TrackStepRecord, CorrectionRecord] | str | None:
+) -> tuple[TrackStepRecord, CorrectionRecord] | _Problem | None:
     """Start the position's track or update it; the records, ``None`` on a start, or the visit's problem (D8, D18).
 
     An ``Exception`` from the tracker is caught, never a ``BaseException``: a Ctrl-C is
     not the tracker's finding. Its text is kept, never the exception (FM-98).
     """
     name = position.name
-    failure = ""
+    failure: _Problem | None = None
     try:
         track = state.tracks.get(name)
         if track is None:
@@ -575,14 +622,19 @@ def _track(
         if not all(math.isfinite(v) for v in drift):
             raise ValueError(f"the step makes a drift that is not finite: {drift}")
     except Exception as exc:
-        failure = _one_line(exc)
-    if failure:
+        failure = _Problem(_one_line(exc), _words(exc))
+    if failure is not None:
         count = state.failures.get(name, 0) + 1
         state.failures[name] = count
         if count >= TRACKER_GIVE_UP:
             state.tracked[name] = "off"
             state.given_up.append(name)
-        return f"the tracker failed ({failure})"
+        return _Problem(
+            f"the tracker failed ({failure.line})",
+            f"the tracker failed ({failure.words})"
+            if failure.words
+            else "the tracker failed",
+        )
     state.failures[name] = 0
     state.drift[name] = drift
     state.tracked[name] = step.state
@@ -632,6 +684,42 @@ def _load(name: str) -> Tracker | None:
     except TrackerError as exc:
         problem = str(exc)
     raise PluginRunError(_NAME, f"{problem}: nothing moved")
+
+
+def _refuse_unreachable(
+    microscope: Microscope, plan: TimelapsePlan, drift: dict[str, Vector3]
+) -> None:
+    """Refuse the run when the layer would refuse Z at every position, before anything moves (D85).
+
+    A Zeiss before its first objective turn refuses every absolute Z, and a loop that keeps
+    each refusal as a finding would walk the whole night with no image. The lowest and the
+    highest plane of each position are asked, its drift included. One position that passes,
+    and the run goes on: another that does not stays its visits' problem (D19), so that one
+    mark too high costs no night. A dry run asks what the real run does (FM-361).
+
+    Raises:
+        PluginRunError: No position's planes can be sent; it says the first one's why.
+    """
+    offsets = plane_offsets_um(plan)
+    refused: tuple[str, str] | None = None
+    for position in plan.positions:
+        z_um = target_um(
+            (position.x_um, position.y_um, position.z_um), drift[position.name]
+        )[2]
+        why = ""
+        try:
+            for offset in (min(offsets), max(offsets)):
+                microscope.check_z_target_um(z_um + offset)
+            return
+        except HardwareError as exc:
+            why = _words(exc)
+        if refused is None:
+            refused = (position.name, why)
+    if refused is not None:
+        name, why = refused
+        raise PluginRunError(
+            _NAME, f"{NOTHING_IMAGED}: {name}: {why.rstrip('.')}: nothing moved"
+        )
 
 
 def _calibration(
@@ -850,5 +938,10 @@ def _join(first: str, second: str) -> str:
 
 def _one_line(exc: BaseException) -> str:
     """``<Type>: <first line of the message>``: a visit's problem, on one line."""
+    return f"{type(exc).__name__}: {_words(exc)}".rstrip()
+
+
+def _words(exc: BaseException) -> str:
+    """The first line of the message, without the exception's class."""
     lines = str(exc).splitlines()
-    return f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
+    return lines[0] if lines else ""

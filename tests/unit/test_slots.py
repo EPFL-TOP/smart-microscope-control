@@ -714,6 +714,9 @@ _TIMELAPSE = {
     "tracked": {"B4_1": "tracking", "B4_2": "off"},
     "pixel_size_um": 0.65,
     "calibration_objective": "Nikon 10X S Fluor",
+    "visits": 6,
+    "visits_failed": 2,
+    "first_failure": [1, "B4_2", "outside the soft limits"],
 }
 _WELL_OBJECT: dict[str, Any] = {
     "well": "B2",
@@ -1037,6 +1040,9 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "tracked": {"B4_1": "off", "B4_2": "off"},
             "pixel_size_um": None,
             "calibration_objective": None,
+            "visits": 0,
+            "visits_failed": 0,
+            "first_failure": None,
         },
     ),
     # The scan did not say its objective, no well was looked at (a dry run) and nothing found.

@@ -47,7 +47,7 @@ from smc.plugins.timelapse import plugin as timelapse_module
 from smc.plugins.timelapse.plan import TimelapseParams
 from smc.plugins.timelapse.plugin import TimelapsePlugin
 from smc.plugins.timelapse.writer import LiLiTToolLayout
-from smc.run import RunDocument, StageRecord, StageStatus
+from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing.sample_stand import StandSampleCamera
 
 pytestmark = pytest.mark.demo
@@ -977,26 +977,240 @@ def test_a_companion_a_viewer_holds_open_costs_a_line_not_the_night(
     assert 'SizeT="3"' in xml
 
 
+def _refusing_moves(
+    microscope: Microscope, refused: Callable[[int], bool]
+) -> list[tuple[float, float]]:
+    """Refuse the XY moves whose 1-based number ``refused`` names; the list of the moves asked."""
+    stage = microscope.require(XYStage)
+    real = stage.move_to_um
+    moves: list[tuple[float, float]] = []
+
+    def move(x_um: float, y_um: float) -> XY:
+        moves.append((x_um, y_um))
+        if refused(len(moves)):
+            raise SafetyRefusedError("the target is outside the soft limits")
+        return real(x_um, y_um)
+
+    stage.move_to_um = move  # type: ignore[method-assign]
+    return moves
+
+
 def test_a_night_of_refused_visits_says_so_in_the_result(
     opened: Opener, tmp_path: Path
 ) -> None:
-    # 5000 µm is outside demo-sample's Z soft limits (±1000 µm): every stack is refused.
-    high = [{**P1, "z_um": 5000.0}, {**P2, "z_um": 5000.0}]
+    # The first time point is taken; every visit after it is refused (the night was under way,
+    # so it goes on, D86).
+    with opened() as microscope:
+        _refusing_moves(microscope, lambda n: n > 2)
+        result = _result(
+            _run(microscope, tmp_path / "run.json", _params(time_points=3))
+        )
+    assert result.time_points_done == 3
+    (line,) = [a for a in result.assumed if "visits had a problem" in a]
+    assert line == (
+        "4 of 6 visits had a problem, the first at t0001 p1: SafetyRefusedError: the "
+        "target is outside the soft limits (each on its line of visits.jsonl)"
+    )
+    # D88: the same for a page, with no exception class.
+    assert (result.visits, result.visits_failed) == (6, 4)
+    assert result.first_failure == (1, "p1", "the target is outside the soft limits")
+
+
+#: Outside demo-sample's Z soft limits (±1000 µm).
+TOO_HIGH_UM = 5000.0
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_run_whose_every_position_is_out_of_reach_is_refused_before_anything_moves(
+    opened: Opener, tmp_path: Path, dry_run: bool
+) -> None:
+    af = RecordingAutofocus(engaged=True)
+    high = [{**P1, "z_um": TOO_HIGH_UM}, {**P2, "z_um": TOO_HIGH_UM + 1.0}]
+    with opened(dry_run=dry_run) as microscope:
+        microscope.override(Autofocus, af)
+        moves = _refusing_moves(microscope, lambda _n: False)
+        with pytest.raises(PluginRunError) as info:
+            _run(microscope, tmp_path / "run.json", _params(positions=high))
+    assert str(info.value) == (
+        "timelapse: no image was taken: p1: Z target 5000.0 µm is outside the soft "
+        "limits [-1000.0, 1000.0] µm; change [safety] in the profile if the limits are "
+        "wrong: nothing moved"
+    )
+    assert moves == []
+    assert "disengage" not in af.calls
+    assert af.engaged is True
+    assert not (tmp_path / "timelapse").exists()
+
+
+def test_one_position_out_of_reach_does_not_refuse_the_others(
+    opened: Opener, tmp_path: Path
+) -> None:
+    positions = [{**P1, "z_um": TOO_HIGH_UM}, P2]
     with opened() as microscope:
         result = _result(
             _run(
                 microscope,
                 tmp_path / "run.json",
-                _params(positions=high, time_points=3),
+                _params(positions=positions, time_points=2),
             )
         )
+    assert result.time_points_done == 2
+    assert (result.visits, result.visits_failed) == (4, 2)
+    assert result.first_failure is not None
+    assert result.first_failure[:2] == (0, "p1")
+    folder = tmp_path / result.folder
+    assert [p.parent.name for p in folder.rglob("*.tif")] == ["p2", "p2"]
+
+
+@pytest.mark.parametrize(("z_um", "plane"), [(990.0, "1010.0"), (-990.0, "-1010.0")])
+def test_the_highest_plane_is_judged_not_only_the_middle_one(
+    opened: Opener, tmp_path: Path, z_um: float, plane: str
+) -> None:
+    # The baseline is inside ±1000 µm, and one end of the stack is not: every stack would
+    # fail part way.
+    with opened() as microscope, pytest.raises(PluginRunError) as info:
+        _run(
+            microscope,
+            tmp_path / "run.json",
+            _params(positions=[{**P1, "z_um": z_um}], z_planes=5, z_step_um=10.0),
+        )
+    assert f"no image was taken: p1: Z target {plane} µm is outside" in str(info.value)
+
+
+def test_a_resume_is_judged_at_the_checkpoints_drift(
+    opened: Opener, tmp_path: Path
+) -> None:
+    run_doc = tmp_path / "run.json"
+    stop = threading.Event()
+    params = _params(positions=[{**P1, "z_um": 200.0}], time_points=3)
+    with opened() as microscope:
+        _run(
+            microscope,
+            run_doc,
+            params,
+            stop=stop,
+            on_frame=_stop_at_frame(microscope, stop, 1),
+        )
+        record = RunDocument.load(run_doc).stages["timelapse"]
+        assert record.checkpoint is not None
+        drifted = {**record.checkpoint, "drift_um": {"p1": [0.0, 0.0, 900.0]}}
+        write_stage(run_doc, record.model_copy(update={"checkpoint": drifted}))
+        moves = _refusing_moves(microscope, lambda _n: False)
+        with pytest.raises(PluginRunError, match=r"p1: Z target 1100\.0 µm"):
+            _run(microscope, run_doc, params, resume=True)
+        assert moves == []
+        # Refused, and what an earlier attempt did is still there to resume.
+        assert _checkpoint(run_doc).time_points_done == 1
+
+
+def test_a_first_time_point_with_no_image_ends_failed_with_the_light_off_and_is_taken_again(
+    opened: Opener, tmp_path: Path
+) -> None:
+    run_doc = tmp_path / "run.json"
+    with opened() as microscope:
+        microscope.require(Shutter).set_open(True)
+        moves = _refusing_moves(microscope, lambda n: n <= 2)
+        with pytest.raises(PluginRunError) as info:
+            _run(microscope, run_doc, _params(time_points=2))
+        assert str(info.value) == (
+            "timelapse: no image was taken at time point 1: p1: the target is outside "
+            "the soft limits"
+        )
+        # Both positions were tried, and the second time point was not begun.
+        assert len(moves) == 2
+        assert microscope.require(Shutter).is_open() is False
+        failed = RunDocument.load(run_doc).stages["timelapse"]
+        assert failed.status is StageStatus.failed
+        assert failed.checkpoint is None
+
+        again = _result(_run(microscope, run_doc, _params(time_points=2)))
+    assert (again.time_points_done, again.visits_failed) == (2, 0)
+    assert len(list((tmp_path / again.folder).rglob("*.tif"))) == 4
+
+
+def test_a_resume_whose_first_time_point_has_no_image_keeps_the_checkpoint(
+    opened: Opener, tmp_path: Path
+) -> None:
+    run_doc = tmp_path / "run.json"
+    stop = threading.Event()
+    params = _params(positions=[P1], time_points=3)
+    with opened() as microscope:
+        _run(
+            microscope,
+            run_doc,
+            params,
+            stop=stop,
+            on_frame=_stop_at_frame(microscope, stop, 1),
+        )
+        before = _checkpoint(run_doc)
+        assert before.time_points_done == 1
+        # The resume's one visit of its first time point is refused, then the stand is well.
+        _refusing_moves(microscope, lambda n: n == 1)
+        with pytest.raises(
+            PluginRunError, match="no image was taken at time point 2: "
+        ):
+            _run(microscope, run_doc, params, resume=True)
+        assert _checkpoint(run_doc) == before
+
+        result = _result(_run(microscope, run_doc, params, resume=True))
+    assert result.folder == f"timelapse/{before.token}"
     assert result.time_points_done == 3
-    (line,) = [a for a in result.assumed if "visits had a problem" in a]
-    assert line.startswith(
-        "6 of 6 visits had a problem, the first at t0000 p1: SafetyRefusedError: Z "
-        "target 5000.0 µm is outside the soft limits"
+    stacks = sorted(p.name for p in (tmp_path / result.folder).rglob("*.tif"))
+    assert stacks == [f"t{t:04d}_current.tif" for t in range(3)]
+
+
+def test_a_first_time_point_with_one_image_goes_on(
+    opened: Opener, tmp_path: Path
+) -> None:
+    with opened() as microscope:
+        _refusing_moves(microscope, lambda n: n == 1)
+        result = _result(
+            _run(microscope, tmp_path / "run.json", _params(time_points=2))
+        )
+    assert result.time_points_done == 2
+    assert (result.visits, result.visits_failed) == (4, 1)
+
+
+def test_a_stop_in_a_first_time_point_with_no_image_yet_ends_stopped(
+    opened: Opener, tmp_path: Path
+) -> None:
+    # The STOP lands in the last visit, whose move is refused: no visit is left to look at
+    # it, and it is the operator's stop, not a night with no image.
+    run_doc = tmp_path / "run.json"
+    stop = threading.Event()
+
+    def refused(n: int) -> bool:
+        if n == 2:
+            stop.set()
+        return True
+
+    with opened() as microscope:
+        _refusing_moves(microscope, refused)
+        record = _run(microscope, run_doc, _params(time_points=2), stop=stop)
+    assert record.status is StageStatus.stopped
+    assert _checkpoint(run_doc).time_points_done == 0
+
+
+def test_the_first_failure_of_a_tracker_says_no_class_to_the_page(
+    opened: Opener,
+    tmp_path: Path,
+    calibrated_doc: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_doc = tmp_path / "run.json"
+    run_doc.write_text(calibrated_doc, encoding="utf-8")
+    monkeypatch.setattr(
+        timelapse_module, "load_tracker", lambda _name: _FailingTracker()
     )
-    assert line.endswith("(each on its line of visits.jsonl)")
+    with opened() as microscope:
+        result = _result(
+            _run(microscope, run_doc, _params(time_points=2, tracker="failing"))
+        )
+    assert result.first_failure == (
+        1,
+        "p1",
+        "the tracker failed (the model did not answer at t1)",
+    )
 
 
 def test_the_light_is_cut_before_the_checkpoint_and_the_companions_on_a_stop(
