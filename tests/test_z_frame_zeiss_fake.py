@@ -33,7 +33,7 @@ from smc.hardware.errors import (
     HardwareError,
     SafetyRefusedError,
 )
-from smc.hardware.profile import SafetySection
+from smc.hardware.profile import CondenserSection, SafetySection
 from smc.hardware.safety import ZFrame
 from smc.plugins import PluginRunError, run_plugin
 from smc.plugins.cell_focus.loop import check_sweep_bounds
@@ -342,6 +342,63 @@ def test_a_ceiling_in_an_absolute_frame_still_caps_the_turn(tmp_path: Path) -> N
     assert "then down to 6260.00 µm" in done.text
     assert done.reached is True
     assert _focus_moves(fake)[-1] == pytest.approx(6260.0)
+
+
+@pytest.mark.parametrize("in_doubt", [True, False], ids=["in doubt", "absolute"])
+def test_a_turn_with_an_unread_z_is_reached_only_in_a_frame_that_can_be_compared(
+    tmp_path: Path, in_doubt: bool
+) -> None:
+    # Z not read and not compared: in doubt nothing says the turn reached, in an
+    # absolute frame the check that matters runs later (m4 §15.4 D13, m2 §15.10).
+    fake = (
+        _powered_on()
+        if in_doubt
+        else FakeMTB(focus_um=ABSOLUTE_Z_UM, focus_origin_um=ORIGIN_UM)
+    )
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS) as m:
+        read = m.core.getPosition
+
+        def blind(*args: str) -> float:
+            if args == ("Focus",) and m.core.getStateLabel("Objective") == FORTY_X:
+                raise RuntimeError("the focus read no Z")
+            return read(*args)
+
+        # Not monkeypatch.setattr: its undo leaves a bound method on the core (FM-92).
+        m.core.getPosition = blind  # type: ignore[method-assign]
+        try:
+            done = drive.set_objective(m, FORTY_X, confirm=True, ceiling=CEILING)
+        finally:
+            del m.core.getPosition
+    clause = (
+        NOT_CHECKED
+        if in_doubt
+        else "; not checked against the registration's focus under 'Fluar 10x/0.50': "
+        "Z could not be read"
+    )
+    assert done == drive.DriveResult(
+        f"objective {FORTY_X!r}; Z could not be read around the turn{clause}",
+        reached=not in_doubt,
+    )
+    assert _focus_moves(fake) == []
+
+
+def test_a_dry_turn_in_doubt_says_the_condenser_before_the_cause(
+    tmp_path: Path,
+) -> None:
+    fake = _powered_on()
+    with open_zeiss_fake(fake, tmp_path, z_soft_limits_um=LIMITS, dry_run=True) as m:
+        condenser = CondenserSection(
+            for_objective={FORTY_X: "PH2"}, measured="test only"
+        )
+        profile = m.profile.model_copy(update={"condenser": condenser})
+        mapped = Microscope.from_core(m.core, profile, dry_run=True)
+        would = drive.set_objective(mapped, FORTY_X, confirm=True, ceiling=CEILING)
+    assert would == drive.DriveResult(
+        f"[dry-run] would turn to {FORTY_X!r} and set the condenser to 'PH2'"
+        f"{NOT_CHECKED}; the turret is at 'Fluar 10x/0.50', the condenser at 'none (1)'",
+        reached=False,
+    )
+    assert _focus_moves(fake) == []
 
 
 def _refused_turn(m: Microscope) -> str:
