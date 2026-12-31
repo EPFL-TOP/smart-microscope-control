@@ -439,7 +439,13 @@ def test_a_z_stop_between_the_locks_leaves_it_off_and_the_probe_pending(
 
 
 @pytest.mark.parametrize(
-    "when", ["before the first read", "between two reads", "while the lock is read"]
+    "when",
+    [
+        "before the first read",
+        "between two reads",
+        "before its switch-off",
+        "while the lock is read",
+    ],
 )
 def test_a_halt_during_the_reads_of_the_constant_is_raised_and_the_probe_pending(
     caplog: pytest.LogCaptureFixture, when: str
@@ -451,13 +457,18 @@ def test_a_halt_during_the_reads_of_the_constant_is_raised_and_the_probe_pending
             microscope = stand.microscope
             if when == "before the first read":
                 _after_the_first_lock(patch, stand, microscope.stop)
-            elif when == "between two reads":
+            elif when in ("between two reads", "before its switch-off"):
+                # The halt is set before the stop switches PFS off: a lock read in between
+                # still holds, and reads apart would end the engage in ``True`` (halted).
+                early = when == "before its switch-off"
 
                 def stopping(z_um: float) -> float:
                     microscope.stop()
-                    return z_um
+                    return z_um + 5.0 if early else z_um
 
                 _reads_under_the_lock(patch, stand, [lambda z: z, stopping])
+                if early:
+                    patch.setattr(_state(stand), "_first_lock_lost", lambda probe: "")
             else:
                 autofocus = _state(stand)
                 lost = autofocus._first_lock_lost
