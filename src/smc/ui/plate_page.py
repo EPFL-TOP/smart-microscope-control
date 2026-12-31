@@ -216,6 +216,7 @@ from smc.ui.guide import (
     wells_known_lines,
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
+from smc.ui.journal import JOURNAL_TOLD, Place
 from smc.ui.plate_drawing import (
     MAP_CELLS_UP_TO,
     FieldShape,
@@ -452,6 +453,11 @@ _WARNING = "#b45309"
 #: ``<pre>`` through a stylesheet. Text, never markup (FM-139).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
 _WRAP_SHEET = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }"
+#: The sentence about the journal is prose in a narrow place: not the panes' monospace.
+_JOURNAL_SHEET = (
+    "pre { white-space: pre-wrap; overflow-wrap: anywhere; "
+    "font-family: sans-serif; margin: 0; }"
+)
 #: A widget's label that is a sentence wraps in the 400 px panel instead of being cut (the browser
 #: session of #501: the offsets field's label ran past the edge at 1280 x 800).
 _LABEL_WRAP_SHEET = "label { white-space: normal; overflow-wrap: anywhere; }"
@@ -1056,6 +1062,8 @@ class PlatePageView:
 
     def __init__(self, page: PlatePage) -> None:
         self.page = page
+        #: The page's journal of the actions, taken once, so that no tick reads it (m5 §44 D5).
+        self._journal = page.journal
         self._view: PlateView | None = None
         self._running: str | None = None
         self._blocked: dict[str, str] = {}
@@ -2528,12 +2536,26 @@ class PlatePageView:
             self.stop_button,
             sizing_mode="stretch_width",
         )
+        # ADR-0016's sentence, in the same words as on the tool's first screen (m5 §44 D8),
+        # only where the actions are recorded. Beside the steps' buttons and shown with the
+        # first step: in that step's own column it pushed the lines of the camera's
+        # calibration out of a 620 px window (#1077).
+        self.journal_told: Any = None
+        between: Any = pn.Spacer(sizing_mode="stretch_width")
+        if self._journal.on:
+            self.journal_told = TextPane(
+                JOURNAL_TOLD,
+                styles={**_WRAP_STYLES, "font-size": "11px"},
+                stylesheets=[_JOURNAL_SHEET],
+                sizing_mode="stretch_width",
+            )
+            between = pn.Column(self.journal_told, sizing_mode="stretch_width")
         step_bar = pn.Row(
             *(
                 pn.Column(self.step_buttons[step], self.step_summaries[step])
                 for step in STEPS
             ),
-            pn.Spacer(sizing_mode="stretch_width"),
+            between,
             self.expert_toggle,
             sizing_mode="stretch_width",
         )
@@ -2828,6 +2850,10 @@ class PlatePageView:
         # position to the server, and setting 0 after its objects changed scrolls it back.
         self.step_panel.scroll_position = 0
         self._style_steps()
+        if self.journal_told is not None:
+            self.journal_told.visible = screen == "stand"
+        if self._journal.on:
+            self._journal.shown(Place("bench", screen))
         # The map frames what the screen is about: the plate, or the plan's wells (D16). A well
         # the operator framed stays framed (m5 §24.5 D12).
         self.plate_map.set_frame_wells(self._frame_wells())
@@ -3060,31 +3086,49 @@ class PlatePageView:
                 and isinstance(getattr(args[0], "obj", None), pn.widgets.Button)
             ):
                 self._again_armed = None
-            try:
-                # Looked up at call time: a test replaces it with a spy.
-                with pn.io.unlocked():
-                    fn(*args, **kwargs)
-            except Exception as exc:
-                log.exception("a handler of the plate page failed")
-                text = str(exc)
-                if len(text) > _FAILURE_TEXT_CHARS:
-                    text = text[:_FAILURE_TEXT_CHARS] + "…"
-                self.message.object = (
-                    f"that action failed on the page: {type(exc).__name__}: {text}"
-                    " (see the server's log)"
-                )
+            # The press the actions belong to (m5 §44 D5).
+            with self._journal.pressed(self._place()):
+                try:
+                    # Looked up at call time: a test replaces it with a spy.
+                    with pn.io.unlocked():
+                        fn(*args, **kwargs)
+                except Exception as exc:
+                    log.exception("a handler of the plate page failed")
+                    text = str(exc)
+                    if len(text) > _FAILURE_TEXT_CHARS:
+                        text = text[:_FAILURE_TEXT_CHARS] + "…"
+                    self.message.object = (
+                        f"that action failed on the page: {type(exc).__name__}: {text}"
+                        " (see the server's log)"
+                    )
+                    # A click's alone: a watcher that fails at each tick is no press.
+                    if args and isinstance(
+                        getattr(args[0], "obj", None), pn.widgets.Button
+                    ):
+                        self._journal.refused(self.message.object)
 
         return run
+
+    def _place(self) -> Place:
+        """The step shown, or ``expert``, for the journal (m5 §44 D5); ``stand`` before the steps are built."""
+        if getattr(self, "expert", False):
+            return Place("bench", "expert")
+        return Place("bench", getattr(self, "step", "stand"))
 
     def _try(self, action: Callable[[], object]) -> bool:
         """Run ``action``; an operator's mistake becomes the message, and nothing else is kept."""
         try:
             action()
         except (ValueError, RuntimeError, PresetError) as exc:
-            self.message.object = str(exc)
+            self._refuse(str(exc))
             return False
         self.message.object = ""
         return True
+
+    def _refuse(self, text: str) -> None:
+        """Say why a press did nothing: the line, and the journal's (m5 §44 D5)."""
+        self.message.object = text
+        self._journal.refused(text)
 
     def on_tap(self, event: Any) -> None:
         """A tap on the map: show a scanned field's frame, select the well under it, or (drive mode) drive to it, once.
@@ -3206,7 +3250,7 @@ class PlatePageView:
         """
         drawn = self._next_drawn
         if drawn is None or drawn.plugin is None:
-            self.message.object = "nothing to run: press Refresh"
+            self._refuse("nothing to run: press Refresh")
             return
         plugin, params = drawn.plugin, list(drawn.params)
         self._try(lambda: self.page.run(plugin, params))
@@ -3233,7 +3277,7 @@ class PlatePageView:
         """
         row = self._row(index)
         if row is None:
-            self.message.object = "nothing to go to: press Refresh"
+            self._refuse("nothing to go to: press Refresh")
             return
         # Both refusals are the controller's to say: the busy one by the note above the rows,
         # a refusal of the click's own by the answer it kept for this well.
@@ -3252,7 +3296,7 @@ class PlatePageView:
         """
         row = self._row(index)
         if row is None:
-            self.message.object = "nothing to capture: press Refresh"
+            self._refuse("nothing to capture: press Refresh")
             return
         well = row.well
         self._try(lambda: self.page.capture_centre(well))
@@ -3268,7 +3312,7 @@ class PlatePageView:
         """
         pairs, wait = self._register_drawn
         if not pairs:
-            self.message.object = wait or "nothing to register: press Refresh"
+            self._refuse(wait or "nothing to register: press Refresh")
             return
         self._try(lambda: self.page.run("plate-registration", list(pairs)))
         self.tick()
@@ -3616,7 +3660,7 @@ class PlatePageView:
         armed = self._armed
         self._disarm()
         if armed is None:
-            self.message.object = "choose the objective again"
+            self._refuse("choose the objective again")
             self.tick()
             return
         self._try(lambda: self.page.objective(armed[0], confirm=True))
@@ -3837,7 +3881,7 @@ class PlatePageView:
         """
         name = str(self.preset_name.value).strip()
         if name == "":
-            self.message.object = "type a name to save the preset under"
+            self._refuse("type a name to save the preset under")
             return
         self._save_preset(name, overwrite=False)
 
@@ -3850,10 +3894,10 @@ class PlatePageView:
         armed = self._preset_armed
         self._disarm_preset()
         if armed is None:
-            self.message.object = "nothing to overwrite: press Save again"
+            self._refuse("nothing to overwrite: press Save again")
             return
         if str(self.preset_name.value).strip() != armed[0]:
-            self.message.object = "the name changed: press Save again"
+            self._refuse("the name changed: press Save again")
             return
         self._save_preset(armed[0], overwrite=True)
 

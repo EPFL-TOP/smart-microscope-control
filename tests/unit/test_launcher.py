@@ -37,6 +37,7 @@ from smc.launcher import (
     another_stand_refusal,
     banner_lines,
     found_line,
+    journal_wanted,
     open_page,
     other_refusal,
     probe_tool,
@@ -287,6 +288,43 @@ def test_a_port_of_0_or_65536_is_refused(tmp_path: Path, port: str) -> None:
         read_stand_file(file)
     assert "'port'" in str(caught.value)
     assert "1 to 65535" in str(caught.value)
+
+
+def test_the_journal_is_on_without_a_stand_file_and_off_when_the_file_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    # A stand that switched the record off is never recorded by mistake (m5 §44 D9).
+    absent = tmp_path / "none" / "stand.toml"
+    assert journal_wanted(absent) == (True, "")
+
+    text = f'profile = "demo"\nruns = {_lit(tmp_path)}\n'
+    plain = _write(tmp_path / "plain.toml", text)
+    off = _write(tmp_path / "off.toml", f"{text}journal = false\n")
+    broken = _write(tmp_path / "broken.toml", "profile = \n")
+    folder = tmp_path / "folder.toml"
+    folder.mkdir()
+
+    assert journal_wanted(plain) == (True, "")
+    assert journal_wanted(off) == (False, "")
+    for unreadable in (broken, folder):
+        wanted, why = journal_wanted(unreadable)
+        assert wanted is False
+        assert why.startswith("the actions are not recorded: ")
+        assert str(unreadable) in why
+
+
+@pytest.mark.parametrize("value", ['"no"', '"false"', "0", "1", "[false]"])
+def test_a_journal_key_that_is_not_true_or_false_is_refused(
+    tmp_path: Path, value: str
+) -> None:
+    file = _write(
+        tmp_path / "stand.toml",
+        f'profile = "demo"\nruns = {_lit(tmp_path)}\njournal = {value}\n',
+    )
+    with pytest.raises(StandFileError) as caught:
+        read_stand_file(file)
+    assert "'journal' must be true or false" in str(caught.value)
+    assert journal_wanted(file)[0] is False
 
 
 @pytest.mark.parametrize("raw", [b'profile = "caf\xe9"\n', b"\xff\xfe"])

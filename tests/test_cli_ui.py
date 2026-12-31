@@ -43,7 +43,18 @@ from smc.plugins.registry import GROUP
 from smc.testing import FakeCore
 from smc.ui.controller import PageServerError, PlatePage
 
-runner = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None})
+#: A stand file that is not there: ``smc ui`` reads one for the journal (m5 §44 D9), and
+#: the developer's own must not decide what these tests see.
+NO_STAND_FILE = str(Path(__file__).parent / "no-such-stand" / "stand.toml")
+
+runner = CliRunner(
+    env={
+        "COLUMNS": "200",
+        "SMC_PROFILE": None,
+        "SMC_PROFILES": None,
+        "SMC_STAND_FILE": NO_STAND_FILE,
+    }
+)
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _PANEL = re.compile(r"[│╭╮╰╯─]")
@@ -320,6 +331,48 @@ def test_ui_serves_with_the_stand_closed_and_releases_what_connect_opened(
     assert not tmp_path.joinpath(
         "run.json"
     ).exists()  # the page writes nothing by itself
+
+
+@pytest.mark.parametrize(
+    ("command", "journal", "recorded"),
+    [
+        ("ui", None, True),  # no stand file: recorded
+        ("ui", "false", False),
+        ("ui", "broken", False),  # there and not readable: off, never by mistake
+        ("tool", "true", True),
+        ("tool", "false", False),
+    ],
+)
+def test_smc_ui_records_unless_the_stand_file_says_no(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    command: str,
+    journal: str | None,
+    recorded: bool,
+) -> None:
+    seen: list[bool] = []
+    _stand_in(monkeypatch, lambda page, *, port: seen.append(page.journal.on))
+    file = tmp_path / "stand.toml"
+    port = _free_port()
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    if journal is not None:
+        last = "profile = " if journal == "broken" else f"journal = {journal}"
+        file.write_text(
+            f"profile = 'demo'\nruns = '{runs}'\nport = {port}\n{last}\n",
+            encoding="utf-8",
+        )
+    if command == "ui":
+        arguments = ["ui", "--run-doc", str(runs / "run.json"), "--port", str(port)]
+        env = {"SMC_STAND_FILE": str(file) if journal else NO_STAND_FILE}
+        result = runner.invoke(app, arguments, env=env)
+        assert result.exit_code == 0, result.output
+    else:
+        # The tool's own file is the one read, whatever the variable names.
+        result = runner.invoke(app, ["tool", "--file", str(file), "--no-browser"])
+        assert result.exit_code == 3, result.output
+
+    assert seen == [recorded]
 
 
 def test_ui_never_opens_the_stand_until_connect(

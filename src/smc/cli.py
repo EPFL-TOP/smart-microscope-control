@@ -163,6 +163,7 @@ DryRunOption = Annotated[
 
 if TYPE_CHECKING:
     from smc.discovery.config_build import ConfigPlan
+    from smc.ui.controller import PlatePage
 
     _StreamHandler = logging.StreamHandler[TextIO]
 else:  # StreamHandler is subscriptable only from Python 3.11
@@ -326,6 +327,9 @@ _EXIT_REFUSED = 2
 #: (0 is "the page of a tool that already ran was opened") nor a failure.
 _EXIT_STOPPED = 3
 _EXIT_INTERRUPTED = 130
+
+#: In ``ctx.meta``: the stand file ``smc tool`` read, for ``ui_command`` to read it too.
+_STAND_FILE_META = "smc.stand_file"
 
 
 class _Reported:
@@ -3285,6 +3289,7 @@ def ui_command(
             # releases it. A service that (re)starts never takes it (m5 §7).
             controller = PlatePage.closed(loaded, path, dry_run=dry_run)
             try:
+                _record_the_actions(ctx, controller)
                 plate_page.serve(controller, port=port)
             finally:
                 try:
@@ -3312,6 +3317,28 @@ def ui_command(
             (_say if ended else _fail)(closing[-1])
         if not ended:
             raise typer.Exit(code=_EXIT_ERROR)
+
+
+def _record_the_actions(ctx: typer.Context, controller: PlatePage) -> None:
+    """Keep the pages' actions in the run's journal, unless this PC's stand file says no (m5 §44 D9).
+
+    ``smc tool`` hands down the file it read (``_STAND_FILE_META``); ``smc ui``, typed or run
+    by a service, has no other place to say it and reads the usual one.
+    """
+    place: Path | None = ctx.meta.get(_STAND_FILE_META)
+    if place is None:
+        try:
+            place = launcher.stand_file_path(
+                environ=os.environ, platform=sys.platform, home=Path.home()
+            )
+        except RuntimeError as exc:  # an account with no home folder
+            logging.getLogger(__name__).warning("the actions are not recorded: %s", exc)
+            return
+    wanted, why = launcher.journal_wanted(place)
+    if why:
+        logging.getLogger(__name__).warning("%s", why)
+    if wanted:
+        controller.record_actions()
 
 
 @app.command("tool")
@@ -3426,6 +3453,7 @@ def _run_tool(ctx: typer.Context, place: Path, *, no_browser: bool) -> None:
     try:
         with launcher.quick_edit_off():
             opener.start()
+            ctx.meta[_STAND_FILE_META] = place
             try:
                 ui_command(
                     ctx, None, stand.profile, str(stand.run_document), stand.port, False

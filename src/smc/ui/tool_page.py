@@ -186,6 +186,7 @@ from smc.ui.image_view import (
     ImageView,
     Overlay,
 )
+from smc.ui.journal import JOURNAL_TOLD, Place, unrecorded
 from smc.ui.keys import KeyListener, KeyPress
 from smc.ui.look import (
     ACTION_MAX_PX,
@@ -1273,6 +1274,14 @@ class ToolView:
 
     def __init__(self, page: PlatePage) -> None:
         self.page = page
+        #: The page's journal of the actions, taken once, so that no tick reads it (m5 §44 D5).
+        self._journal = page.journal
+        #: The place last told to the journal, with the plate's count it was told for.
+        self._placed: tuple[int, Place] | None = None
+        #: Whether the warning line said, for this plate, that the actions are not recorded.
+        self._journal_said = False
+        # Set here too, before the editor is built: a press's place reads it (``_place``).
+        self._editing = False
         #: What this stand lacks of the recipe the tool follows, and that recipe's title, as the
         #: last ``_state_of`` read them (m5 §35 D6): the card and the ended screen's lead are
         #: drawn from them, so that a tick reads no more than the profile and the autofocus's
@@ -2098,10 +2107,19 @@ class ToolView:
         )
         # The one button and *Focus {first} again* side by side (m5 §30.13.8 D89): the second
         # is hidden at every other question, and the first then takes the row's width.
+        # ADR-0016's sentence beside the one button of the first screen (m5 §44 D8), only
+        # where the actions are recorded: ``_draw`` shows it.
+        self.journal_told = _prose(
+            JOURNAL_TOLD,
+            styles={"font-size": SMALL_EM, "color": QUIET},
+            align="center",
+            visible=False,
+        )
         self.button_row = pn.Row(
             self.button,
             self.focus_again_button,
             self.ended_new_plate_button,
+            self.journal_told,
             sizing_mode="stretch_width",
         )
         self.left = pn.Column(
@@ -2205,33 +2223,70 @@ class ToolView:
             if muted is not None and muted():
                 return
             self._warned = False
-            try:
-                with pn.io.unlocked():
-                    fn(*args, **kwargs)
-            except (RuntimeError, ValueError) as exc:
-                _say(self.message, str(exc))
-            except Exception as exc:
-                log.exception("a handler of the operator's tool failed")
-                text = str(exc)
-                if len(text) > _FAILURE_TEXT_CHARS:
-                    text = text[:_FAILURE_TEXT_CHARS] + "\N{HORIZONTAL ELLIPSIS}"
-                _say(
-                    self.message,
-                    f"that action failed on the page: {type(exc).__name__}: {text}"
-                    " (see the server's log)",
-                )
-            else:
-                # The next press that works takes the line away, unless the handler that
-                # just ran wrote one itself and returned (a refusal is a line, not a raise).
-                if not self._warned:
-                    _say(self.message, "")
+            # The press the actions belong to, and what the page refuses of it (m5 §44 D5).
+            with self._journal.pressed(self._place()):
+                try:
+                    with pn.io.unlocked():
+                        fn(*args, **kwargs)
+                except (RuntimeError, ValueError) as exc:
+                    _say(self.message, str(exc))
+                    self._journal.refused(str(exc))
+                except Exception as exc:
+                    log.exception("a handler of the operator's tool failed")
+                    text = str(exc)
+                    if len(text) > _FAILURE_TEXT_CHARS:
+                        text = text[:_FAILURE_TEXT_CHARS] + "\N{HORIZONTAL ELLIPSIS}"
+                    failed = (
+                        f"that action failed on the page: {type(exc).__name__}: {text}"
+                        " (see the server's log)"
+                    )
+                    _say(self.message, failed)
+                    self._journal.refused(failed)
+                else:
+                    # The next press that works takes the line away, unless the handler that
+                    # just ran wrote one itself and returned (a refusal is a line, not a raise).
+                    if not self._warned:
+                        _say(self.message, "")
 
         return run
 
-    def _warn(self, text: str) -> None:
-        """Say ``text`` on the warning line from a handler that then returns: ``_guarded`` keeps it."""
+    def _warn(self, text: str, *, pressed: bool = True) -> None:
+        """Say ``text`` on the warning line from a handler that then returns: ``_guarded`` keeps it.
+
+        ``pressed`` is ``False`` for a line that is news of an earlier press or of a drawing,
+        which the journal does not count as this press's refusal (m5 §44 D5).
+        """
         self._warned = True
         _say(self.message, text)
+        if pressed:
+            self._journal.refused(text)
+
+    def _place(self) -> Place:
+        """Where this view is, for the journal (m5 §44 D5): the screen drawn and its question."""
+        screen: str = self._shown or "plate"
+        if screen == "choice" and self._editing:
+            screen = "fields"
+        step, ask = self._drawn or (None, None)
+        return Place("tool", screen, step, ask)
+
+    def _tell_the_place(self) -> None:
+        """Tell the journal where this view is when that changes, or a new plate's journal begins."""
+        placed = (self._journal.generation, self._place())
+        if placed != self._placed:
+            self._placed = placed
+            self._journal.shown(placed[1])
+
+    def _report_the_journal(self) -> None:
+        """Say once, on a free warning line, that the actions are not recorded (m5 §44 D4).
+
+        Once a plate and a view, as the labels' line (``_report_the_labels``).
+        """
+        if self._journal_said or self.message.object:
+            return
+        problem = self._journal.problem
+        if problem:
+            self._journal_said = True
+            self._warn(problem, pressed=False)
 
     def _on_image_enlarged(self, enlarged: bool) -> None:
         """Show the image's STOP while the view covers the window, where the header's is not in view (D20), and the line under the picture (m5 §43 D3).
@@ -2459,7 +2514,9 @@ class ToolView:
         self._new_plate_armed_s = None
         self.page.new_plate()
         self.refresh()
-        self._post_the_question()
+        # The question of the new plate is smc's to post: the press was *Start a new plate*.
+        with unrecorded():
+            self._post_the_question()
         self.tick()
 
     def on_use_folder(self) -> None:
@@ -2503,7 +2560,9 @@ class ToolView:
                 folder=found.path, free=human_bytes(found.free_bytes)
             )
             self._say_folder(f"{said} {found.note}" if found.note else said)
-        self._post_the_question()
+        # The press was *Use this folder*: the question of the plate is smc's to post.
+        with unrecorded():
+            self._post_the_question()
         self.tick()
 
     def _say_folder(
@@ -4497,7 +4556,7 @@ class ToolView:
             if text != self._choice_error:
                 self._choice_error = text
                 log.exception("the choice screen of the operator's tool failed")
-                self._warn(f"{text} (see the server's log)")
+                self._warn(f"{text} (see the server's log)", pressed=False)
         else:
             self._choice_error = ""
 
@@ -5054,6 +5113,7 @@ class ToolView:
         self._press = None
         self._lock_press = None
         self._labels_said = False
+        self._journal_said = False
         # A turn is one run's: the next document's first screen is no turn of the last one's.
         self._kept = None
         self._last_mode = None
@@ -5261,6 +5321,7 @@ class ToolView:
             # a fresh status and says the recipe's own line, once (D31).
             self._report_a_refusal(status)
         self._report_the_labels()
+        self._report_the_journal()
 
     def _report_the_labels(self) -> None:
         """Say once, on a free warning line, that the corrections are not saved as labels (m5 §42.1 D8).
@@ -5273,7 +5334,7 @@ class ToolView:
         problem = self.page.labels_problem()
         if problem:
             self._labels_said = True
-            self._warn(problem)
+            self._warn(problem, pressed=False)
 
     def _follow_live(self, status: PageStatus, state: ToolState) -> bool:
         """Carry out a press that found Live going, at the first tick that finds nothing going (D6); whether it ran the recipe.
@@ -5310,7 +5371,9 @@ class ToolView:
             self._go_on_after_live = False
             return False
         if status.running is not None:
-            self.page.live(False)
+            # Ended for the press that waited, not turned off by the user: no line (m5 §44 D2).
+            with unrecorded():
+                self.page.live(False)
             return False
         self._go_on_after_live = False
         _status, timeline, fresh = self._read()
@@ -5354,7 +5417,8 @@ class ToolView:
         if self.page.handed_to_live is not None:
             return False
         if status.running is not None:
-            self.page.live(False)
+            with unrecorded():
+                self.page.live(False)
             return False
         self._again_after_live = False
         _status, _timeline, fresh = self._read()
@@ -5385,7 +5449,7 @@ class ToolView:
         self._lock_press = None
         if not answer.reached:
             self._go_on_after_live = False
-            self._warn(answer.text)
+            self._warn(answer.text, pressed=False)
             self._lock_said = (answer.number, answer.text)
 
     def _withdraw_the_lock_line(self, answer: EngageAnswer | None) -> None:
@@ -5419,7 +5483,7 @@ class ToolView:
             return
         self._connect_pressed = False
         if not status.connected and status.outcome:
-            self._warn(status.outcome)
+            self._warn(status.outcome, pressed=False)
 
     def _report_a_refusal(self, status: PageStatus) -> None:
         """Say the recipe's line when the last press ended with no stamp written: the worker refused it.
@@ -5450,7 +5514,7 @@ class ToolView:
                 # The lacks card says it, in these words and with a way out: the same sentence
                 # again, in red above it, would be said twice (m5 §38 D3.5, F5).
                 return
-            self._warn(status.recipe.text)
+            self._warn(status.recipe.text, pressed=False)
 
     def _draw(self, status: PageStatus, state: ToolState) -> None:
         screen = state.screen
@@ -5566,6 +5630,9 @@ class ToolView:
         )
         self._draw_choice_safely(status, state, picture=picture)
         self._drawn = (state.step, state.ask)
+        self.journal_told.visible = self._journal.on and screen == "plate"
+        if self._journal.on:
+            self._tell_the_place()
 
     def _asked(self) -> tuple[AskText | None, str]:
         """The question that waits: its parts and its sentence, as the recipe wrote them into the timeline when it asked (m5 §30.15 D100).

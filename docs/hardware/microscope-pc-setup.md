@@ -113,7 +113,12 @@ each set-up). It needs two things on the PC, once: the **stand file**, and the *
    profile = "nikon-ti2"   # this PC's folder name of section 0 (its profile)
    runs = 'C:\smc\runs'    # an absolute folder; the run document is C:\smc\runs\run.json
    port = 5006             # optional; the same port as the service's, when a service runs
+   journal = true          # optional, true: record the actions made on the pages
    ```
+
+   `journal` is the record of the actions, on unless the file says `false`
+   ([what it holds](../ui/tool.md#what-smc-records-of-your-actions),
+   [the key](../ui/service.md#the-stand-file)).
 
    Single quotes around the path (a TOML literal string: a backslash between double quotes is
    an escape, and the file is refused). Create the runs folder (`mkdir C:\smc\runs`): the tool

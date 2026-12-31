@@ -24,6 +24,7 @@ import useq
 
 from smc.plugins.scan.algorithm import RESERVED_NAMES
 from smc.plugins.scan_plan.algorithm import grid_size
+from smc.run.journal import only_a_journal
 from smc.ui.tool import LABEL_PLATE_ON
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "FOLDER_NOT_FULL",
     "FOLDER_NOT_WRITABLE",
     "FOLDER_NO_PARENT",
+    "FOLDER_REFUSALS",
     "FOLDER_RESERVED",
     "FOLDER_SAME",
     "FOLDER_SPACE_UNKNOWN",
@@ -139,6 +141,23 @@ FOLDER_SAME: Final = "That is the folder in use."
 #: folder whose check a caller did not keep (a page that was handed the folder, not asked).
 FOLDER_USED_BARE: Final = "This plate's files go to {folder}."
 FOLDER_USED: Final = FOLDER_USED_BARE + " {free} free."
+
+#: What a press on *Use this folder* can be refused with, their placeholders unfilled: the
+#: journal keeps these sentences and none of what was typed (m5 §44 D7).
+FOLDER_REFUSALS: Final = (
+    FOLDER_EMPTY,
+    FOLDER_NOT_FULL,
+    FOLDER_RESERVED,
+    FOLDER_TOO_LONG,
+    FOLDER_NO_PARENT,
+    FOLDER_IS_A_FILE,
+    FOLDER_HOLDS_A_RUN,
+    FOLDER_HOLDS_FILES,
+    FOLDER_NOT_WRITABLE,
+    FOLDER_UNREADABLE,
+    FOLDER_TOO_SMALL,
+    FOLDER_FIXED,
+)
 
 #: What ``{objective}`` says when the estimate has none: the calibration is the objective's.
 _THE_MAP_OBJECTIVE = "the map objective"
@@ -421,8 +440,9 @@ def _refuse_a_folder_that_holds_something(folder: Path, suggestion: Path) -> Non
     document, which the session would refuse anyway (``new_run``) with less help. The suggestion
     is a folder the operator can type.
     """
-    first = _look(lambda: next(iter(folder.iterdir()), None), folder)
-    if first is None:
+    # A journal alone is no plate's files (m5 §44 D11): the operator never made it, and a
+    # folder chosen, left and chosen again holds one.
+    if _look(lambda: only_a_journal(entry.name for entry in folder.iterdir()), folder):
         return
     document = folder / RUN_DOCUMENT_NAME
     template = (

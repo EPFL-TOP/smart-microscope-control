@@ -645,6 +645,59 @@ condenser the profile names for each objective when it turns the turret (`[conde
 for_objective`); the row is for a hand correction at the focus, and the tool remembers nothing of
 it.
 
+## What smc records of your actions
+
+`smc ui`, and so the double-click of `smc tool`, keeps a **journal** of what is done on the
+pages, to improve the tool ([ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md)): where the
+minutes of a visit went, and which button was pressed how often. The plate screen says so beside
+its button, and the bench does beside the steps' buttons while its first step is shown: `smc
+records the actions made here with their times, without your name, to improve the tool. Deleted
+after 6 months.` Where nothing is
+recorded, neither line is drawn.
+
+**Where.** `<stem>.journal.jsonl` beside the run document, so `run.journal.jsonl` beside
+`run.json`: one per plate, in the plate's folder, written as the run goes. *Start a new plate*
+(or another folder) begins another; a restart of the server appends to the same file. It is
+plain JSON lines, ASCII, one per event, with the time in UTC.
+
+**What is in it.** Every press that changes the stand, the run or the list: Connect and
+Disconnect, Run, Stop, Resume, *Try again*, a jog, a turn of the turret, Live, the lamp, the
+condenser, the autofocus, the choice of the recipe, the folder, the plate and the wells, *Choose
+again*, a field visited, moved, added, deleted or taken again, a cell clicked, the cells
+accepted, a mark placed, removed or ticked, a calibration, a preset loaded or saved, a new plate.
+Each line holds the page (`tool` or `bench`), its screen, the recipe's step and question, what
+changed (the step of a jog, the objective, the well) and how it ended: done, refused with the
+words the page showed, or started, with a second line when the activity ended. A press the page
+refused before it asked anything of the stand is there too. The screen or question a page shows
+is a line of its own.
+
+**What is not.** Zooming, panning, looking at a frame or a picture, the pointer, the keys, the
+time between two actions, and what the worker does by itself (the recipe's own steps are in the
+run document). Nothing run from a console (`smc run`, `smc recipes`) is in it. **Nobody is
+named**: a text of a line has the run folder written `<run folder>`, the home folder `~`
+(the last part of it is a login) and is cut at 300 characters; a folder you type and a preset's
+file are not kept at all. A refusal that would quote one of them is kept as smc's own sentence
+with that part left as `...`, or, where there is no such sentence, as `refused; its words are
+not kept, they may quote what was typed`.
+
+**Deleting.** Six months is the journal's life; the first line of each file holds the day it is
+due. smc does not delete it yet (#1224): until it does, the person who holds the PC deletes the
+file, which loses nothing but the journal.
+
+**If it cannot be written** (a full disk, a share that dropped), the page says so once a plate,
+`The actions are not recorded: <why>. The work goes on`, and nothing you asked for is refused
+or delayed by it.
+
+**Turning it off.** `journal = false` in the PC's stand file
+([the service](service.md#the-stand-file)): no line is written and neither page says that one
+is. Without a stand file it is on; with one that cannot be read it is off, and a line in the log
+says why.
+
+**Reading it.** `python scripts/dev/recipe_times.py <run.json>` prints the minutes, the refused
+presses and the actions of each screen under its table of the steps, and
+`python scripts/dev/recipe_times.py --journals <file or folder> ...` totals several, one table
+per version of smc, dry runs apart.
+
 ## Where the plate's files go
 
 A plate is written in **one folder**: the run document (`run.json`), the scan's frames, the wells'

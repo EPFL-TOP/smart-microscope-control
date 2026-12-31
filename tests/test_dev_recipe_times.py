@@ -26,6 +26,13 @@ from smc.run import (
     append_recipe_event,
     write_stage,
 )
+from smc.run.journal import (
+    ActionMade,
+    JournalLine,
+    Opened,
+    ScreenShown,
+    dump_line,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 T0 = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
@@ -1076,3 +1083,185 @@ def test_a_kept_copy_that_cannot_be_looked_at_is_said_on_stderr_and_the_scan_sti
     (said,) = captured.err.splitlines()
     assert said.startswith("recipe_times: step map: ")
     assert "the share refused" in said
+
+
+# ------------------------------------------- the journal of the actions (m5 §44 D12, #1077)
+
+
+def _journal(path: Path, *lines: JournalLine) -> None:
+    path.write_bytes("".join(f"{dump_line(line)}\n" for line in lines).encode("ascii"))
+
+
+def _opened(seconds: float, version: str = "0.1.0", dry_run: bool = False) -> Opened:
+    utc = T0 + timedelta(seconds=seconds)
+    return Opened(
+        utc=utc,
+        last_day=utc.date(),
+        smc_version=version,
+        stand="Demo",
+        dry_run=dry_run,
+    )
+
+
+def _shown(seconds: float, screen: str, step: str | None = None) -> ScreenShown:
+    return ScreenShown(
+        utc=T0 + timedelta(seconds=seconds), page="tool", screen=screen, step=step
+    )
+
+
+def _made(
+    seconds: float,
+    action: str,
+    screen: str,
+    step: str | None = None,
+    how: str = "done",
+) -> ActionMade:
+    return ActionMade(
+        utc=T0 + timedelta(seconds=seconds),
+        page="tool",
+        screen=screen,
+        step=step,
+        id=f"a{seconds}",
+        action=action,
+        how=how,  # type: ignore[arg-type]
+    )
+
+
+def _plate_run(run_doc: Path) -> None:
+    _write(
+        run_doc,
+        (0, "started", "plate-on", None, None),
+        (120, "ended", "plate-on", None, "done"),
+    )
+
+
+def test_the_journal_gives_the_time_and_the_actions_of_each_screen(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_doc = tmp_path / "run.json"
+    _plate_run(run_doc)
+    _journal(
+        tmp_path / "run.journal.jsonl",
+        _opened(0),
+        _shown(0, "plate", "plate-on"),
+        _made(30, "choose plate", "plate", "plate-on"),
+        _made(60, "run", "plate", "plate-on", how="refused"),
+        _shown(120, "fields", "choose"),
+        _made(150, "add field", "fields", "choose"),
+        _made(190, "add field", "fields", "choose"),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    # The journal holds the jogs, Live starts and locks: the line says no more that it does not.
+    assert "total: 2.0 min, asks answered: 0" in out
+    assert out[-4:] == [
+        "journal: time and actions of each screen",
+        "page  screen  step      minutes  refused  actions",
+        "tool  plate   plate-on      2.0        1  choose plate 1, run 1",
+        "tool  fields  choose        1.2        0  add field 2",
+    ]
+    assert captured.err == ""
+
+
+def test_several_journals_are_totalled_by_version_with_dry_runs_apart(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = tmp_path / "runs"
+    (runs / "one").mkdir(parents=True)
+    (runs / "two").mkdir()
+    _journal(
+        runs / "one" / "run.journal.jsonl",
+        _opened(0),
+        _shown(0, "plate"),
+        _made(60, "run", "plate"),
+    )
+    # A second session of the server in one file, on another version and a dry run.
+    _journal(
+        runs / "two" / "run.journal.jsonl",
+        _opened(0),
+        _shown(0, "plate"),
+        _made(120, "run", "plate"),
+        _opened(1000, "0.2.0", dry_run=True),
+        _shown(1000, "plate"),
+        _made(1030, "snap", "plate"),
+    )
+    (runs / "notes.txt").write_text("not a journal", encoding="utf-8")
+    loose = tmp_path / "dry.journal.jsonl"
+    _journal(
+        loose,
+        _opened(0, dry_run=True),
+        _shown(0, "plate"),
+        _made(6, "z jog", "plate"),
+    )
+
+    assert rt.main(["--journals", str(runs), str(loose)]) == 0
+
+    captured = capsys.readouterr()
+    header = "page  screen  step  minutes  refused  actions"
+    assert captured.out.splitlines() == [
+        "smc 0.1.0: 2 journals",
+        header,
+        "tool  plate   -         3.0        0  run 2",
+        "smc 0.1.0, dry run: 1 journal",
+        header,
+        "tool  plate   -         0.1        0  z jog 1",
+        "smc 0.2.0, dry run: 1 journal",
+        header,
+        "tool  plate   -         0.5        0  snap 1",
+    ]
+    assert captured.err == ""
+
+    # A line that cannot be read is said and passed; a journal whose first line cannot be
+    # read has no version to count it under.
+    headless = tmp_path / "headless.journal.jsonl"
+    headless.write_bytes(
+        b"torn\n" + dump_line(_shown(0, "plate")).encode("ascii") + b"\n"
+    )
+    assert rt.main(["--journals", str(headless)]) == 1
+    said = capsys.readouterr().err.splitlines()
+    assert said[0].endswith(
+        "headless.journal.jsonl: line 1: Expecting value: line 1 column 1 (char 0)"
+    )
+    assert said[1].endswith("1 lines before the first opened line are left out")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert rt.main(["--journals", str(empty)]) == 1
+    assert "no journal line" in capsys.readouterr().err
+    assert rt.main(["--journals", str(tmp_path / "absent")]) == 2
+    assert "absent" in capsys.readouterr().err
+    for usage in ([], [str(loose), "--journals", str(loose)]):
+        with pytest.raises(SystemExit) as refused:
+            rt.main(usage)
+        assert refused.value.code == 2
+
+
+def test_a_document_with_no_journal_prints_what_it_printed(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_doc = tmp_path / "run.json"
+    _plate_run(run_doc)
+    # Another document's journal in the same folder is not this one's.
+    _journal(tmp_path / "other.journal.jsonl", _opened(0), _shown(0, "plate"))
+    expected = [
+        "recipe plate-to-nis v1",
+        "step       minutes  recovery  operator  ends",
+        "plate-on       2.0       0.0       0.0  done",
+        _total("2.0 min", 0),
+        _wall("2.0", "2.0", "0.0", "0.0"),
+    ]
+
+    assert rt.main([str(run_doc)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == expected
+    assert captured.err == ""
+
+    # A journal that holds no line that reads is as no journal, and says why.
+    (tmp_path / "run.journal.jsonl").write_bytes(b"torn\n")
+    assert rt.main([str(run_doc)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == expected
+    assert captured.err.startswith("recipe_times: the journal: line 1: ")

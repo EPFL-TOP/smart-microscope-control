@@ -123,6 +123,7 @@ from smc.run.document import (
     RunDocumentError,
     append_recipe_event,
 )
+from smc.run.journal import ActionEnded, ActionMade, journal_path, read_journal
 from smc.run.labels import Shown, labels_path, read_labels
 from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
@@ -1163,8 +1164,13 @@ def test_focus_again_shows_at_another_wells_plane_only(page: PlatePage) -> None:
     assert seen_buttons(view, "Focus B2 again") == 1
     # Beside the one button, in its row.
     assert view.button_row.objects[:2] == [view.button, view.focus_again_button]
-    # The third is the ended screen's, of a stand whose XY restarts (timelapse §4.5 D62).
-    assert view.button_row.objects[2:] == [view.ended_new_plate_button]
+    # The third is the ended screen's, of a stand whose XY restarts (timelapse §4.5 D62), and
+    # the last is ADR-0016's sentence, hidden while nothing is recorded (m5 §44 D8).
+    assert view.button_row.objects[2:] == [
+        view.ended_new_plate_button,
+        view.journal_told,
+    ]
+    assert not view.journal_told.visible
     assert not view.ended_new_plate_button.visible
     # Enabled as the lock is: not while another activity goes.
     page.run("slow", [])
@@ -3776,6 +3782,26 @@ def test_a_lock_said_inside_a_handlers_tick_keeps_its_line(
     assert view.message.object == NOT_LOCKED
 
 
+def test_a_lock_said_inside_another_press_is_not_that_presss_refusal(
+    lock_page: PlatePage,
+) -> None:
+    # The handler that ticks first finds the answer: the lock's failure is news of an earlier
+    # press, and a press that was refused in the journal would be one the user never made.
+    view = at_the_lock(lock_page, refused=1)
+    lock_page.record_actions()
+    view.lock_button.clicks += 1
+    assert lock_page.join(WAIT_S)
+
+    view.right_view.value = WELL_VIEW
+
+    assert view.message.object == NOT_LOCKED
+    assert lock_page.journal._flush(WAIT_S)
+    lines = read_journal(journal_path(lock_page.run_doc)).lines
+    assert [line.action for line in lines if isinstance(line, ActionMade)] == [
+        "autofocus"
+    ]
+
+
 def test_only_the_view_that_pressed_says_the_lock_did_not_come(
     lock_page: PlatePage,
 ) -> None:
@@ -4301,6 +4327,79 @@ def test_start_a_new_plate_runs_the_recipe_once_when_the_stand_is_held_and_not_h
     stamp(page, "started", "stand")
     view._post_the_question()
     assert runs == [1]
+
+
+def test_a_new_plate_is_one_line_of_the_journal_and_the_question_smc_posts_none(
+    recipe_page: PlatePage, fixed_day: date
+) -> None:
+    page = recipe_page
+    connect(page)
+    finish(page)
+    view = shown(page)
+    old = page.run_doc
+    page.record_actions()
+
+    press_new_plate(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+    assert page.journal._flush(WAIT_S)
+
+    def actions(run_doc: Path) -> list[str]:
+        lines = read_journal(journal_path(run_doc)).lines
+        return [line.action for line in lines if isinstance(line, ActionMade)]
+
+    assert actions(old) == ["new-plate"]
+    assert actions(page.run_doc) == []
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["go-on", "focus-again"])
+def test_live_ended_for_a_press_that_waited_is_no_action_of_the_journal(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    connect(page)
+    calls: list[int] = []
+    if again:
+        _ask_plane(page, "B3")
+        view = shown(page)
+        real = page.focus_first_again
+
+        def focus_again() -> None:
+            calls.append(1)
+            real()
+
+        monkeypatch.setattr(page, "focus_first_again", focus_again)
+    else:
+        ask(page, "focus-map", "focus-map")
+        view = shown(page)
+        lock(view)
+        calls = spy_run_recipe(page, monkeypatch)
+    page.record_actions()
+    page.live(True)
+    live_worker = page.session._worker
+    assert live_worker is not None
+    view.tick()
+
+    (view.focus_again_button if again else view.button).clicks += 1
+    deadline = time.monotonic() + WAIT_S
+    while not calls:
+        assert time.monotonic() < deadline, "the press was not carried out"
+        view.tick()
+        time.sleep(0.02)
+    assert page.join(WAIT_S), "the activity did not end"
+    # ``join`` waits for the latest worker alone, and Live's puts its line after the lock.
+    live_worker.join(WAIT_S)
+    assert not live_worker.is_alive(), "Live did not end"
+
+    assert page.journal._flush(WAIT_S)
+    lines = read_journal(journal_path(page.run_doc)).lines
+    actions = [line for line in lines if isinstance(line, ActionMade)]
+    # The tick ended Live, not the user: no *Live off*, which would have had no page.
+    (live,) = [a for a in actions if a.action == "live"]
+    assert live.what == {"on": True}
+    assert [(a.action, a.page) for a in actions if a.action != "live"] == [
+        ("focus-again" if again else "recipe", "tool")
+    ]
+    # How Live ended is still said, under the press that started it.
+    assert live.id in [line.of for line in lines if isinstance(line, ActionEnded)]
 
 
 def test_the_question_posted_at_a_new_plate_counts_as_a_press_of_the_new_document(

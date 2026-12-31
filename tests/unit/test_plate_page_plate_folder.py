@@ -256,6 +256,23 @@ def test_a_use_switches_the_document_keeps_the_wells_and_sets_the_plates_folder(
     assert page.last_folder_check is None
 
 
+def test_a_folder_chosen_left_and_chosen_again_is_accepted_with_its_journal(
+    page: PlatePage, tmp_path: Path
+) -> None:
+    # The actions made in a chosen folder leave a journal there (m5 §44 D11): that file is
+    # not the operator's, and it must not make the folder "hold files" when chosen again.
+    page.record_actions()
+    data = _data(tmp_path)
+    first, other = data / "plate-A", data / "plate-B"
+    page.choose_plate_folder(str(first))
+    page.toggle("A1")
+    assert page.journal._flush(WAIT_S)
+    assert (first / "run.journal.jsonl").is_file()
+    page.choose_plate_folder(str(other))
+
+    assert page.choose_plate_folder(str(first)) == first / "run.json"
+
+
 def test_a_use_is_refused_while_an_activity_goes_and_looks_at_nothing(
     page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
