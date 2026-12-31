@@ -2126,6 +2126,11 @@ and D1 is the owner's. It would need that record first.
 | none declared (no frame is read) | `the profile must set [safety] z_soft_limits_um` |
 | declared, in doubt | `the [safety] z_soft_limits_um are not in force while the frame of Z is in doubt ({cause}). {advice}` |
 | declared, absolute at this read | `the frame of Z could not be read a moment ago, so the [safety] z_soft_limits_um were not in force: run it again` |
+| declared, on a stand that declares no frame | `the profile must set [safety] z_soft_limits_um`, as before #1170 |
+
+The last line is only reached by a drive the layer did not build: on such a stand
+`MMZStage.limits_um()` gives the declared limits and never `None`, so the text is the
+one for a stand with none.
 
 `check_sweep_bounds` (`cell_focus`, `focus-on-cells`, `well-planes`) says `{subject}
 moves Z: {z_limits_lacking()}`: unchanged for the first state. In the first lock's
@@ -2140,9 +2145,31 @@ one of D5's refusal.
 
 The turn's ceiling (m2 §15.7) is not compared in doubt: the clause is `; not checked
 against the registration's focus under {objective!r}: the frame of Z is in doubt
-({cause})`, `reached=False`, and no Z is sent. The dry run says the same in place of
-`no higher than`, `reached=False` too. The turn itself is not refused: it is the way
-out (D5).
+({cause})`, `reached=False`, and no Z is sent. The dry run writes no `no higher than`
+and says the same clause, `reached=False` too. The turn itself is not refused: it is
+the way out (D5).
+
+**A Z that could not be read changes neither (#1203).** A turn made in doubt, whose Z
+then cannot be read or reads no number, says the clause above, never `...: Z could
+not be read`, and is `reached=False`: the ceiling is not compared because of the
+frame, whatever the read did, so nothing says the turn reached. The Z clause before it
+still says `Z could not be read around the turn`. The frame is judged before Z is
+looked at. Measured on the zeiss fake in doubt on 2026-12-31, at `ddca59ca`: the real
+turn said `not checked against ...: Z could not be read`, `reached=True`, and its dry
+run the frame's clause, `reached=False`. In a frame that can be compared (absolute, or
+a stand that declares none) an unread Z stays `reached=True` (m2 §15.10): the check
+that matters runs later. Proposed by the Point of 2026-12-27 and written by `/plan
+1203`; the owner's merge of its pull request is the decision.
+
+**The dry run's words with a condenser that follows (m2 §14.8).** The frame's clause
+comes after the condenser's words and before `; the turret is at`, so that `and set
+the condenser to` is not read as part of the cause:
+`[dry-run] would turn to '<L>' and set the condenser to '<c>'; not checked against the
+registration's focus under '<R>': the frame of Z is in doubt (<cause>); the turret is
+at '<T>', the condenser at '<c0>'`. Where no position follows, the clause comes right
+after the turn's words. `, no higher than <c> µm (...)` keeps its place before the
+condenser's words (m2 §15.7). No shipped profile declares both a frame and a condenser
+map.
 
 **D14. `smc z get` names the cause.** The line in doubt reads `frame in doubt
 ({cause})`, whatever the cause: `Focus reports Frame = 'in doubt'`, or `Focus: its
