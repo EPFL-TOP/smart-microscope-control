@@ -10,7 +10,8 @@
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
   (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09);
   §12.14 for #925 (2026-12-09); §16.8 for #908 (2026-12-09); §12.15 for
-  #1045 (2026-12-16), its D35 for #1132 (2026-12-23).
+  #1045 (2026-12-16), its D35 for #1132 (2026-12-23); §12.14.6 and §12.15.5
+  for #1090 (2026-12-31).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -5640,7 +5641,8 @@ decimals:
   than [safety] first_lock_max_rise_um (5 µm) here. Engage again: the next
   first lock at this objective goes from the floor (m2 §12.14 D24)`. On an
   `"increasing"` stand, *below* reads *above*. Past a soft limit, D25's
-  text.
+  text. *Amended by D38 (#1090)*: past a soft limit too, the text names the
+  constant.
 
 **Not chosen** (the owner, #1047):
 - **One lock aimed lower**: 25 to 150 µm left to the knob at each press.
@@ -5689,6 +5691,45 @@ decimals:
   (4261–4269 µm, #208) on the floor.
 - That session 9's miss in C5 (about +10 µm) is typical. A miss of more
   than 15 µm toward the sample (R plus `below_um`) trips.
+
+#### 12.14.6 What the review of the two locks left (#1090)
+
+Fixed by #1090's plan (design session, 2026-12-31), on `main` `16fc3a95`.
+Measured on the `FakeCore` of `test_two_lock_first_lock.py`, shift −66 µm.
+
+- **D36. A halt pressed during the reads of the constant is raised.** Measured:
+  `Microscope.stop()` between two of D30's reads ends `engage()` with `False`
+  and the WARNING `the second lock is not taken: it no longer reads locked;
+  switched off, and Z was not moved: engage again`, with the stand halted. That
+  is a halt read as a lost lock (FM-64), and an advice the halt refuses. Once
+  the reads are taken, and before the first lock is read again, a halted stand
+  makes the first seed pending again (D31's step 1) and raises
+  `MicroscopeHaltedError`, as D33 says of every stop between the locks. Nothing
+  more is sent: the emergency stop has switched the autofocus off. Measured on
+  a prototype: after `resume()`, the next press takes a first lock from Z then.
+- **D37. Each of the two locks has the whole `timeout_s`.** An `engage()` that
+  takes two locks can hold the microscope lock for about twice `timeout_s`, plus
+  the reads and the return move. It stays bounded (FM-32), and `engage()`'s
+  docstring says it, on the Protocol and on `MMAutofocus`.
+  - Not chosen: *the second lock gets what is left of the first one's time*. A
+    first lock that came late would leave the second less than `settle_s`, and
+    end a good first lock with `no lock within 0.7 s` and the autofocus off.
+- **D38. A second lock's texts name the constant, everywhere** (D34 said it for
+  the trip toward the sample only). Two more texts name the law today:
+  - past a Z soft limit: `The second seed's plane lies past the Z soft limits,
+    away from the sample: this place's constant, read under the first lock
+    (2954.30 µm), is wrong here. Engage again: the next first lock at this
+    objective goes from the floor (m2 §12.14 D24)`;
+  - a state that cannot be read at a second seed already seen locked: `at the
+    second seed, from this place's constant (<n>), whether it is off decides
+    [...]` in place of `at the offset law's seed (<n>), [...]`.
+- **The second seed's plane past the Z soft limits (D31, D32) stays checked.**
+  With one value of the limits it cannot happen: `probe_below_um` is above
+  `below_um` (D28), so the plane lies between the first seed's and Z by eye,
+  both checked inside. The limits are read again for the second lock, though,
+  and a read can differ (m4 §15.4 D15), so the check stays, with a test that
+  narrows them between the two locks. Measured: the first lock holds, D32's
+  WARNING is said, and nothing more is sent.
 
 ### 12.15 An engage that only repeats a lock (#1045)
 
@@ -5741,7 +5782,7 @@ not*). The recipe's `Engage` means "lock again where the operator locked"
     sent: reason `at the offset's floor (<offset><unit>), and this engage only
     repeats a lock: a lock seen at the floor at one place says nothing of its
     plane at another (m2 §12.11 D9)`, then D1's refusal's own advice. A
-    `SafetyRefusedError`, not forceable.
+    `SafetyRefusedError`, not forceable. *Amended by D39 (#1090)*: its words.
   - On a stand that does not declare it, or with no offset soft limits,
     nothing changes: no first lock exists there. The check runs in dry run as
     it always has (§12.4), so a dry run refuses the same offsets. *Amended by
@@ -5819,6 +5860,52 @@ not*). The recipe's `Engage` means "lock again where the operator locked"
   it has done since version 2) still locks with `first_lock=False`: the
   operator's offset must still be the one in place after the turns back (m5
   §28.12 D33), which the turns at sessions 7 to 10 showed.
+
+#### 12.15.5 What the review of the relock left (#1090)
+
+Fixed by #1090's plan (design session, 2026-12-31), on `main` `16fc3a95`.
+
+- **D39. The words of a refused relock.** Two changes, both for
+  `engage(first_lock=False)` only:
+  - D1's advice ends `[...] turn the knob with <label> on until the sample is
+    sharp; smc then reads the lock, and repeats it only at an offset above the
+    floor`. Without the last clause, an operator who locks from the floor and
+    leaves the knob alone meets the same refusal at the next press. It is said
+    at an unseen offset too, whose advice starts from the floor as well. The
+    advice of a stand that lacks what a first lock needs is unchanged: it names
+    no knob.
+  - A lock found *held* at the floor is switched off as D27 says, and the text
+    says what was read: `; it was on and locked, so it was switched off`
+    (`; it was on and locked, and it could not be switched off [...]` when that
+    fails). `on and searching` stays for every other case, a state that could
+    not be read included (counted as on, FM-19).
+- **D40. The question asks before the layer refuses.** `drive.py` gains
+  `offset_at_its_floor(microscope: Microscope) -> bool`: `True` when the stand
+  declares `engage_drives_z_to_offset`, has offset soft limits, and the offset
+  in place reads at or below the lower one; `False` otherwise, and with no
+  autofocus. It reads the offset and sends nothing. A failed read propagates.
+  The recipe's focus question reads it (m5 §28.13.5), so that a lock the map
+  could not repeat is refused while the operator is still at the cells, and not
+  after `plate-walls`. The refusal of D27 stays the guard; this only says it
+  earlier.
+  - One test holds the two to one rule: on the same fake, at an offset below,
+    at and above the floor, `offset_at_its_floor` is `True` exactly where
+    `engage(first_lock=False)` refuses with `at the offset's floor`.
+  - Not chosen: *a method on the Protocol*: every implementation and every test
+    double would grow it (D27's own reason), for a rule that the Protocol's
+    `offset_native()` and `offset_limits_native()` already give, with the
+    profile's key, as `read_autofocus_offset` does beside it.
+- **D41. The engages of `scan`, `focus-on-cells` and `well-planes` keep
+  `first_lock=True`** (D27 said so; #1090 asked it again for the scan inside the
+  recipe's map). At an offset seen locked above the floor, the two values are
+  the same engage. Measured after the operator's two locks, the autofocus off
+  and Z 20 µm away: each sends one `enableContinuousFocus(True)`, and Z comes
+  back to 4224.54. In the recipe every offset the scan engages at comes from
+  such a lock: D27 refuses any other at the map, and the questions now refuse a
+  lock at the floor, each well's plane included (m5 §28.13.5).
+  - Not chosen: *`first_lock=False` in the scan*. A scan started by hand under
+    a lock at the floor, a valid way to work outside the recipe (§12.11 D9),
+    would end at its first wall.
 
 ## 13. Offsets between objectives (#340)
 
