@@ -1306,8 +1306,9 @@ class ToolView:
         self._new_plate_armed_s: float | None = None
         self._seen_frame: int | None = None
         self._shown: ToolScreen | None = None
-        #: A press on the focus screen that found Live going: Live is told to end, and the
-        #: recipe runs at the first tick that finds nothing going (D6). Never a wait in a handler.
+        #: A press on the focus screen that found Live going: the ticks end Live once its worker
+        #: holds no action, and run the recipe at the first one that finds nothing going (D6,
+        #: #1090). Never a wait in a handler.
         self._go_on_after_live = False
         #: The same for *Focus {first} again* (m5 §30.13.8 D89): the press is carried out by
         #: ``_follow_live`` as a focus again, not as the recipe's *Run*.
@@ -2339,8 +2340,10 @@ class ToolView:
         * a closed stand in the middle of the recipe: the page's *Connect*. The recipe's own
           ``Connect`` is its first step, done long ago, and *Run* would answer the question that
           waits with no focus behind it before failing on the closed stand;
-        * Live going at the focus question or the marks': Live is told to end and the recipe goes on at the
-          first tick that finds nothing going (``tick``), never by a wait here (D6);
+        * Live going at the focus question or the marks': the press is only kept. ``_follow_live``
+          ends Live once its worker holds no action (a lock just asked for would be dropped,
+          #1090), which is this press's own tick when it holds none, and the recipe goes on at
+          the first tick that finds nothing going, never by a wait here (D6);
         * *Begin*, a held stand and a document with no stamp: the plate's question is posted
           and nothing is answered (``_post_the_question``, D29);
         * the plate screen: the plate must have been named in the list, and wells chosen.
@@ -2381,7 +2384,6 @@ class ToolView:
             # nothing is answered; the helper holds its own guards (D29, #858).
             self._post_the_question()
         elif state.screen in ("focus", "marks") and self.page.is_live:
-            self.page.live(False)
             # The latest press is the one carried out: a focus again pressed before is dropped.
             self._again_after_live = False
             self._go_on_after_live = True
@@ -2626,10 +2628,11 @@ class ToolView:
 
         The state is read again here, on the server (FM-169): a tab that fell behind still
         draws the button at a question where it means nothing, and a press there warns and
-        redraws. Pressed during Live, Live is told to end and the focus again is carried out at
-        the first tick that finds nothing going (``_follow_live``), as the one button does. The
-        page's session decides the rest and says what it refuses on the strip; a refusal that
-        started nothing is said on the warning line too, where the operator looks.
+        redraws. Pressed during Live, the press is only kept, as the one button's is: the ticks
+        end Live once its worker holds no action and focus again at the first one that finds
+        nothing going (``_follow_live_again``). The page's session decides the rest and says
+        what it refuses on the strip; a refusal that started nothing is said on the warning
+        line too, where the operator looks.
         """
         status, _timeline, state = self._read()
         if state.screen != "focus" or not shows_focus_again(
@@ -2643,7 +2646,6 @@ class ToolView:
             self._warn(SCAN_HALTED)
             return
         if self.page.is_live:
-            self.page.live(False)
             self._go_on_after_live = False
             self._again_after_live = True
         else:
@@ -5220,7 +5222,7 @@ class ToolView:
         It reads ``status()`` and, when a shared state changed, the document once (``refresh``);
         never the view at each tick (FM-145). A choice that began since the last read is the
         one exception, read once for its running record. A press that waits for Live to end is
-        carried out here, once.
+        carried out here, once, and before the lock's end is said (``_own_lock_did_not_come``).
         """
         status = self.page.status()
         self._status = status
@@ -5268,10 +5270,15 @@ class ToolView:
     def _follow_live(self, status: PageStatus, state: ToolState) -> bool:
         """Carry out a press that found Live going, at the first tick that finds nothing going (D6); whether it ran the recipe.
 
+        Live is ended here and not by the press, at the first tick at which its worker holds no
+        action: what the operator pressed before is carried out before.
         The flag is dropped when the screen is no longer the focus one, when another activity
         than Live goes (another tab pressed first and the recipe runs already, and a second
         *Run* at its next question would answer it for an operator who never saw it), and when
         the stand is halted (a STOP pressed while Live ended is the operator's last word).
+        It is dropped too, with Live left on, when the lock it waited for did not come: the
+        question refuses an answer with no lock, and its words would take the place of the
+        layer's, which say why (``_report_the_lock``, later in the same tick).
         *Focus {first} again* pressed during Live is carried out the same way, as a focus again
         (``_follow_live_again``).
         """
@@ -5286,7 +5293,15 @@ class ToolView:
         ):
             self._go_on_after_live = False
             return False
+        if self.page.handed_to_live is not None:
+            return False
+        # After the read above and never before it: the worker keeps an engage's answer before
+        # it gives the action up, so an engage no longer held has its answer here (FM-310).
+        if self._own_lock_did_not_come():
+            self._go_on_after_live = False
+            return False
         if status.running is not None:
+            self.page.live(False)
             return False
         self._go_on_after_live = False
         _status, timeline, fresh = self._read()
@@ -5299,12 +5314,26 @@ class ToolView:
             return True
         return False
 
+    def _own_lock_did_not_come(self) -> bool:
+        """Whether this view's last *Lock the autofocus* has ended, without a lock, and has not been said yet (D6, #1090).
+
+        Told from ``reached`` and never from the words (FM-155). ``_report_the_lock`` forgets
+        the press when it says how it ended, so it must come after ``_follow_live`` in a tick:
+        before it, no answer would be this view's any more.
+        """
+        asked = self._lock_press
+        if asked is None:
+            return False
+        answer = self.page.engage_answer
+        return answer is not None and answer.number > asked and not answer.reached
+
     def _follow_live_again(self, status: PageStatus, state: ToolState) -> bool:
         """Carry out *Focus {first} again* pressed during Live, at the first tick that finds nothing going (m5 §30.13.8 D89).
 
-        Dropped as ``_follow_live`` drops the one button's press, and when the question is no
-        longer another well's plane (another tab answered or focused again first): the state
-        is read again before the press is carried out (FM-169).
+        It ends Live as ``_follow_live`` does, once Live's worker holds no action. Dropped as
+        there, and when the question is no longer another well's plane (another tab answered or
+        focused again first): the state is read again before the press is carried out (FM-169).
+        A lock that did not come does not drop it: a focus again needs none (D6).
         """
         if (
             status.halted
@@ -5313,7 +5342,10 @@ class ToolView:
         ):
             self._again_after_live = False
             return False
+        if self.page.handed_to_live is not None:
+            return False
         if status.running is not None:
+            self.page.live(False)
             return False
         self._again_after_live = False
         _status, _timeline, fresh = self._read()

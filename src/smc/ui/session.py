@@ -4431,6 +4431,21 @@ class StandSession:
         current = self._current_run
         return current is not None and current[1] is self._live_event
 
+    @property
+    def handed_to_live(self) -> str | None:
+        """The drive action Live's worker holds: the one that waits, else the one that runs (m5 §30.2 D6, #1090).
+
+        ``None`` when it holds none. An action still waiting when Live ends is dropped (m5
+        §6.3), so a view that is about to end Live for the operator reads this first and
+        waits: ending it at once dropped the lock he had just asked for. The one that waits is
+        named first because it is the one an end would drop. Both are read under ``_lock``,
+        where the worker moves an action from one to the other, so an action is never found in
+        neither; no device is called.
+        """
+        with self._lock:
+            waiting = self._drive_waiting
+            return self._drive_running if waiting is None else waiting.name
+
     def frame(self) -> Frame | None:
         """The latest frame, ``None`` before the first; the same for every session.
 

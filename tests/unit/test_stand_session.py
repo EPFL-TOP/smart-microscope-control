@@ -387,6 +387,46 @@ def test_live_hands_frames_and_a_jog_runs_between_two_of_them(
     assert frame.image.ndim == 2
 
 
+def test_handed_to_live_names_the_action_that_waits_then_the_one_that_runs_then_none(
+    session: StandSession, fake_microscope: Microscope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A view that ends Live for the operator reads it first: an action still waiting when Live
+    # ends is dropped (m5 §30.2 D6, #1090).
+    stage = fake_microscope.require(ZStage)
+    move = stage.move_by_um
+    entered = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+    calls: list[None] = []
+
+    def held(*args: Any, **kwargs: Any) -> Any:
+        turn = len(calls)
+        calls.append(None)
+        entered[turn].set()
+        assert release[turn].wait(WAIT_S), "the test never released the move"
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "move_by_um", held)
+    assert session.handed_to_live is None
+    session.live(True)
+    try:
+        assert session.handed_to_live is None
+        session.jog_z(5.0)
+        assert entered[0].wait(WAIT_S), "Live did not take the first jog"
+        assert session.handed_to_live == "z jog"
+        # The one that waits is the one an end of Live would drop: it is named first.
+        session.autofocus(False)
+        assert session.handed_to_live == "autofocus disengage"
+        release[0].set()
+        _frame_after(session, _frame_after(session, 0) + 2)
+        assert session.handed_to_live is None
+    finally:
+        for event in release:
+            event.set()
+        session.live(False)
+    _ended(session)
+    assert session.handed_to_live is None
+
+
 # --- the run document --------------------------------------------------------------------------
 
 
