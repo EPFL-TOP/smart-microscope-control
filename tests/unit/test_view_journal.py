@@ -134,6 +134,17 @@ def test_the_bench_says_it_too_and_a_press_of_its_own_is_a_line(
     page.record_actions()
     bench = PlatePageView(page)
     assert JOURNAL_TOLD in _texts(bench.layout)
+    # Beside the steps' buttons, not in the first step's column: there it pushed the
+    # camera's calibration out of a 620 px window. Shown with the first step only.
+    bench.show_step("stand")
+    assert bench.journal_told.visible
+    assert bench.journal_told not in bench.screens["stand"]
+    bench.show_step("plate")
+    assert not bench.journal_told.visible
+    bench.expert_toggle.value = True
+    assert not bench.journal_told.visible
+    bench.show_step("stand")
+    assert bench.journal_told.visible
 
     bench.preset_name.value = ""
     bench.preset_save_button.clicks += 1

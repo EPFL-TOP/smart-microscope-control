@@ -453,6 +453,11 @@ _WARNING = "#b45309"
 #: ``<pre>`` through a stylesheet. Text, never markup (FM-139).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
 _WRAP_SHEET = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }"
+#: The sentence about the journal is prose in a narrow place: not the panes' monospace.
+_JOURNAL_SHEET = (
+    "pre { white-space: pre-wrap; overflow-wrap: anywhere; "
+    "font-family: sans-serif; margin: 0; }"
+)
 #: A widget's label that is a sentence wraps in the 400 px panel instead of being cut (the browser
 #: session of #501: the offsets field's label ran past the edge at 1280 x 800).
 _LABEL_WRAP_SHEET = "label { white-space: normal; overflow-wrap: anywhere; }"
@@ -2531,12 +2536,26 @@ class PlatePageView:
             self.stop_button,
             sizing_mode="stretch_width",
         )
+        # ADR-0016's sentence, in the same words as on the tool's first screen (m5 §44 D8),
+        # only where the actions are recorded. Beside the steps' buttons and shown with the
+        # first step: in that step's own column it pushed the lines of the camera's
+        # calibration out of a 620 px window (#1077).
+        self.journal_told: Any = None
+        between: Any = pn.Spacer(sizing_mode="stretch_width")
+        if self._journal.on:
+            self.journal_told = TextPane(
+                JOURNAL_TOLD,
+                styles={**_WRAP_STYLES, "font-size": "11px"},
+                stylesheets=[_JOURNAL_SHEET],
+                sizing_mode="stretch_width",
+            )
+            between = pn.Column(self.journal_told, sizing_mode="stretch_width")
         step_bar = pn.Row(
             *(
                 pn.Column(self.step_buttons[step], self.step_summaries[step])
                 for step in STEPS
             ),
-            pn.Spacer(sizing_mode="stretch_width"),
+            between,
             self.expert_toggle,
             sizing_mode="stretch_width",
         )
@@ -2716,12 +2735,6 @@ class PlatePageView:
                 *(sections[name] for name in _SCREEN_TOOLS[step] if name in sections),
                 self.continue_button,
             ]
-        # ADR-0016's sentence, in the same words as on the tool's first screen (m5 §44 D8),
-        # only where the actions are recorded.
-        if self._journal.on:
-            self.screens["stand"].insert(
-                0, _wrapped_text(JOURNAL_TOLD, {"font-size": "12px"})
-            )
         # The expert view keeps the next step, the checklist and every tool section: what
         # the Results screen's rows replace (§17.4.5).
         self.screens["expert"] = [
@@ -2837,6 +2850,8 @@ class PlatePageView:
         # position to the server, and setting 0 after its objects changed scrolls it back.
         self.step_panel.scroll_position = 0
         self._style_steps()
+        if self.journal_told is not None:
+            self.journal_told.visible = screen == "stand"
         if self._journal.on:
             self._journal.shown(Place("bench", screen))
         # The map frames what the screen is about: the plate, or the plan's wells (D16). A well

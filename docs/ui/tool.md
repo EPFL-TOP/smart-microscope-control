@@ -638,8 +638,9 @@ it.
 `smc ui`, and so the double-click of `smc tool`, keeps a **journal** of what is done on the
 pages, to improve the tool ([ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md)): where the
 minutes of a visit went, and which button was pressed how often. The plate screen says so beside
-its button, and the top of the bench's first step does: `smc records the actions made here with
-their times, without your name, to improve the tool. Deleted after 6 months.` Where nothing is
+its button, and the bench does beside the steps' buttons while its first step is shown: `smc
+records the actions made here with their times, without your name, to improve the tool. Deleted
+after 6 months.` Where nothing is
 recorded, neither line is drawn.
 
 **Where.** `<stem>.journal.jsonl` beside the run document, so `run.journal.jsonl` beside
