@@ -569,7 +569,8 @@ def test_a_check_at_another_z_than_the_registration_says_so_before_the_plate_mov
         rf"the walls were imaged at Z {z:.1f} µm, 1186\.6 µm from the "
         rf"{z + side * APART_UM:.1f} µm plate-walls imaged them at under {re.escape(TEN)}, so "
         r"this check cannot tell whether the plate moved: focus on the cells again, then "
-        rf"check again; out of focus it measured {_WELLS_CLAUSE}",
+        r"check again; if the cells were already sharp, the registration was not: "
+        rf"{re.escape(AGAIN)}; it measured {_WELLS_CLAUSE}",
         refused.reason,
     ), refused.reason
     assert "the plate moved since" not in refused.reason
@@ -590,7 +591,7 @@ def test_the_z_refusal_names_the_wells_in_the_verdicts_own_words(
 
     wells = re.search(_WELLS_CLAUSE, verdict.reason)
     assert wells is not None
-    assert raised.value.reason.endswith(f"out of focus it measured {wells[0]}")
+    assert raised.value.reason.endswith(f"{AGAIN}; it measured {wells[0]}")
 
 
 def test_a_check_30_um_from_the_registrations_z_still_says_the_plate_moved(
@@ -645,6 +646,39 @@ def test_only_the_checked_wells_frames_give_the_registrations_z(
     assert [w for w in ("A1", "H12") if w in raised.value.reason] == ["A1", "H12"]
     assert isinstance(raised.value, PlateMovedError)
     assert raised.value.reason.startswith("the plate moved since plate-walls ")
+
+
+def test_a_registration_that_names_a_well_twice_gives_its_last_fit_to_both(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # One record a well (m3 §27.10 D6, #1090). A1's copy, first in the list, has its centre
+    # 300 µm off and its frames at +200 µm; A1's own are at +80 µm and H12's at the check's Z.
+    # The eight frames of the last fits have their median at +40 µm: the plate moved. With the
+    # copy's four counted too it was +80 µm, another Z, while the centre was the last fit's.
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    rig = _rig(stands)
+    z = _check_z(rig)
+    above = {"A1": 80.0, "H12": 0.0, "A12": 0.0}
+    set_registration_frame_z(run_doc, lambda well, n: z + above[well])
+    record = RunDocument.load(run_doc).stages["plate-walls"].model_dump(mode="json")
+    wells = record["result"]["walls"]["wells"]
+    [a1] = [well for well in wells if well["well"] == "A1"]
+    x_um, y_um = a1["center_xy_um"]
+    copy = {
+        **a1,
+        "center_xy_um": [x_um - 300.0, y_um],
+        "walls": [{**frame, "z_um": z + 200.0} for frame in a1["walls"]],
+    }
+    record["result"]["walls"]["wells"] = [copy, *wells]
+    write_stage(run_doc, StageRecord.model_validate(record))
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc)
+
+    assert isinstance(raised.value, PlateMovedError), raised.value.reason
+    match = re.search(r"A1 lies (\d+\.\d) µm from its registered", raised.value.reason)
+    assert match is not None, raised.value.reason
+    assert float(match[1]) == pytest.approx(50.0, abs=0.2)
 
 
 def test_a_check_that_passes_at_another_z_says_nothing_of_z(
