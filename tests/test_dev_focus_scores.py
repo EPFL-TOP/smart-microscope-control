@@ -106,13 +106,22 @@ def test_a_stack_the_tool_kept_is_scored_and_peaks_near_the_sharp_plane(
 
 
 def test_the_best_frame_is_not_a_plane_of_the_stack(
-    fs: ModuleType, stack: Path
+    fs: ModuleType, stack: Path, tmp_path: Path
 ) -> None:
-    planes, why = fs.read_stack(stack)
+    """A stack from before #1062 holds a ``best.tif``, a frame of its own with its own Z."""
+    older = tmp_path / "older"
+    shutil.copytree(stack, older)
+    tifffile.imwrite(
+        older / "best.tif",
+        tifffile.imread(older / "003.tif"),
+        metadata={"z_um": 1.5},
+    )
+
+    planes, why = fs.read_stack(older)
 
     assert why == ""
     assert len(planes) == 11
-    assert (stack / "best.tif").is_file()
+    assert 1.5 not in [plane.z_um for plane in planes]
 
 
 def test_a_folder_of_two_frames_is_skipped_and_nothing_scored_is_exit_1(

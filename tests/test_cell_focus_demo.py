@@ -301,11 +301,12 @@ def test_a_sweep_from_10_um_finds_the_sharp_plane_within_one_step(
     assert abs(sweep.best_z_um) <= 5.0
     assert result.z_um == pytest.approx(sweep.best_z_um, abs=1.25)
     assert z.position_um() == result.z_um
-    # The stack is kept, one frame per plane in the sweep's order, and the best.
+    # The stack is kept, one frame per plane in the sweep's order, and the best
+    # is one of them: no frame of its own (§21.13 D26).
     assert result.folder.startswith("cell-focus/")
     assert result.files == tuple(f"{result.folder}/{k:03d}.tif" for k in range(11))
-    assert result.best_file == f"{result.folder}/best.tif"
-    assert len(_tiffs(run_doc)) == 12
+    assert result.best_file in result.files
+    assert len(_tiffs(run_doc)) == 11
     for k, (relative, readback, score) in enumerate(
         zip(result.files, sweep.z_um, sweep.scores, strict=True)
     ):
@@ -315,7 +316,7 @@ def test_a_sweep_from_10_um_finds_the_sharp_plane_within_one_step(
         assert meta["score"] == score
         assert meta["score_name"] == "brenner"
     best = _meta(run_doc.parent / result.best_file)
-    assert best["z_command_um"] == sweep.best_z_um
+    assert best["z_um"] == pytest.approx(sweep.best_z_um, abs=2.5)
     # The demo's autofocus is off at open: not used, not touched.
     assert result.autofocus == "off"
     assert result.pfs_offset is None
@@ -676,7 +677,7 @@ def test_a_halt_during_the_sweep_is_not_a_plugin_error(
     assert RunDocument.load(run_doc).stages[NAME].status is StageStatus.failed
 
 
-def test_a_readback_off_its_command_fails_the_sweep(
+def test_a_readback_off_its_command_leaves_its_plane_out(
     open_stand: Callable[..., Microscope], run_doc: Path
 ) -> None:
     stand = open_stand()
@@ -686,17 +687,42 @@ def test_a_readback_off_its_command_fails_the_sweep(
     z.reread_off_um[4] = 0.3
     stand.override(ZStage, z)
 
-    reason = _refused(stand, run_doc, range_um=5.0)
+    result = _result(_run(stand, run_doc, range_um=5.0))
 
+    # That plane is left out and the sweep goes on (§21.13 D28).
+    assert result.sweep.left_out_um == (z.moves[3],)
+    assert len(result.files) == 10
+    assert f"{result.folder}/003.tif" not in result.files
+    assert len(_tiffs(run_doc)) == 10
+
+
+def test_a_miss_then_a_relock_that_does_not_lock_says_both(
+    open_stand: Callable[..., Microscope], run_doc: Path
+) -> None:
+    # Not on the rig of the landing tests: there an engage that does not lock waits 5 s.
+    stand = open_stand()
+    af = _Autofocus(engaged=True, locked=True)
+    af.engage_result = False
+    stand.override(Autofocus, af)
+    z = _Z(stand.require(ZStage), af)
+    # The 11 planes are moves 1 to 11; the 12th goes back to the centre for the lock.
+    z.off_um[12] = 0.3
+    z.reread_off_um[12] = 0.3
+    stand.override(ZStage, z)
+
+    result = _result(_run(stand, run_doc, range_um=5.0))
+
+    assert len(z.moves) == 12
+    assert z.moves[11] == result.sweep.centre_um
+    assert result.relocked is False
+    assert len(result.assumed) == 2
+    assert result.assumed[0] == "the autofocus did not lock again: it is off"
     assert re.fullmatch(
-        r"the focus sweep ended at plane 4 of 11 \(FocusDriveOffTarget: Z read "
-        r"-?\d+\.\d\d µm after a move to -?\d+\.\d\d µm and -?\d+\.\d\d µm "
-        r"0\.3 s later, more than 0\.25 µm away\); "
-        r"the 3 frames taken are kept in cell-focus/[0-9a-f]{12}/; Z was left where "
-        r"it stopped",
-        reason,
-    ), reason
-    assert len(_tiffs(run_doc)) == 3
+        r"check Z before imaging: it did not read the centre after the sweep \(Z read "
+        r"-?\d+\.\d\d µm after a move to -?\d+\.\d\d µm and -?\d+\.\d\d µm 0\.3 s "
+        r"later, more than 0\.25 µm away\)",
+        result.assumed[1],
+    ), result.assumed
 
 
 def test_a_readback_off_once_is_read_again_and_the_sweep_goes_on(
@@ -712,7 +738,7 @@ def test_a_readback_off_once_is_read_again_and_the_sweep_goes_on(
     result = _result(_run(stand, run_doc, range_um=5.0))
 
     assert len(result.files) == 11
-    assert len(_tiffs(run_doc)) == 12
+    assert len(_tiffs(run_doc)) == 11
     # The fourth plane's readback is the second read: the inner drive's position,
     # not the first read, which was 0.3 µm off.
     assert result.sweep.z_um[3] == pytest.approx(z.moves[3], abs=0.05)
@@ -931,9 +957,9 @@ def test_a_sweep_without_a_peak_moves_back_to_the_centre(
 
 
 def _longest_write_chars(run_doc: Path) -> int:
-    """The longest path the tool writes, as Windows counts it: ``best.tif``'s temporary file."""
-    best = run_doc.parent / "cell-focus" / ("0" * 12) / "best.tif"
-    return len(str(temporary_path(best)))
+    """The longest path the tool writes, as Windows counts it: a frame's temporary file."""
+    frame = run_doc.parent / "cell-focus" / ("0" * 12) / "000.tif"
+    return len(str(temporary_path(frame)))
 
 
 def test_a_frame_path_too_long_for_windows_is_refused_before_any_move(

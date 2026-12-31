@@ -14,6 +14,14 @@ kept as a TIFF with its Z, so a run at a stand is a stack that
   read back, and locked again at the end only when the run ends normally and
   ``relock`` asks for it. An autofocus that holds focus one shot at a time is
   never used; a periodic mode another program left on is said in ``assumed``.
+* **A late Z read does not lose the sweep** (m3 §21.13, #1062; the Ti2-E's
+  8 µm reads, #838). A plane still off its target after its second read is left
+  out and counted (``FocusSweep.left_out_um``), and the run ends only when too
+  few landed or two are missing where the peak is made. The best frame is the
+  sweep's own, so no move is made for a picture. The one move after the sweep
+  goes where the run leaves Z (the centre when the lock comes back, so that
+  the engage starts where it held, else the best plane), and a miss on it is a
+  WARNING, with ``check Z before imaging`` unless the lock then came.
 * **A failure keeps the frames** (each is written as it is taken) and says
   where the sweep ended, whether the autofocus was left off, and that Z was
   left where it stopped. Nothing moves to put something back (FM-88), and a
@@ -28,7 +36,6 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-import numpy as np
 import numpy.typing as npt
 import tifffile
 from pydantic import Field, model_validator
@@ -51,11 +58,14 @@ from smc.plugins.cell_focus.algorithm import (
     MAX_RANGE_UM,
     MAX_STEP_UM,
     MIN_STEP_UM,
+    Peak,
     ScoreName,
     find_peak,
+    not_bracketed,
     plan_planes,
     score_frame,
     sweep_size_problem,
+    too_few_landed,
 )
 from smc.plugins.cell_focus.loop import (
     AutofocusStillOn,
@@ -82,7 +92,6 @@ __all__ = ["FocusOnCellsParams", "FocusOnCellsPlugin"]
 
 _NAME = "focus-on-cells"
 _LOG = logging.getLogger(f"smc.plugins.{_NAME}")
-_BEST = "best.tif"
 #: Logged whenever a run that switched the autofocus off ends early: nothing
 #: locks it again or moves Z back (FM-88), so the operator is told.
 _LEFT_OFF_WARNING = (
@@ -149,7 +158,7 @@ class FocusOnCellsParams(PluginParams):
 
 
 class FocusOnCellsPlugin:
-    """Sweeps Z around where the stage is, keeps every frame, and moves to the sharpest plane."""
+    """Sweeps Z around where the stage is, keeps every frame, and finds the sharpest plane."""
 
     name = _NAME
     summary = (
@@ -169,15 +178,17 @@ class FocusOnCellsPlugin:
         params: FocusOnCellsParams,
         ctx: RunContext,
     ) -> CellFocusResult:
-        """Check, sweep, move to the best plane (or back to the centre), and lock again.
+        """Check, sweep, go where the run leaves Z, and lock again.
 
         Raises:
             PluginRunError: A check refused it (nothing moved, nothing written):
                 an autofocus on and not locked, no Z soft limits, a range above
                 the Z jog limit, a plane outside the limits, a frame path too
-                long for Windows. Or the sweep, or a move after it, failed: the
-                frames taken are kept, Z is where it stopped and the autofocus
-                is left off. Or a frame could not be written.
+                long for Windows. Or the sweep, or the move after it, failed, or
+                too few planes landed or the peak is not bracketed (m3 §21.13
+                D28): the frames taken are kept, Z is where it stopped and the
+                autofocus is left off. Or a frame could not be written. A Z read
+                off its target on the move after the sweep is not one of them.
             MicroscopeHaltedError, MotionStoppedError: The stand was stopped;
                 Z is where it is.
             StopRequested: The operator stopped it; Z is where it is.
@@ -206,7 +217,7 @@ class FocusOnCellsPlugin:
         token = new_token()
         folder = f"cell-focus/{token}"
         relatives = [f"{folder}/{k:03d}.tif" for k in range(n)]
-        targets = _resolve(ctx, [*relatives, f"{folder}/{_BEST}"])
+        targets = _resolve(ctx, relatives)
         objective = turret.current() if turret is not None else None
         here = xy.position_um() if xy is not None else None
         assumed: list[str] = []
@@ -268,10 +279,26 @@ class FocusOnCellsPlugin:
             written.append(relatives[k])
             ctx.progress(k + 1, n, f"plane {k + 1} of {n}")
 
+        left_out: list[float] = []
+
+        def on_off_target(k: int, target_um: float, reason: str) -> None:
+            # A plane that took no frame reports no progress: the next one does (D28).
+            left_out.append(target_um)
+            _LOG.warning(
+                "focus-on-cells: the plane at %.2f µm of the sweep is left out: %s",
+                target_um,
+                reason,
+            )
+
         switched_off = False
         step = "the switch-off of the autofocus"
         error: str | None = None
         unwritten: str | None = None
+        ended: str | None = None
+        peak: Peak | None = None
+        missed: str | None = None
+        # Where Z goes after the sweep, as the texts name it (D27).
+        place = "the centre"
         try:
             if used and af is not None:
                 switch_off_for_sweep(af)
@@ -286,29 +313,38 @@ class FocusOnCellsPlugin:
                 raise_if_stopped=raise_if_stopped,
                 wait_s=ctx.wait_s,
                 on_plane=on_plane,
+                on_off_target=on_off_target,
             )
-            peak = find_peak(readbacks, scores)
-            best_file: str | None = None
-            if peak.z_um is not None:
-                step = "the move to the best plane"
-                landed = move_checked(z, peak.z_um, tolerance_um, wait_s=ctx.wait_s)
-                step = "the snap at the best plane"
-                frame = np.asarray(camera.snap())
-                _write(
-                    targets[n],
-                    f"{folder}/{_BEST}",
-                    frame,
-                    {
-                        "z_um": landed,
-                        "z_command_um": peak.z_um,
-                        "score": score_frame(frame, params.score),
-                        "score_name": params.score,
-                    },
-                )
-                best_file = f"{folder}/{_BEST}"
-            else:
+            ended = too_few_landed(len(readbacks), n)
+            if ended is None:
+                peak = find_peak(readbacks, scores)
+                ended = not_bracketed(readbacks, left_out, peak)
+            if ended is None and peak is not None:
+                # One move, to where the run leaves Z, and never for a picture (D26,
+                # D27): a lock that comes back starts from the plane it held, so only
+                # a peak with no lock after it is moved to.
+                target = centre
                 step = "the move back to the centre"
-                move_checked(z, centre, tolerance_um, wait_s=ctx.wait_s)
+                if peak.z_um is not None and not (used and params.relock):
+                    target = peak.z_um
+                    step = "the move to the best plane"
+                    place = "the best plane"
+                # A STOP pressed during the sweep's last plane is seen before Z moves
+                # again (the context's, not the local wrapper, which counts planes).
+                ctx.raise_if_stopped()
+                try:
+                    move_checked(z, target, tolerance_um, wait_s=ctx.wait_s)
+                except FocusDriveOffTarget as exc:
+                    lines = str(exc).splitlines()
+                    missed = lines[0] if lines else ""
+                if missed is not None:
+                    _LOG.warning(
+                        "focus-on-cells: Z did not read %s after the sweep (%s)",
+                        place,
+                        missed,
+                    )
+                    # And before anything is locked: a STOP during a move that missed.
+                    ctx.raise_if_stopped()
         except (MicroscopeHaltedError, MotionStoppedError, StopRequested):
             # A halt or a stop is not a failure (FM-64), and nothing is put
             # back after it (FM-88): what was left is said, then it passes.
@@ -333,8 +369,17 @@ class FocusOnCellsPlugin:
                 _NAME,
                 f"{unwritten}; the autofocus was left off; Z was left where it stopped",
             )
-        if error is not None:
-            where = step or f"plane {plane_no} of {n}"
+        if ended is not None or error is not None:
+            if ended is not None:
+                what = f"the focus sweep ended ({ended})"
+            else:
+                where = step or f"plane {plane_no} of {n}"
+                found = (
+                    ""
+                    if peak is None or peak.z_um is None
+                    else f"; the sweep had found its peak at {peak.z_um:.2f} µm"
+                )
+                what = f"the focus sweep ended at {where} ({error}){found}"
             left_off = "; the autofocus was left off" if switched_off else ""
             if switched_off:
                 _LOG.warning(
@@ -342,13 +387,13 @@ class FocusOnCellsPlugin:
                 )
             raise PluginRunError(
                 _NAME,
-                f"the focus sweep ended at {where} ({error}); the {len(written)} "
-                f"frames taken are kept in {folder}/{left_off}; Z was left where "
-                "it stopped",
+                f"{what}; the {len(written)} frames taken are kept in {folder}/"
+                f"{left_off}; Z was left where it stopped",
             )
+        if peak is None:  # unreachable: every path without a peak raised above
+            raise PluginRunError(_NAME, "the focus sweep ended with no outcome")
 
         relocked: bool | None = None
-        at = "at the best plane" if peak.z_um is not None else "at the centre"
         if used and af is not None:
             if params.relock:
                 relocked, why = _relock(af)
@@ -361,7 +406,16 @@ class FocusOnCellsPlugin:
                     _LOG.warning("%s", line)
                     assumed.append(line)
             else:
-                assumed.append(f"the autofocus was left off, {at}")
+                # Where Z is, unless it was not read there.
+                at = "" if missed is not None else f", at {place}"
+                assumed.append(f"the autofocus was left off{at}")
+        # A lock that came drives Z itself: then nothing of Z is in doubt. What is
+        # asked comes first: the strip and a chain's line cut a line's end (FM-205).
+        if missed is not None and relocked is not True:
+            assumed.append(
+                f"check Z before imaging: it did not read {place} after the sweep "
+                f"({missed})"
+            )
 
         if periodic is not False:
             # One that read on is read again: the line says what the stand says
@@ -383,9 +437,12 @@ class FocusOnCellsPlugin:
                 scores=scores,
                 outcome=peak.outcome,
                 best_z_um=peak.z_um,
+                left_out_um=tuple(left_out),
             ),
             files=tuple(written),
-            best_file=best_file,
+            # The sweep's own frame of its best plane, by its place among those that
+            # landed: a plane left out leaves a gap in the files' numbers (D26, D28).
+            best_file=None if peak.z_um is None else written[peak.best_index],
             z_um=z.position_um(),
             relocked=relocked,
             assumed=tuple(assumed),
