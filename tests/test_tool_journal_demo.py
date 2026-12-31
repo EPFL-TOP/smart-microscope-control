@@ -8,6 +8,7 @@ call of the view's method would leave the line with no page.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -153,8 +154,14 @@ def test_the_walk_to_the_list_is_told_by_its_journal(
     assert [s for s in shown if s != "going"][-3:] == ["fields", "choice", "done"]
 
 
+# The one measured value an event's text holds: how long its run took (``Go to done in 0.1 s``).
+_TOOK = re.compile(r"(?<=\bdone in )\d+\.\d(?= s\b)")
+
+
 def _plain(value: Any) -> Any:
     """A run document without what two identical runs write differently: times, attempts, tokens, durations."""
+    if isinstance(value, str):
+        return _TOOK.sub("<measured>", value)
     if isinstance(value, dict):
         return {
             key: _plain(item)
