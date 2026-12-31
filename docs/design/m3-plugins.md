@@ -9002,8 +9002,8 @@ and its callers catch both by name.
   raises `FocusDriveOffTarget` is neither snapped nor scored:
   `on_off_target(k, plane, <the error's text>)` runs and the sweep goes on,
   and the readbacks and scores returned are those of the planes that
-  landed. Without it (`None`, the scan and the tool), that error passes as
-  before.
+  landed. `well-planes` and the tool (§21.13) pass it. Without it (`None`, the
+  scan), that error passes as before.
 - **`move_checked`**: `move_to_um(target, keep_autofocus=False)`; a readback
   with `abs(readback - target) <= tolerance` is returned, with no wait and
   no second read. Otherwise (#622, FM-188) it calls `wait_s(REREAD_WAIT_S)`,
@@ -9055,8 +9055,10 @@ class CellFocusResult(PluginResult):
     autofocus: Literal["locked", "off", "none"]  # at the start
     pfs_offset: float | None  # the lock's offset, when it was used
     sweep: FocusSweep
-    files: tuple[str, ...]  # one per plane, in the sweep's order
-    best_file: str | None  # the frame at the best plane, None without one
+    files: tuple[str, ...]  # one per plane that landed, in the sweep's order
+    # the one of `files` at the best plane, None without a peak (§21.13 D26);
+    # a record from before #1062 names a `best.tif` that is not in `files`
+    best_file: str | None
     z_um: float  # Z read at the end
     relocked: bool | None  # None when the autofocus was not used
 ```
@@ -9193,14 +9195,16 @@ Windows `MAX_PATH` check of §8 on the longest one.
 **The run**: `switch_off_for_sweep` when used; the sweep, each frame
 written by `on_plane` with `write_atomically` as a TIFF in its own dtype,
 `<k:03d>.tif` (k from 0), with `{"z_um", "z_command_um", "score",
-"score_name"}` as tifffile's JSON metadata (§8's encoding); then
-`find_peak`. With a peak: `move_checked` to it, a snap written as
-`best.tif` and scored. Without one: `move_checked` back to the centre, no
-best frame. Then, when used and `relock`: `engage()`; `relocked` is its
-return value, and `False` adds `the autofocus did not lock again: it is
-off` to `assumed` with a WARNING. Used and not `relock`: `assumed` gains
-`the autofocus was left off, at the best plane` (or `at the centre`).
-`z_um` is read last.
+"score_name"}` as tifffile's JSON metadata (§8's encoding), a plane off its
+target left out (§21.13 D28); then `find_peak`. `best_file` is the sweep's own
+frame of the best plane, with no snap of its own (§21.13 D26). Then one
+`move_checked`: to the best plane when there is a peak and no lock follows,
+else back to the centre; a miss on it is a WARNING (§21.13 D27). Then, when
+used and `relock`: `engage()`; `relocked` is its return value, and `False`
+adds `the autofocus did not lock again: it is off` to `assumed` with a
+WARNING. Used and not `relock`: `assumed` gains `the autofocus was left off,
+at the best plane` (or `at the centre`; neither after a miss). `z_um` is read
+last.
 
 **Errors**: a failure during the sweep or the moves (`HardwareError`,
 `FocusDriveOffTarget`, `AutofocusStillOn`) is a `PluginRunError`, raised
@@ -9208,8 +9212,9 @@ outside the handler (FM-98): `the focus sweep ended at plane <k> of <n>
 (<Type>: <message>); the <m> frames taken are kept in
 cell-focus/<token>/[; the autofocus was left off]; Z was left where it
 stopped`, with `k` counted from 1 and `m` the frames written. A failure
-after the sweep (the move to the best plane, its snap) names that step
-instead of a plane.
+after the sweep (the move to the best plane or back to the centre) names that
+step instead of a plane, and the peak the sweep had found (§21.13 D29). A
+`FocusDriveOffTarget` ends the run only through §21.13 D28's two rules.
 An `OSError` writing a frame is §8's `AtomicWriteError` text. Halt, stop
 and `StopRequested` pass. No checkpoint: a run is one sweep, and
 `--resume` starts again.
@@ -9225,7 +9230,8 @@ empty, `best_file` and `relocked` are `None`, and `assumed` gains `dry run:
 
 `python scripts/dev/focus_scores.py <folder>... [--csv out.csv] [--plot
 dir]`. Each folder is one stack: the TIFFs in it whose JSON metadata has
-`z_um` (the tool's frames; `best.tif` is left out). For each stack it
+`z_um` (the tool's frames; the `best.tif` that a stack from before #1062
+holds is left out). For each stack it
 prints one row per plane (Z, the four scores) and, per score, the outcome
 and the refined Z of `find_peak`, then its prominence against
 `NOISE_FACTOR` (#622). `--csv` writes every row with its
@@ -10376,6 +10382,110 @@ FM-205, FM-207, FM-215.
 **Not verified (for the owner)**: at the Ti2-E, on a sparse well at the 40×:
 the question, the operator's focus there, the well's frames in focus, and
 its anchor against the start anchor.
+
+### 21.13 A late Z read in the tool's sweep (#1062)
+
+Fixed by #1062's plan (design session, 2026-12-31). `well-planes` was cured of
+the same defect by #1044 (m5 §30.13.7, D80 to D84); D84 left the tool for this.
+
+**What is known** (`main` `ddca59ca`, measured on the `FakeCore` rig of
+`tests/unit/test_well_planes_seen.py`: the stage and the lock in B3, the lock's
+plane at 0 µm, the cells at +15 µm, `range_um=30`, `step_um=2`, 31 planes):
+
+- **The move after the sweep loses it.** A Z read 8 µm off twice on the 32nd Z
+  set: `the focus sweep ended at the move to the best plane (FocusDriveOffTarget:
+  Z read 23.00 µm after a move to 15.00 µm and 23.00 µm 0 s later, more than 0.50
+  µm away); the 31 frames taken are kept in ...` (the probe's second read waits
+  0 s, not 0.3), and no result, with `relock` or without it.
+- **With `relock`, that move serves `best.tif` only**: the engage takes Z back
+  to the lock's plane (0.00 µm read at the end). **Without a lock after it**
+  (`relock=false`, the autofocus off, a stand with none), it is where the run
+  leaves Z: the tool's purpose, not a picture.
+- **One late read on a plane ends the sweep**: at the 23rd plane, 22 frames and
+  no result. At the Ti2-E 19 of 163 end reads were off at session 8 (#838) and
+  none was seen at session 9; `well-planes` met one in both of its attempts in C3
+  at session 10 (#1049). The default sweep makes 21 moves.
+
+**Decisions:**
+
+- **D26. `best_file` is the sweep's own frame of its best plane**,
+  `files[Peak.best_index]`, for a peak; `None` without one, as before. No
+  `best.tif`, no snap after the sweep. The refined plane lies within half a step
+  of that frame's, and its metadata has the Z it was read at.
+  - Not chosen: *keep the snap and make its miss a WARNING*. The picture would
+    then be missing, or be of a plane nobody knows, exactly when Z is in doubt.
+- **D27. One move after the sweep, to where the run leaves Z, and a miss on it
+  is a WARNING.** To the **centre** when the lock comes back (used and `relock`),
+  so that the engage starts from the plane it held (D81's reason), and when there
+  is no peak; to the **best plane** when there is a peak and no lock follows. A
+  STOP pressed during the last plane is seen before that move, and again after a
+  miss, before anything is locked. On a `FocusDriveOffTarget` the run goes on, to
+  its relock when it has one, and the result is written with its sweep:
+  - the WARNING: `focus-on-cells: Z did not read <the best plane|the centre>
+    after the sweep (<the two reads>)`;
+  - unless the relock then locked (`relocked is True`: the lock drives Z itself),
+    `assumed` gains `check Z before imaging: it did not read <the best plane|the
+    centre> after the sweep (<the two reads>)`, what is asked first (FM-205);
+  - `the autofocus was left off` then names no place: Z was not read there.
+- **D28. A plane off its target is left out, as in `well-planes`** (D82):
+  `sweep(..., on_off_target=...)`, a WARNING a plane, the targets in
+  `FocusSweep.left_out_um`. The run ends only by D82's two rules, `only <landed>
+  of <planned> planes of the sweep landed on their target, fewer than 9` and `<n>
+  planes next to the peak at <z> µm did not land (<targets> µm): the peak is not
+  bracketed`, as `the focus sweep ended (<rule>); the <m> frames taken are kept
+  in cell-focus/<token>/[; the autofocus was left off]; Z was left where it
+  stopped`. `files` stays one per plane of `sweep.z_um`, since both hold the
+  planes that landed, and `CellFocusResult`'s validator does not change; a file
+  keeps its plane's number in the plan, so a plane left out is a gap in the names.
+    A sweep planned with 9 planes has none to spare: one left out still ends it.
+  - Not chosen: *end at the first miss, as the scan does*. The scan loses one
+    field of many and goes on (D84); the tool is one sweep with no checkpoint, so
+    its operator would start again, against the same drive.
+- **D29. An error of the drive on that move still ends the run** (a
+  `HardwareError`: a limit, a fault), and its text keeps the peak: `the focus
+  sweep ended at the move <to the best plane|back to the centre> (<Type>:
+  <message>); the sweep had found its peak at <z> µm; the <m> frames ...`. The
+  curve is in the frames kept, each with its Z and its score.
+
+**D82's rules are the sweep's, not a well's**, and move with their text to
+`smc/plugins/cell_focus/algorithm.py`, where both tools read them;
+`well-planes`' behaviour and words do not change:
+
+```python
+# smc/plugins/cell_focus/algorithm.py (pure), from smc/plugins/well_planes/algorithm.py
+LEFT_OUT_NEAR_PEAK = 1
+
+
+def too_few_landed(landed: int, planned: int) -> str | None: ...
+
+
+def left_out_near_peak(
+    landed_z_um: Sequence[float], left_out_um: Sequence[float], best_index: int
+) -> tuple[float, ...]: ...
+
+
+# new: D82's third step whole, None unless the outcome is a peak with more than
+# LEFT_OUT_NEAR_PEAK planes left out around it
+def not_bracketed(
+    landed_z_um: Sequence[float], left_out_um: Sequence[float], peak: Peak
+) -> str | None: ...
+```
+
+**Tests**: `tests/unit/test_cell_focus_landings.py` (new), on that rig, with
+`make_landings_off("Z", 8.0, reads=2, sets=...)` set after the snap before the
+move it names (m5 §30.13.7): a miss on the move after the sweep, with the relock,
+without it and with a relock that does not lock; on a plane far from the peak,
+next to it, on two next to it, on every plane; a STOP in the last plane; a drive
+error on the move. The pure rules on numbers, in
+`tests/unit/test_cell_focus_algorithm.py`.
+
+**Failure modes**: FM-64, FM-88, FM-98, FM-104, FM-107 (`left_out_um` left out
+when empty; a record that names `best.tif` still reads), FM-167, FM-188, FM-205,
+FM-268, FM-355 (its open line).
+
+**Not done here**: the scan's `cell_focus` (D84); how long a late read takes
+(#838's protocol); a stack with a gap said by `focus_scores.py`, which scores the
+planes it finds and prints each one's Z.
 
 ## 22. The lab's own plate definitions (#400)
 

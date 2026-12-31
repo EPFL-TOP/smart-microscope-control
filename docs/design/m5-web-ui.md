@@ -13498,7 +13498,7 @@ after a sweep that had found it, and the run went on with one well.
 - **D82. A plane off its target is left out, and the sweep ends only when too few are left where the peak is
   made.** `well-planes` passes `sweep(..., on_off_target=...)` (m3 §21.4): a plane whose readback, read again
   once, is still off its target is neither snapped nor scored, its target is kept as left out with a WARNING, and
-  the sweep goes on. After it, in this order (`well_planes/algorithm.py`, pure):
+  the sweep goes on. After it, in this order (`cell_focus/algorithm.py` since #1062, pure):
   1. `too_few_landed(landed, planned)`: fewer than `MIN_PLANES` (9) planes landed ends the well (`find_peak`
      needs them to read its noise): `only {landed} of {planned} planes of the sweep landed on their target, fewer
      than 9`.
@@ -13523,12 +13523,13 @@ after a sweep that had found it, and the run went on with one well.
   peak at {z} µm)` (`, peak at ...` only with one). An `AutofocusStillOn` from the switch-off read nothing and
   saves nothing new. The next save replaces the checkpoint whole (FM-70): a resume that measures the well again
   keeps no `failed_sweep`, and the stage record of the failed attempt is where the curve is read.
-- **D84. `focus-on-cells` and the scan's `cell_focus` do not follow here.** `sweep`'s `on_off_target` defaults to
+- **D84. `focus-on-cells` and the scan's `cell_focus` do not follow here** (`focus-on-cells` does since #1062:
+  m3 §21.13). `sweep`'s `on_off_target` defaults to
   `None`, which raises as before, so both keep their behaviour and their records: `FocusSweep.left_out_um` is
   left out of a dump when empty, and a scan's `FieldFocus` is written as before (FM-107). The scan loses one
   field to a failed sweep, recorded, and goes on (m3 §21.6): the scan's grain of "one late read costs one plane",
   and its move after the sweep is to the frame's own Z, the measurement itself. `focus-on-cells` has the same
-  picture move (to the best plane for `best.tif`, then the relock): #1062, after this.
+  picture move (to the best plane for `best.tif`, then the relock): #1062, m3 §21.13.
 
 **Interface:**
 
@@ -13573,7 +13574,7 @@ failed_sweep: SweepSoFar | None = None
 ```
 
 ```python
-# smc/plugins/well_planes/algorithm.py (pure)
+# smc/plugins/well_planes/algorithm.py (pure); in smc/plugins/cell_focus/algorithm.py since #1062 (m3 §21.13)
 LEFT_OUT_NEAR_PEAK: Final = 1
 
 
