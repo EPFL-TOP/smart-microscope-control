@@ -2336,7 +2336,11 @@ def test_go_on_at_a_lock_from_the_floor_is_refused_and_the_knob_lets_it_through(
     recipe = _focus_question()
     page, core = _ti2e_at_the_question(make_page, recipe)
     autofocus = page.session._stand().require(Autofocus)
+    # An offset at its floor with nothing locked is no lock at the floor: the question of
+    # another well would refuse *go on* for a lock that is not there.
+    assert page.session._autofocus_lock() == (False, False)
     assert autofocus.engage() is True
+    assert page.session._autofocus_lock() == (True, True)
     assert core.getPosition("Z") == pytest.approx(FLOOR_PLANE_UM)
     before = run_doc.read_bytes()
     core.log.clear()

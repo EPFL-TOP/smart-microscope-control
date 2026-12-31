@@ -3513,6 +3513,66 @@ def test_go_on_behind_a_lock_that_did_not_come_is_dropped_and_live_stays_on(
     assert lock_page.is_live
 
 
+@pytest.mark.parametrize(
+    "ends", ["between the two reads", "after the press was looked at"]
+)
+def test_a_lock_that_fails_in_the_middle_of_a_tick_drops_go_on_too(
+    lock_page: PlatePage, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    # The engage ends on Live's thread, at any point of a tick. Between the read of what Live
+    # holds and the read of the answer, Live was ended; after both, the line was said, the press
+    # of the lock forgotten and the recipe run by the next tick, with no lock (#1090's review).
+    view = at_the_lock(lock_page, refused=1)
+    entered, release = held_engage(lock_page, monkeypatch)
+    runs = spy_run_recipe(lock_page, monkeypatch)
+    before = events(lock_page)
+    view.live_button.clicks += 1
+    view.lock_button.clicks += 1
+
+    def end_the_engage() -> None:
+        release.set()
+        deadline = time.monotonic() + WAIT_S
+        while (
+            lock_page.session.engage_answer is None
+            or lock_page.session.handed_to_live is not None
+        ):
+            assert time.monotonic() < deadline, "the engage did not end"
+            time.sleep(0.01)
+
+    try:
+        assert entered.wait(WAIT_S), "Live did not take the engage"
+        view.button.clicks += 1
+        with monkeypatch.context() as patch:
+            if ends == "between the two reads":
+
+                def held_then_free(page: PlatePage) -> str | None:
+                    end_the_engage()
+                    return page.session.handed_to_live
+
+                patch.setattr(PlatePage, "handed_to_live", property(held_then_free))
+            else:
+                follow = view._follow_mark_line
+
+                def then_ends(*args: Any) -> None:
+                    end_the_engage()
+                    follow(*args)
+
+                patch.setattr(view, "_follow_mark_line", then_ends)
+            view.tick()
+    finally:
+        release.set()
+    for _ in range(5):
+        view.tick()
+
+    assert view.message.object == NOT_LOCKED
+    assert runs == []
+    assert events(lock_page) == before
+    assert lock_page.is_live
+    event = lock_page.session._live_event
+    assert event is not None
+    assert not event.is_set()
+
+
 def test_focus_again_pressed_right_after_the_lock_waits_and_a_failed_lock_does_not_drop_it(
     lock_page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3581,6 +3641,45 @@ def test_a_stop_while_a_press_waits_for_the_lock_drops_it(
     assert runs == []
     assert again == []
     assert events(lock_page) == before
+
+
+def test_a_stop_while_go_on_waits_for_a_jog_drops_it(
+    lock_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Behind a lock the STOP fails the engage, which drops the press by itself: behind a jog only
+    # the halt does.
+    view = at_the_lock(lock_page)
+    stage = lock_page.session._stand().require(ZStage)
+    move = stage.move_by_um
+    entered, release = threading.Event(), threading.Event()
+
+    def held(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(WAIT_S), "the test never released the jog"
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(stage, "move_by_um", held)
+    runs = spy_run_recipe(lock_page, monkeypatch)
+    before = events(lock_page)
+    view.live_button.clicks += 1
+    view.z_buttons[1.0].clicks += 1
+    try:
+        assert entered.wait(WAIT_S), "Live did not take the jog"
+        view.button.clicks += 1
+        event = lock_page.session._live_event
+        assert event is not None
+        assert not event.is_set(), "Live was told to end over the jog"
+        assert view.note.object == ENDING_LIVE
+        lock_page.stop()
+    finally:
+        release.set()
+    settle(lock_page)
+    for _ in range(5):
+        view.tick()
+
+    assert runs == []
+    assert events(lock_page) == before
+    assert ENDING_LIVE not in view.note.object
 
 
 def test_a_dry_runs_lock_says_nothing(dry_page: PlatePage) -> None:

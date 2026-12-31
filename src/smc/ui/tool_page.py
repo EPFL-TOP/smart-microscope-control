@@ -5295,8 +5295,9 @@ class ToolView:
             return False
         if self.page.handed_to_live is not None:
             return False
-        # After the read above and never before it: the worker keeps an engage's answer before
-        # it gives the action up, so an engage no longer held has its answer here (FM-310).
+        # After the read above and never before it: while Live goes, its worker keeps an engage's
+        # answer before it gives the action up, so an engage no longer held has its answer here
+        # and Live is not ended over a lock that failed between the two reads (FM-310).
         if self._own_lock_did_not_come():
             self._go_on_after_live = False
             return False
@@ -5363,6 +5364,10 @@ class ToolView:
         stays until the next press that works, as every warning, or until a later engage
         locked, from any view (``_withdraw_the_lock_line``). Through ``_warn``, so that
         the guard of a handler that ends in a tick keeps the line (FM-329).
+
+        A *go on* that waited for that lock is dropped here too: an engage that ends later in
+        a tick than ``_follow_live`` is said and forgotten by this method, and the next tick
+        would find nothing against the press and run the recipe with no lock (D6, #1090).
         """
         answer = self.page.engage_answer
         self._withdraw_the_lock_line(answer)
@@ -5371,6 +5376,7 @@ class ToolView:
             return
         self._lock_press = None
         if not answer.reached:
+            self._go_on_after_live = False
             self._warn(answer.text)
             self._lock_said = (answer.number, answer.text)
 
