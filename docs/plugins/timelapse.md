@@ -36,7 +36,8 @@ in the smc folder; until then `smc run` answers `no plugin named 'timelapse'`, a
 
 1. **Everything that can be refused is refused before anything moves**: two positions with one
    name (compared without case), a name that is no folder name, channels the stand does not
-   have (`demo-zeiss` has none), a tracker that does not load.
+   have (`demo-zeiss` has none), a tracker that does not load, and a Z the stand would refuse
+   at **every** position (*When something fails*).
 2. **An engaged autofocus is switched off and read back** before the first move, as
    `goto-point` does; the result's first `assumed` line says so. This version holds Z with the
    stage at every position.
@@ -84,10 +85,20 @@ and `problem`.
 
 ## When something fails
 
+- **No position's Z can be sent** (the frame of Z is in doubt on the Zeiss before its first
+  objective turn, or every stack leaves the soft limits; the lowest and the highest plane of each
+  are asked, at the drift a resume starts from): the run ends `failed` before the autofocus is
+  switched off and before anything moves, `no image was taken: <position>: <why>: nothing moved`. A
+  dry run is refused the same. One position in reach is enough for the run to start: the others are
+  then refused at their visits.
+- **The first time point took no image** (of the run, or of a resume): the run ends `failed`, `no
+  image was taken at time point <n>: <position>: <why>`, with the light off. No checkpoint is saved
+  for that time point, so the next run takes it again. A later time point with no image does not
+  end the run: what took the first images may come back.
 - **A visit's move or snap refused** (the soft limits, a device's fault): the visit's line says
   so in `problem`, and the loop goes on with the next position. The result counts them in one
-  `assumed` line (`<n> of <m> visits had a problem, the first at ...`): a night of refused
-  moves does not read as a night of frames.
+  `assumed` line (`<n> of <m> visits had a problem, the first at ...`) and in `visits`,
+  `visits_failed` and `first_failure`: a night of refused moves does not read as a night of frames.
 - **The tracker raises**: the visit's line says so, the frames are kept uncorrected; after 3
   failures in a row that position is no longer tracked (`tracked` is `off`, one `assumed` line).
 - **No camera calibration of the objective in use** (or one measured on another frame size):
@@ -128,6 +139,8 @@ WARNING and goes on: do not resume there after a power-on. So does a run afresh 
 | `tracked` | Each position's state at the end: `tracking`, `waiting`, `lost` or `off`. |
 | `pixel_size_um` | The calibration's when it was used, else the camera's when it reports one, else `null`. |
 | `calibration_objective` | The objective of the calibration used, `null` when none was. |
+| `visits`, `visits_failed` | How many visits this run made, and how many had a problem (0 in a record from before these fields). |
+| `first_failure` | `(t, position, words)` of the first visit with a problem, the words without the error's class; `null` when none had one. |
 
 A dry run walks the first time point's moves and channel selections, takes no stack and writes
 no file; its last `assumed` line says `dry run: <n> visits of the first time point walked, no

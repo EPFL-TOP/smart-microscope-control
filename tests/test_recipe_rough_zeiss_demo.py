@@ -26,12 +26,22 @@ import pytest
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XYStage, ZStage
 from smc.hardware.profile import Profile
+from smc.hardware.safety import ZFrame
 from smc.plugins.plate_walls import plugin as walls_plugin
 from smc.plugins.scan import plugin as scan_plugin
-from smc.plugins.slots import PlateResult, ScanResult
+from smc.plugins.slots import PlateResult, ScanResult, TimelapseResult
+from smc.plugins.timelapse import plugin as timelapse_plugin
 from smc.recipes import PLATE_TO_TIMELAPSE
 from smc.recipes import plate_to_timelapse as recipe_module
-from smc.recipes.plate_to_timelapse import ASK_FIND_PLATE, ASK_FOCUS_EYE, PLACE_LOST
+from smc.recipes.plate_to_timelapse import (
+    ASK_FIND_PLATE,
+    ASK_FOCUS_EYE,
+    NO_IMAGE_TAKEN,
+    PLACE_LOST,
+    Z_BEFORE_THE_PLATE,
+    Z_NOT_SET,
+    timelapse_ended_title,
+)
 from smc.run import (
     Mark,
     RunDocument,
@@ -191,9 +201,12 @@ def _bring_b2(page: PlatePage, stand: Microscope) -> None:
     raise AssertionError(f"B2 was not reached: {_where(stand)[0]}, wanted {goal}")
 
 
-def _to_the_focus(page: PlatePage, opened: list[Microscope], wells: str) -> None:
-    """The presses from Connect to the focus by eye: the plate and the wells, then, on a stand whose XY restarts, B2 shown."""
-    _press(page, ZEISS_ASKS["plate-on"], "the first press (connect)")
+def _to_the_focus(
+    page: PlatePage, opened: list[Microscope], wells: str, *, at_the_plate: bool = False
+) -> None:
+    """The presses from Connect to the focus by eye: the plate and the wells, then, on a stand whose XY restarts, B2 shown. ``at_the_plate``: the first press was made."""
+    if not at_the_plate:
+        _press(page, ZEISS_ASKS["plate-on"], "the first press (connect)")
     assert page.connected
     page.choose_plate("24-well")
     page.select_text(wells)
@@ -209,7 +222,11 @@ def _to_the_focus(page: PlatePage, opened: list[Microscope], wells: str) -> None
 
 
 def _to_the_marks(
-    page: PlatePage, opened: list[Microscope], wells: str = "B2,B3"
+    page: PlatePage,
+    opened: list[Microscope],
+    wells: str = "B2,B3",
+    *,
+    at_the_plate: bool = False,
 ) -> float:
     """The three presses from Connect to the marks question, as ``test_recipe_timelapse_demo``'s ``_zeiss_to_the_marks``; the Z the operator focused at.
 
@@ -217,7 +234,7 @@ def _to_the_marks(
     stand's autofocus holds none), then the registration and the wells' scan in one press. A
     stand whose XY restarts asks for one well before the focus (timelapse §4.5 D58).
     """
-    _to_the_focus(page, opened, wells)
+    _to_the_focus(page, opened, wells, at_the_plate=at_the_plate)
     page.jog_z(EYE_FOCUS_JOG_UM)
     assert page.join(WAIT_S), "the Z jog did not end"
     focus_um = opened[-1].require(ZStage).position_um()
@@ -682,3 +699,134 @@ def test_a_scan_from_before_the_wells_step_is_scanned_again_on_the_rough_stand(
     assert after.attempt != before.attempt
     taken = ScanResult.model_validate(after.result)
     assert {frame.well for frame in taken.frames} == {"B2", "B5"}
+
+
+# --- (4) no time-lapse while Z is in doubt, and none that ends done with no image (#1233) -------
+
+
+def _tick_two(page: PlatePage) -> list[str]:
+    """The operator chooses the first two proposals in the plate's order: their names."""
+    names = [mark.name for mark in ordered_marks(page.marks())[:2]]
+    assert len(names) == 2, "the wells' step proposed fewer than two objects"
+    for name in names:
+        assert page.tick_mark(name, True) == f"{name} will be imaged"
+    return names
+
+
+def _is_plain(words: str) -> None:
+    """``words`` name no exception's class, no command, no profile key and no file of the run."""
+    for foreign in ("Error", "smc z", "[safety]", "visits.jsonl"):
+        assert foreign not in words, (foreign, words)
+
+
+def test_in_doubt_the_page_says_it_at_the_plate_and_no_timelapse_starts(
+    make_rough_page: MakePage,
+) -> None:
+    # The walk of the issue: every visit was refused and the recipe ended done, green. The
+    # doubt is known from the plate's question on, and the last press starts nothing.
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    assert page.status().z_in_doubt is False  # no stand yet: nothing is said of it
+    _press(page, ZEISS_ASKS["plate-on"], "the first press (connect)")
+    assert page.status().z_in_doubt is True
+    _is_plain(Z_BEFORE_THE_PLATE.format().sentence())
+    # The wells are scanned and the objects chosen all the same (D83 refuses nothing).
+    _to_the_marks(page, opened, at_the_plate=True)
+    _tick_two(page)
+    stamped, where = _events(page), _where(opened[-1])
+
+    refused = _click(page)
+
+    assert refused == f"Run the recipe: {Z_NOT_SET}", refused
+    _is_plain(refused)
+    assert _events(page) == stamped
+    assert _where(opened[-1]) == where
+    assert "timelapse" not in RunDocument.load(page.run_doc).stages
+    assert not list(page.run_doc.parent.rglob("timelapse"))
+    # Said again at the next press, and still nothing.
+    assert _click(page) == refused
+    assert _events(page) == stamped
+
+
+def test_a_frame_lost_after_the_marks_ends_the_recipe_failed_not_done(
+    make_rough_page: MakePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stand switched off and on behind smc once the time-lapse was asked for: the plugin
+    # refuses before anything moves, the step ends failed in the recipe's words, and Try again
+    # is refused by the recipe before the calibration.
+    page, opened = make_rough_page(
+        _after_the_power_on_and_the_turn(Profile.load(ROUGH))
+    )
+    _to_the_marks(page, opened)
+    _tick_two(page)
+    stand = opened[-1]
+    where = _where(stand)
+    real = timelapse_plugin._refuse_unreachable
+
+    def lost_then_judged(*args: Any, **kwargs: Any) -> None:
+        monkeypatch.setattr(
+            stand._safety,
+            "_z_frame",
+            lambda: ZFrame(False, None, "Focus reports Frame = 'in doubt'", ""),
+        )
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(timelapse_plugin, "_refuse_unreachable", lost_then_judged)
+
+    outcome = _click(page)
+
+    said = f"{NO_IMAGE_TAKEN}: {Z_NOT_SET}"
+    assert outcome.endswith(said), outcome
+    assert "done" not in outcome
+    _is_plain(outcome)
+    doc = RunDocument.load(page.run_doc)
+    assert doc.stages["timelapse"].status is StageStatus.failed
+    last = _events(page)[-1]
+    assert (last.kind, last.step, last.action, last.how) == (
+        "ended",
+        "timelapse",
+        None,
+        "failed",
+    )
+    assert timelapse_ended_title(doc) == "No image was taken"
+    assert _where(stand) == where
+    images = list(page.run_doc.parent.rglob("*.tif"))
+    assert images, "the wells' scan wrote none: the next line would prove nothing"
+    assert not [path for path in images if "timelapse" in path.parts]
+
+    again = _click(page)
+
+    assert again.endswith(said), again
+    last = _events(page)[-1]
+    assert (last.kind, last.step, last.action, last.how) == (
+        "ended",
+        "timelapse",
+        None,
+        "refused",
+    )
+    assert timelapse_ended_title(RunDocument.load(page.run_doc)) == "No image was taken"
+    assert _where(stand) == where
+
+
+def test_with_the_frame_absolute_the_same_walk_ends_done_with_images(
+    make_rough_page: MakePage,
+) -> None:
+    # After the turn and a new smc: nothing is said of Z, and each visit writes its image.
+    page, opened = make_rough_page(
+        _after_the_power_on_and_the_turn(Profile.load(ROUGH))
+    )
+    _to_the_marks(page, opened)
+    assert page.status().z_in_doubt is False
+    names = _tick_two(page)
+
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    doc = RunDocument.load(page.run_doc)
+    assert timelapse_ended_title(doc) is None
+    result = TimelapseResult.model_validate(doc.stages["timelapse"].result)
+    assert result.positions == tuple(names)
+    assert result.time_points_done > 0
+    assert result.visits == result.time_points_done * len(names)
+    assert (result.visits_failed, result.first_failure) == (0, None)
+    images = list((page.run_doc.parent / result.folder).rglob("*.tif"))
+    assert len(images) >= result.visits

@@ -18,8 +18,9 @@ import pytest
 
 from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
 from smc.recipes.plate_to_nis import MAP_AGAIN
+from smc.recipes.plate_to_timelapse import Z_BEFORE_THE_PLATE
 from smc.recipes.shape import CHOICE_ASK, MARKS_ASK
-from smc.run.document import RecipeEvent, RecipeTimeline
+from smc.run.document import AskText, RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
 from smc.ui.tool import (
     CHOICE_NOT_USABLE,
@@ -34,6 +35,7 @@ from smc.ui.tool import (
     NO_TICK_YET,
     ToolState,
     folder_is_open,
+    request_card,
     short_folder,
     tool_state,
     xy_arrows,
@@ -722,3 +724,33 @@ def test_a_stand_that_states_one_side_names_its_axes() -> None:
         "Back": (1, 0),
         "Front": (-1, 0),
     }
+
+
+def test_the_plate_card_says_the_turn_first_while_z_is_in_doubt() -> None:
+    # timelapse §4.9 D83: the headline and the why are the turn's, the question's own steps
+    # follow, and the button is the state's.
+    asked = AskText(
+        headline="Put the plate on", steps=("click the wells",), why="Turns."
+    )
+    waiting = ToolState("plate", "plate-on", "plate-on", LABEL_PLATE_ON)
+    first = Z_BEFORE_THE_PLATE.format()
+
+    card = request_card(asked, asked.sentence(), waiting, connected=True, z_first=first)
+
+    assert card.headline == "Before the plate goes on, turn the objective once"
+    assert card.steps == (
+        "With nothing on the stage, turn to another objective and back on the stand's "
+        "touch screen",
+        "Close smc and start it again: Disconnect then Connect is not enough",
+        "Click the wells",
+    )
+    assert card.press == f'Press "{LABEL_PLATE_ON}"'
+    # FM-14: the press confirms the turns the question names, so they are still said.
+    assert card.why == f"Why: {first.why} Turns."
+    # Connect and Begin say what they said: nothing waits for an answer there.
+    closed = ToolState("plate", "stand", None, LABEL_CONNECT)
+    begin = ToolState("plate", "stand", None, LABEL_BEGIN)
+    for state_now, connected in ((closed, False), (begin, True)):
+        assert request_card(
+            None, "", state_now, connected=connected, z_first=first
+        ) == request_card(None, "", state_now, connected=connected)

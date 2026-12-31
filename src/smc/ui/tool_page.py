@@ -94,6 +94,7 @@ from smc.recipes.plate_to_timelapse import (
     PLACE_LOST,
     PLATE_TO_TIMELAPSE,
     timelapse_companion,
+    timelapse_ended_title,
     timelapse_notes,
 )
 from smc.recipes.times import smc_seconds, wells_answered
@@ -173,6 +174,7 @@ from smc.ui.guide import (
     condenser_outcome,
     files_html,
     pace_left_s,
+    page_words,
     run_file_line,
     tool_title,
     well_label,
@@ -1343,6 +1345,9 @@ class ToolView:
         #: The run's end's notes (m5 §30.12 D57), read from the document the last refresh read:
         #: the done screen draws them at every tick and the document is not read again for them.
         self._done_notes: tuple[str, ...] = ()
+        #: What the time-lapse recipe calls the end of a time-lapse that took no image, read
+        #: with the document (timelapse §4.9 D87); ``None``: the step's own title.
+        self._ended_as: str | None = None
         #: The time-lapse's root companion, run-relative and POSIX, when the record ended ``done``
         #: and the file is on the disk (timelapse D33): the done screen links it.
         self._companion: str | None = None
@@ -5053,6 +5058,7 @@ class ToolView:
         self._rested = None
         # The last plate's notes are not the next one's, even if its document cannot be read.
         self._done_notes = ()
+        self._ended_as = None
         self._companion = None
         self._list_path = ""
         # The row shows the new document's folder at the next draw, whatever was typed, and its
@@ -5155,8 +5161,10 @@ class ToolView:
             if recipe is not None and recipe.name == PLATE_TO_TIMELAPSE.name:
                 # The time-lapse writes no list: its end says where it is and what it assumed.
                 self._done_notes = timelapse_notes(doc)
+                self._ended_as = timelapse_ended_title(doc)
                 self._companion = self._companion_on_disk(doc)
             else:
+                self._ended_as = None
                 self._done_notes = done_notes(
                     doc,
                     map_objective=section.map_label,
@@ -5578,7 +5586,13 @@ class ToolView:
                 instead=None if stamped else self._recipe_to_choose_instead(),
             )
         else:
-            card = request_card(asked, text, state, connected=status.connected)
+            card = request_card(
+                asked,
+                text,
+                state,
+                connected=status.connected,
+                z_first=self._z_first(status, state),
+            )
         left, other = self.state_panel, self.choice_panel
         if screen == "choice":
             left, other = other, left
@@ -5611,6 +5625,20 @@ class ToolView:
         else:
             left.hide()
         other.hide()
+
+    def _z_first(self, status: PageStatus, state: ToolState) -> AskText | None:
+        """What the recipe asks before the plate goes on while the frame of Z is in doubt, on the plate screen alone (timelapse §4.9 D83).
+
+        From the stand as read now and never from the stored question, so that it is gone
+        after the turn and the new start. A dry run, which ends before the time-lapse, never
+        shows it.
+        """
+        if state.screen != "plate" or not status.z_in_doubt or status.dry_run:
+            return None
+        recipe = self.page.recipe_for(self._timeline)
+        if recipe is None or recipe.z_first is None:
+            return None
+        return recipe.z_first.format()
 
     def _draw_turn(self, state: ToolState, mode: ToolMode, words: str) -> None:
         """The tab's title, and a turn when this tab saw smc stop working (m5 §40 D6, D7).
@@ -5923,6 +5951,12 @@ class ToolView:
         own = _last_own_event(self._timeline, state.step)
         ended = own.text if own is not None and own.kind == "ended" else ""
         outcome = ended or (status.outcome or "")
+        if self._ended_as is not None and state.step == "timelapse":
+            # D87: the headline says that nothing was imaged, and the outcome only why, in the
+            # page's words: it may quote the layer (FM-254).
+            title = self._ended_as
+            why = page_words(outcome.partition(f"{title}: ")[2])
+            outcome = why[:1].upper() + why[1:] if why else outcome
         _say(self.ended_title, title)
         _say(self.ended_outcome, outcome)
 
@@ -5950,7 +5984,9 @@ class ToolView:
         _say(self.done_line, text)
         # Under the line and above the link (m5 §30.12 D57): the wells left out, the shift not
         # measured, the focus to make in NIS-Elements; none in a dry run, which writes no list.
-        _say(self.done_notes, "" if status.dry_run else "\n".join(self._done_notes))
+        # In the page's words: a line may quote the layer (timelapse §4.9 D88, FM-254).
+        notes = "\n".join(page_words(note) for note in self._done_notes)
+        _say(self.done_notes, "" if status.dry_run else notes)
         # Where the plate was written, and the list's full path to paste into NIS-Elements's
         # open dialog (m5 §33 D9); a dry run writes the run document and the focus map but no
         # list, so it offers no path.

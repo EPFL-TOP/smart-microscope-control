@@ -971,7 +971,11 @@ class StandStatus:
     process's first *Run the recipe*, and kept after its activity ends. ``condenser`` is the
     condenser's position label from the same read as the objective (m5 §31 D1): ``None`` with the
     stand closed, without a condenser, and when its read failed (the failure is a line of
-    ``problems``); an empty label is a label, not ``None`` (FM-125).
+    ``problems``); an empty label is a label, not ``None`` (FM-125). ``z_in_doubt`` is whether
+    the focus drive says that the frame of its Z is in doubt (timelapse §4.9 D83): ``False``
+    with the stand closed and on a stand that declares no frame. It is read when the stand is
+    taken and again only while it is in doubt, so it is what the page **says**; what decides a
+    move reads the frame itself (``RecipeFacts.z_in_doubt``, the layer's guard).
     """
 
     stand: str
@@ -1001,6 +1005,7 @@ class StandStatus:
     live_off: str = ""
     recipe: RecipeLine | None = None
     condenser: str | None = None
+    z_in_doubt: bool = False
 
 
 def _stop_segments_um(safety: SafetySection) -> tuple[tuple[str, float], ...]:
@@ -1042,6 +1047,13 @@ class _StandRead:
     autofocus_locked: bool | None = None
     auto_shutter: bool | None = None
     condenser: str | None = None
+    z_in_doubt: bool = False
+
+
+def _z_in_doubt(microscope: Microscope) -> bool:
+    """Whether the frame of the stand's Z is in doubt, read now; a frame that cannot be read is (FM-19)."""
+    frame = microscope.z_frame()
+    return frame is not None and not frame.absolute
 
 
 def jog_crossing(
@@ -2397,6 +2409,10 @@ class StandSession:
         self._stand_read: _StandRead | None = None
         self._stand_read_in_flight: float | None = None
         self._stand_read_error: str | None = None
+        # Whether the held stand's Z was in doubt at the last read of its frame, under
+        # ``_lock``; ``None`` until it is read for that stand. Once it is not, the frame is not
+        # read again: it stays absolute for the life of the process (timelapse §4.9 D83).
+        self._z_doubt: bool | None = None
         self._progress: Progress | None = None
         # The latest activity's clock (m5 §17.10.2), under ``_lock`` with the progress it
         # times: the name, ``time.monotonic()`` at its start and at its end (``None``
@@ -4186,6 +4202,8 @@ class StandSession:
             # Text, never the error (FM-98): a CoreError from a stand another
             # program holds, a ProfileError from a `[sample]` stand.
             return f"connect: {type(exc).__name__}: {_keeping_lines(exc)}"
+        # Before the stand is held, so that the first status after it says it (D83).
+        z_doubt = _z_in_doubt(microscope)
         doc, unreadable = self.document()
         with self._lock:
             closed = self._closed
@@ -4197,6 +4215,7 @@ class StandSession:
                     else None
                 )
                 self._microscope = microscope
+                self._z_doubt = z_doubt
                 # A new facade is not halted, and its light is read again.
                 self._stop_note = None
                 self._light_lacks_found = None
@@ -5383,6 +5402,7 @@ class StandSession:
             live_off=live_off,
             recipe=recipe,
             condenser=read.condenser,
+            z_in_doubt=read.z_in_doubt,
         )
 
     def live_cells_since(
@@ -5464,6 +5484,7 @@ class StandSession:
                         autofocus_locked = False
                     elif state.autofocus_locked:
                         autofocus_locked = True
+                z_in_doubt = self._read_z_doubt(microscope)
                 if self._microscope is microscope:
                     return _StandRead(
                         began_s=began_s,
@@ -5482,6 +5503,7 @@ class StandSession:
                         auto_shutter=auto_shutter,
                         # From the ``state()`` above: no device call is added to a tick.
                         condenser=state.condenser,
+                        z_in_doubt=z_in_doubt,
                     )
         return _StandRead(
             began_s=began_s,
@@ -5495,6 +5517,23 @@ class StandSession:
             halted=False,
             problems=(),
         )
+
+    def _read_z_doubt(self, microscope: Microscope) -> bool:
+        """Whether Z is in doubt on ``microscope``: the frame read only while the last read was in doubt, or when none was made (D83).
+
+        A tick adds no device call on a stand whose frame is absolute or not declared. The
+        answer is kept only for the stand still held: a read that a Disconnect overtook says
+        nothing of the next one. ``_lock`` is not held across the read (FM-70).
+        """
+        with self._lock:
+            known = self._z_doubt
+        if known is False:
+            return False
+        doubt = _z_in_doubt(microscope)
+        with self._lock:
+            if self._microscope is microscope:
+                self._z_doubt = doubt
+        return doubt
 
     def _served_stand_read(self, now: float) -> tuple[_StandRead, bool]:
         """The stand as ``status()`` shows it during an activity, and whether to start a read; the caller holds ``_lock`` (m3 §15.4 D1, D4 to D6).
@@ -5539,6 +5578,7 @@ class StandSession:
                 moving=(),
                 halted=False,
                 problems=tuple(problems),
+                z_in_doubt=self._microscope is not None and self._z_doubt is True,
             )
         else:
             read = replace(stored, problems=tuple(problems))
@@ -8829,7 +8869,16 @@ class StandSession:
             # The stand's layout, which places the holder's estimate (m3 §35 D9).
             mirrored=self._profile.holder.stage_mirrored is True,
             xy_restarts=self._profile.holder.xy_restarts_at_power_on,
+            z_in_doubt=self._z_in_doubt_now(),
         )
+
+    def _z_in_doubt_now(self) -> bool:
+        """Whether the frame of Z is in doubt, read live for the recipe's facts (timelapse §4.9 D84); ``False`` with no stand.
+
+        Never the kept answer of ``status()``: these facts refuse an answer and a time-lapse.
+        """
+        with self.reading() as microscope:
+            return microscope is not None and _z_in_doubt(microscope)
 
     def _objective_document(
         self, objective: str | None, labels: Sequence[str]

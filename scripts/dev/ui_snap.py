@@ -68,12 +68,15 @@ of its second view, ``tool-shift`` and ``tool-shift-620``, m5 §37 D9) on one th
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-recipe``, ``tool-lacks``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``,
 ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run,
-and the time-lapse recipe's walk to its marks screen (timelapse D36, §4.6 D72, #1144): its focus
-question as it opens (``tool-lapse-focus``), its scan going (``tool-lapse-going``), the marks
+and the time-lapse recipe's walk to its marks screen (timelapse D36, §4.6 D72, #1144): the plate
+screen at 1280 x 620 while the frame of Z is in doubt (``tool-lapse-plate``, §4.9 D83, #1233, on
+``demo-zeiss-rough`` only, the one stand in doubt), its focus question as it opens (``tool-lapse-focus``), its scan going (``tool-lapse-going``), the marks
 screen (``tool-marks``) and that screen at 1280 x 620 with the page loaded again
 (``tool-marks-620``), the objects it proposes ticked and visited (``tool-mark-visited``, §4.4 D52,
 D53, #1068), ``N``, ``K`` and ``D`` pressed with a card's box focused (``tool-mark-keys``) and a
-drive to a mark (``tool-mark-driven``, §4.3 D44, #1067), on a third that is not in dry run either, each with its run document,
+drive to a mark (``tool-mark-driven``, §4.3 D44, #1067), and last what *Chosen: go on* gives
+(``tool-lapse-end``, §4.9, #1233: the done screen of a time-lapse that took its images, or, in doubt, the
+refusal's line at the marks), on a third that is not in dry run either, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``, ``tool-lapse-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
 picks another position of the focus screen's condenser select at 1280 x 620 and presses *Set
@@ -85,7 +88,7 @@ card that names the lack with no button, and the tool's other states of that rec
 (``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. The
 time-lapse recipe is not refused on ``demo-zeiss`` or ``demo-zeiss-rough`` (timelapse §4.3, #1067): its walk to the marks
 presses no *Lock the autofocus* and confirms no plane there (``ONE_SHOT_STANDS``), the operator's focus
-by eye being the question, and the walk's seven states are
+by eye being the question, and the walk's states (``TOOL_LAPSE_STATES``) are
 reached on it, where the wells hold embryos (``embryos_per_well``) that the recipe finds: the
 tool has no preset control, so the third server serves a copy of the profile whose scan-plan
 suggestion is the pair of the ``zeiss-embryos`` preset (``embryo_profile``, §4.4 D54). The two folder
@@ -311,11 +314,15 @@ TOOL_DRY_STATES = (
 #: B3's plane, the map's scan (``tool-lapse-going``), then a mark on each of B2 and B3 by a click on
 #: the well's mosaic (``tool-marks``), the same screen at 620 px (``tool-marks-620``), a tick and a
 #: visit (``tool-mark-visited``), ``N``, ``K`` and ``D`` from a card's box (``tool-mark-keys``,
-#: timelapse §4.6 D72, #1144) and ``tool-mark-driven`` last (timelapse §4.3 D44, #1067): *Drive*
-#: pressed, a click on B2's mark, and the line the page says once the stage went there. Reached on
+#: timelapse §4.6 D72, #1144), ``tool-mark-driven`` (timelapse §4.3 D44, #1067): *Drive*
+#: pressed, a click on B2's mark, and the line the page says once the stage went there; and
+#: ``tool-lapse-end`` last (§4.9, #1233), since *Chosen: go on* leaves the marks screen: the done
+#: screen, or the refusal's line on a stand of ``Z_IN_DOUBT_STANDS``. ``tool-lapse-plate`` is the
+#: first, the plate's question at 620 px on such a stand only (``Z_IS_SET`` elsewhere). Reached on
 #: ``demo-sample`` and on ``demo-zeiss`` (the walk there is the eye's: no lock and no plane,
 #: ``ONE_SHOT_STANDS``); named ``NEEDS_REFUSED`` on a stand in ``LAPSE_REFUSED_STANDS``.
 TOOL_LAPSE_STATES = (
+    "tool-lapse-plate",
     "tool-lapse-focus",
     "tool-lapse-going",
     "tool-marks",
@@ -323,6 +330,7 @@ TOOL_LAPSE_STATES = (
     "tool-mark-visited",
     "tool-mark-keys",
     "tool-mark-driven",
+    "tool-lapse-end",
 )
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
@@ -335,6 +343,7 @@ TOOL_SHORT_STATES = (
     "tool-closed-short",
     "tool-focus-short",
     "tool-focus-condenser",
+    "tool-lapse-plate",
     "tool-marks-620",
 )
 #: The dry-run states that need no recipe step: the stand is closed (reached on both stands).
@@ -370,6 +379,8 @@ TOOL_NEEDS = {
     "tool-mark-visited": "tool-marks",
     "tool-mark-keys": "tool-mark-visited",
     "tool-mark-driven": "tool-marks",
+    # The objects ticked, on every stand (``demo-zeiss``'s proposals are not until then).
+    "tool-lapse-end": "tool-mark-visited",
 }
 #: The state a bench state goes on from, for ``--states`` only (``with_needs``): a whole walk goes
 #: through them in order anyway, and the bench's walk does not skip a state for them.
@@ -472,6 +483,13 @@ FORTY_FOCUS_PRESSES = 10
 #: to bring one well before its focus question (``find-plate``, timelapse §4.5 D58, m1 §8 D24): the
 #: walk answers it with the page's arrows. A test pins the fact against each stand's ``[holder]``.
 FINDS_PLATE_STANDS = frozenset({"demo-zeiss-rough"})
+#: The stands whose Z is in a frame of its own until the first objective turn after a power-on, as
+#: the Zeiss's is (timelapse §4.9, #1233): the plate's card asks for the turn first
+#: (``tool-lapse-plate``) and *Chosen: go on* is refused at the marks (``tool-lapse-end``). A test
+#: pins the fact against each profile's ``[rough]``.
+Z_IN_DOUBT_STANDS = frozenset({"demo-zeiss-rough"})
+#: Why ``tool-lapse-plate`` is not reached on the other stands: ``tool-wells`` is their plate card.
+Z_IS_SET = "this stand's Z is absolute: the plate's card asks for no turn there (#1233)"
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -879,6 +897,11 @@ TOOL_WHY_START = "Why: "
 #: same way).
 TOOL_MARKED = "Chosen: go on"
 TOOL_MARKS_ASKED = "Choose the objects to image"
+#: The headline of the plate's card while the frame of Z is in doubt
+#: (``plate_to_timelapse.Z_BEFORE_THE_PLATE``) and how the refusal of the marks' answer starts there
+#: (``Z_NOT_SET``), each pinned by a test (timelapse §4.9, #1233).
+TOOL_TURN_FIRST = "Before the plate goes on, turn the objective once"
+TOOL_Z_NOT_SET = "the time-lapse cannot start: smc cannot set the stand's height"
 #: The review of the proposals (timelapse §4.4 D52, D53, #1068), each pinned to the page's own: the
 #: Next button and its class, the sheet's class and a card's, the line of the visit
 #: (``tool_page.MARK_AT``: ``B2_1: 1 of 6, to image``), the line over the sheet
@@ -1504,6 +1527,8 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
         return StatePlan(name, False, NEEDS_REFUSED)
     if name == "tool-lock-refused" and stand not in FIRST_LOCK_REFUSED_STANDS:
         return StatePlan(name, False, LOCK_COMES)
+    if name == "tool-lapse-plate" and stand not in Z_IN_DOUBT_STANDS:
+        return StatePlan(name, False, Z_IS_SET)
     return StatePlan(name, True)
 
 
@@ -1897,6 +1922,8 @@ class Stand:
     #: Whether the recipe asks for one well first and the walk brings it with the arrows
     #: (``FINDS_PLATE_STANDS``).
     finds_plate: bool = False
+    #: Whether the frame of its Z is in doubt, so that no time-lapse starts (``Z_IN_DOUBT_STANDS``).
+    z_in_doubt: bool = False
     #: The image figure's box before *Enlarge*, which ``enlarged`` gives back after *Reduce*
     #: (m5 §24.6); ``None`` when the browser gave none.
     image_box: dict[str, float] | None = None
@@ -4297,6 +4324,45 @@ def _show_the_plate(page: Any, stand: Stand) -> None:
     _tool_button(page, TOOL_PLATE_SHOWN).click(timeout=_tool_timeout_ms())
 
 
+def _open_the_lapse(page: Any) -> None:
+    """The time-lapse recipe chosen, *Connect the stand*, and the wait for the plate's question; nothing when the page is there already (``tool-lapse-plate`` went before)."""
+    if _is_visible(page, TOOL_PLATE_ON):
+        return
+    _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
+    _tool_button(page, TOOL_CONNECT).click()
+    _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_tool_timeout_ms())
+
+
+def _act_tool_lapse_plate(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The plate's question at 1280 x 620 while the frame of Z is in doubt: the card asks for the turn first (timelapse §4.9 D83, #1233).
+
+    On a stand of ``Z_IN_DOUBT_STANDS`` only. The card is two steps taller than ``tool-wells``',
+    and its button must lie in the stand's window all the same. The wait is for the card's
+    headline (FM-162): the page reads the frame once the stand is open.
+    """
+    _open_the_lapse(page)
+    _short_page(page)
+    _wait_dry(
+        page,
+        f"the card that asks for the turn ({TOOL_TURN_FIRST!r})",
+        lambda panes: any(t.startswith(TOOL_TURN_FIRST) for t in panes),
+    )
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    _mouse_away(page)
+    return [("card", " | ".join(_card_lines(page)))]
+
+
+def _after_tool_lapse_plate(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Where the button lies in the short window, then the run's viewport again; the next state answers the question."""
+    button = _tool_button(page, TOOL_PLATE_ON)
+    readings = [
+        (TOOL_PLATE_ON, _tool_button_state(page, TOOL_PLATE_ON)),
+        (f"{TOOL_PLATE_ON} in the window", _in_view(page, button)),
+    ]
+    _after_short(page, stand)
+    return readings
+
+
 def _act_tool_lapse_focus(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The time-lapse recipe chosen, then walked by its own controls to its focus question, photographed as it opens (timelapse D36, #861, §4.6 D72, #1144).
 
@@ -4306,9 +4372,7 @@ def _act_tool_lapse_focus(page: Any, stand: Stand) -> list[tuple[str, str]]:
     (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S`` where the stand moves. Returns the card and
     the button the question has.
     """
-    _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
-    _tool_button(page, TOOL_CONNECT).click()
-    _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_tool_timeout_ms())
+    _open_the_lapse(page)
     page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(
         label=stand.sample.plate
     )
@@ -4888,6 +4952,59 @@ def _first_spot_offset(page: Any) -> tuple[float, float]:
 def _after_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The marks screen's button and the well select after the drive: the same readings as ``tool-marks``'."""
     return _after_tool_marks(page, stand)
+
+
+def _wait_for_the_lapse(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Poll until the press of *Chosen: go on* ended as it must on this stand: the done screen, or the refusal's line where Z is in doubt (timelapse §4.9 D84, #1233).
+
+    Any other end is a failure of the state, said at once with the page's words: the ended
+    screen, a done screen on a stand in doubt (what #1233 was: every visit refused and the page
+    green), a refusal on a stand whose Z is set. Bounded by ``TOOL_SCAN_TIMEOUT_S``, never a
+    fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        refused = next((t for t in panes if TOOL_Z_NOT_SET in t), None)
+        done = _is_visible(page, TOOL_NEW_PLATE)
+        if refused is not None and stand.z_in_doubt:
+            return [("refusal", " / ".join(refused.splitlines()))]
+        if done and not stand.z_in_doubt:
+            return [("chip", _chip_words(page))]
+        if refused is not None or done or _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                "the time-lapse did not end as it does on this stand: "
+                + _ended_words(panes)
+            )
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the time-lapse did not end within {TOOL_SCAN_TIMEOUT_S} s (the panes: "
+                + _ended_words(panes)
+                + ")"
+            )
+        page.wait_for_timeout(500)
+
+
+def _act_tool_lapse_end(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Chosen: go on* on the objects ticked, and how it ended (timelapse §4.9, #1233): the simulated stand images them, or refuses at the marks while Z is in doubt.
+
+    Last on its server: the press leaves the marks screen. Goes on from ``tool-mark-visited``,
+    which ticked an object in each well.
+    """
+    _tool_button(page, TOOL_MARKED).click(timeout=_tool_timeout_ms())
+    readings = _wait_for_the_lapse(page, stand)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    _mouse_away(page)
+    return readings
+
+
+def _after_tool_lapse_end(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """What the page says after the press, every pane past the strip, and whether the marks' button is still there (it is after a refusal)."""
+    return [
+        ("said", _ended_words(_panes(page))),
+        (TOOL_MARKED, _tool_button_state(page, TOOL_MARKED)),
+        (TOOL_NEW_PLATE, _tool_button_state(page, TOOL_NEW_PLATE)),
+    ]
 
 
 def _stop_the_tool(page: Any) -> None:
@@ -6337,6 +6454,7 @@ TOOL_ACTIONS = {
     "tool-focus-short": _act_tool_focus_short,
     "tool-focus-condenser": _act_tool_focus_condenser,
     "tool-dry-end": _act_tool_dry_end,
+    "tool-lapse-plate": _act_tool_lapse_plate,
     "tool-lapse-focus": _act_tool_lapse_focus,
     "tool-lapse-going": _act_tool_lapse_going,
     "tool-marks": _act_tool_marks,
@@ -6344,6 +6462,7 @@ TOOL_ACTIONS = {
     "tool-mark-visited": _act_tool_mark_visited,
     "tool-mark-keys": _act_tool_mark_keys,
     "tool-mark-driven": _act_tool_mark_driven,
+    "tool-lapse-end": _act_tool_lapse_end,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
 #: their walk (the second reads the screen at 620 px first); the dry-run states say which button the
@@ -6375,6 +6494,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-focus-short": _after_tool_focus_short,
     "tool-focus-condenser": _after_tool_focus_short,
     "tool-dry-end": _after_tool_dry_end,
+    "tool-lapse-plate": _after_tool_lapse_plate,
     "tool-lapse-focus": _after_tool_lapse_focus,
     "tool-lapse-going": _after_tool_lapse_going,
     "tool-marks": _after_tool_marks,
@@ -6382,6 +6502,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-mark-visited": _after_tool_mark_visited,
     "tool-mark-keys": _after_tool_mark_keys,
     "tool-mark-driven": _after_tool_mark_driven,
+    "tool-lapse-end": _after_tool_lapse_end,
 }
 
 
@@ -6510,6 +6631,19 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             (TOOL_CONNECT, _tool_button(page, TOOL_CONNECT)),
             ("map", figures.first),
         ]
+    if state == "tool-lapse-plate":
+        # The card with the turn first, and the question's button under it, in the stand's
+        # 620 px window (timelapse §4.9 D83).
+        return [
+            stop,
+            chip,
+            panel,
+            (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
+            ("map", figures.first),
+        ]
+    if state == "tool-lapse-end":
+        # The done screen or, after a refusal, the marks screen it stays on: what both have.
+        return [stop, chip]
     if state == "tool-lapse-focus":
         # The focus question as it opens: its card, its button and the frame the operator
         # focuses on (timelapse §4.6 D72).
@@ -6903,6 +7037,7 @@ def _serve_and_drive(
         first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS,
         focuses_the_forty=args.stand in FORTY_SHALLOW_STANDS,
         finds_plate=args.stand in FINDS_PLATE_STANDS,
+        z_in_doubt=args.stand in Z_IN_DOUBT_STANDS,
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
     # ``--states``: the walk is these states and what they go on from; a server of the tool with
@@ -7112,6 +7247,7 @@ def _serve_tool(
         first_lock_refused=args.stand in FIRST_LOCK_REFUSED_STANDS,
         focuses_the_forty=args.stand in FORTY_SHALLOW_STANDS,
         finds_plate=args.stand in FINDS_PLATE_STANDS,
+        z_in_doubt=args.stand in Z_IN_DOUBT_STANDS,
     )
     if sample:
         try:

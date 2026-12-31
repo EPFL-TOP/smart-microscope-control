@@ -8,7 +8,7 @@ not grow the run document by a record per visit.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import Field
 
@@ -17,14 +17,29 @@ from smc.plugins.api import PluginResult
 from smc.plugins.slots.base import SlotValue
 
 __all__ = [
+    "NOTHING_IMAGED",
     "CorrectionRecord",
     "TimelapseCheckpoint",
     "TimelapseResult",
     "TrackStepRecord",
     "Visit",
+    "visits_problem_head",
 ]
 
 Vector3 = tuple[float, float, float]
+
+#: What the plugin's two refusals of a run that took no image say (timelapse §4.9 D85, D86),
+#: and what the recipe knows them by.
+NOTHING_IMAGED: Final = "no image was taken"
+
+
+def visits_problem_head(failed: int, visits: int) -> str:
+    """How the line that counts the visits with a problem starts (FM-350).
+
+    The plugin writes it into ``assumed`` and the recipe's done screen finds that line by it
+    (timelapse §4.9 D88), so it is said once.
+    """
+    return f"{failed} of {visits} visits had a problem"
 
 
 class TrackStepRecord(SlotValue):
@@ -115,3 +130,9 @@ class TimelapseResult(PluginResult):
     tracked: dict[str, TrackState | Literal["off"]]
     pixel_size_um: float | None
     calibration_objective: str | None
+    #: The visits that ended, and those of them that had a problem (timelapse §4.9 D88).
+    visits: int = 0
+    visits_failed: int = 0
+    #: The first visit's that had one: ``(t, position, message)``, the message without its
+    #: exception's class, for a page that is read by an operator.
+    first_failure: tuple[int, str, str] | None = None
