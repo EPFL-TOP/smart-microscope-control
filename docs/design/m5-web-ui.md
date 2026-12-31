@@ -45,7 +45,9 @@
   choice shown on the well, large (a question before the list, the band along the wall and *Choose again*, the
   mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11); an answer the
   next step relies on, refused without the operator's lock, and the map's relock that takes no first lock fixed by
-  #1045's plan (§28.13, 2026-12-16); what a recipe needs of a stand, said before its first step (four needs, a
+  #1045's plan (§28.13, 2026-12-16), with a lock at the offset's floor and a lock that cannot be read each refused in
+  its own words there, and *go on* that waits for an action handed to Live, fixed by #1090's plan (§28.13.5, §30.2 D6,
+  2026-12-31); what a recipe needs of a stand, said before its first step (four needs, a
   press that stamps nothing on a stand that lacks one, the tool's card, `smc recipes check`, a step skipped whole)
   fixed by #868's plan (§35, 2026-12-17); the fields looked at and edited at the 40x in the tool (a mode of the
   choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
@@ -11437,6 +11439,8 @@ are its two other halves.
   5. `autofocus_locked` false: `why` = `the autofocus does not read locked`;
   6. otherwise `None`.
 
+  *Amended by §28.13.5 (#1090)*: a lock that cannot be read, and a lock at the offset's floor.
+
   Each text is `NOT_LOCKED.format(why=..., well=_well(f), map=_map(f))`.
 
   `NOT_LOCKED: Final = "{why}: lock the autofocus on the cells in {well} at {map}, then go on; smc locks it again
@@ -11483,6 +11487,43 @@ its answer can still be undone).
 
 **Not verified (for the owner)**: at the Ti2-E, the operator's tool at the focus question without a lock (the
 refusal, then *Lock the autofocus* and *go on*), and the map's relock after it.
+
+#### 28.13.5 A lock the map could not repeat, and a lock that cannot be read (#1090)
+
+Fixed by #1090's plan (design session, 2026-12-31). Measured on `main` `16fc3a95`, on the declared `FakeCore` stand
+of `test_plate_page_recipe.py` (Z 4251.62, the offset at 0): `engage()` locks from the floor at Z 3065.0, and *go on*
+at a question with `_not_locked` **is taken**. The recipe then registers the plate and is refused at the map, by m2
+§12.15 D27, in other words. That is what D85 is there to prevent (FM-353). With `isContinuousFocusLocked` raising, the
+refusal reads `the autofocus does not read locked`, which is not what was read (FM-19, FM-155).
+
+D86's list, after the turret's item 4, becomes:
+
+5. `autofocus_locked` is `None`: `why` = `the autofocus's lock could not be read (the log says why)`;
+6. `autofocus_locked` is `False`: `why` = `the autofocus does not read locked`, as before;
+7. `autofocus_at_floor`: the text is `FOCUS_AT_THE_FLOOR.format(well=_well(f), map=_map(f))`, not
+   `FOCUS_NOT_LOCKED`'s: the operator has locked, and the thing left to do is the knob;
+8. otherwise `None`.
+
+`FOCUS_AT_THE_FLOOR: Final = "the autofocus is locked at its lowest offset, where smc never locks again: turn the
+focus knob until the cells in {well} are sharp at {map}, then go on"`. It says *lowest offset*, not *floor*: the
+operator reads it.
+
+- **Facts.** `RecipeFacts.autofocus_locked: bool | None = False`: `None` is a read that failed on a stand that has an
+  autofocus; `False` stays the answer with none, and with the stand closed. `RecipeFacts.autofocus_at_floor: bool =
+  False`, right after `autofocus_can_engage`: a lock that reads locked with `drive.offset_at_its_floor(microscope)`
+  (m2 §12.15 D40). The offset is read only under a lock, in the same `reading()` as the lock. When either read fails,
+  the lock is `None` and the WARNING says why, once per failing streak as today: the map's `Engage` reads the offset
+  too, and could not lock again without it.
+- **Who else reads them.** The first well's `well-plane` question refuses through the same `_not_locked` (§30.13.8
+  D95), so a new reference locked at the floor is refused there too. **Another well's `well-plane` question refuses
+  the floor, and only that** (D95 amended; D64 still leaves the rest to the tool): not in a dry run,
+  `autofocus_at_floor` answers `FOCUS_AT_THE_FLOOR` with that well. Its offset is the one the map's scan engages at in
+  that well (§30.13 D68), and from the floor the scan would take a first lock there, in a plane the operator never
+  saw. The timelapse recipe takes the same `focus-map` step.
+- **A dry run** and a stand that holds focus one shot at a time are still not refused.
+- The recipe's version stays 10: no step, key or order changes (D88).
+
+**Failure modes**: FM-19, FM-98, FM-155, FM-353.
 
 ## 29. The stand session out of the page's controller (#780)
 
@@ -11930,9 +11971,26 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
   outcome, so the view says how a Connect that failed ended on the warning line, line for line (#1177).
 - **D6. The tool ends Live for the operator.** A press on `focus` while Live goes calls `page.live(False)`,
   shows `Ending Live, then going on`, and the view runs the recipe at the first tick at which
-  `status().running` is `None`, once (a second press while it waits does nothing more). The asks lose "end
+  `status().running` is `None`, once (a second press while it waits does nothing more). *Amended by #1090
+  (2026-12-31), below.* The asks lose "end
   Live, then" and say "then go on" for "then press Run the recipe" (`ASK_FOCUS_REGISTER`, `ASK_FOCUS_SCAN`,
   `ASK_FOCUS_LEFT_OUT`); the recipe's version is unchanged (the steps and actions are).
+  - **Live ends once its worker holds no action** (#1090). Live runs a drive action between two frames, and an action
+    still waiting when Live ends is dropped (m5 §6.3, #295). Measured on `main` `16fc3a95`: *Lock the autofocus*, then
+    *In focus: go on* at once, with Live on, drops the lock (`autofocus engage was not run`), and the question refuses
+    the answer for want of the lock just asked for. So a press during Live is only kept, and `_follow_live` calls
+    `page.live(False)` at the first tick that finds nothing handed to Live, which is the press's own tick when
+    nothing is. The operator's presses are carried out in the order made. `StandSession.handed_to_live -> str |
+    None` (and `PlatePage`'s, which passes it on) names the action that waits, else the one that runs, read under
+    `_lock` with no device call. The line under the button is `ENDING_LIVE` in both cases. *Focus {first} again*
+    (§30.13.8 D89) waits the same way.
+  - **A lock that did not come drops the press.** When the view's own *Lock the autofocus* ended without a lock, a
+    *go on* that waited for it is dropped, Live stays on, and the warning line keeps how the lock ended (#1134's
+    words): the question would refuse the answer with less to say. *Focus {first} again* needs no lock and is not
+    dropped. A STOP still drops both.
+  - Not chosen: *go on refused while an action waits* (a second press for the operator, who did nothing wrong), and
+    *Live's end runs a waiting engage as it runs a switch-off*: the end of Live is also STOP's, and no engage is sent
+    after a STOP (FM-88).
 - **D7. The bench loses its button and keeps the line.** `recipe_button`, `on_run_recipe` and the button's half
   of `_draw_recipe` go; `recipe_text` stays in the bench's header, where the expert sees where the tool's recipe
   stands. `RUN_THE_RECIPE` stays: it is the activity's name and the strip's prefix. `docs/ui/plate-page.md`'s
@@ -13680,7 +13738,8 @@ cells at 0, B3's at +15 µm, the lock following the offset at 10 units/µm):
   so that `pending_ask`'s `Ask` refuses as an `Ask` does, before the stamp, nothing moved (FM-353).
   `plate-to-nis`'s `well-plane` refuses only the first well's question, with `_not_locked(facts)` (§28.13 D86's
   words, `FOCUS_NOT_LOCKED`): D92's answer relies on the operator's lock. Another well's question refuses
-  nothing at the click: D64 decides on resume, as today.
+  nothing at the click: D64 decides on resume, as today. *Amended by §28.13.5 (#1090)*: it refuses a lock at the
+  offset's floor.
 - **D96. An *at its edge* says on which side.** `well_planes/algorithm.py` (pure): `edge_side(scores:
   Sequence[float]) -> EdgeSide | None` reads the scores of the planes that landed as `find_peak` smooths them:
   `up` when the run of the smoothed maximum reaches the last smoothed plane, `down` when it reaches the first,

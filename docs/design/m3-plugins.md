@@ -28,7 +28,7 @@
   #1043 (2026-12-16); the record's matrices and the measure's rendering the
   overlay shares, §34.9, for issue #1056 (2026-12-21); a stand whose rows run toward +Y, §35, for issue #1037
   (2026-12-16); a plate check whose walls were imaged at another Z, §27.10, for
-  issue #1045 (2026-12-16).
+  issue #1045 (2026-12-16), its words amended for #1090 (2026-12-31).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -12259,10 +12259,21 @@ Fixed by #1045's plan (design session, 2026-12-16), from the Ti2-E visit of
   `the walls were imaged at Z {check:.1f} µm, {apart:.1f} µm from the
   {registered:.1f} µm plate-walls imaged them at under {objective}, so this
   check cannot tell whether the plate moved: focus on the cells again, then
-  check again; out of focus it measured {wells}`, where `{objective}` is
+  check again; if the cells were already sharp, the registration was not:
+  {again}; it measured {wells}`, where `{again}` is `setup.again`, `{objective}` is
   `objective_text(setup.objective)` and `{wells}` is the list `_moved` makes
   (`B2 lies 11.7 µm from its registered centre (+4.5, +10.8) and C5 31.2 µm
   (+28.0, -13.9)`).
+  - *Amended by #1090 (2026-12-31)*: the text said `check again; out of focus
+    it measured {wells}`, which blames the check. Two medians apart do not say
+    which side was out of focus: a registration imaged out of focus, then
+    checked in focus, sent the operator to focus again on cells already sharp.
+    The text now gives both answers, the check's first, as it is the one seen
+    (2026-12-09). `setup.again` is what the verdict's own refusal says to do,
+    so the scan's and the tool's words stay their own.
+  - The registered Z and the registered centre of a well come from one record: a
+    `walls.wells` that names a well twice (no smc writes one) gives its last fit
+    to both, and its frames count once.
   - The median, so that one late read among a check's frames moves nothing.
   - 50 µm: above every normal difference listed, and the case met lay 1186 µm
     away. Chosen, not measured; revisited when a check at the stand comes near
