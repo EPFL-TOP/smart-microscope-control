@@ -78,6 +78,8 @@ from smc.recipes import (
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_LEFT_OUT,
     ASK_PLATE_ON,
+    FOCUS_AT_THE_FLOOR,
+    FOCUS_NOT_LOCKED,
     PLATE_TO_NIS,
     SKIP_SHIFT,
 )
@@ -1860,13 +1862,16 @@ def test_a_well_the_map_scan_left_out_is_named_on_the_recipes_last_line(
     )
 
 
-def test_the_lock_fact_is_false_on_a_read_that_fails_and_logged_once(
+def test_the_lock_fact_is_unknown_on_a_read_that_fails_and_logged_once(
     make_page: Callable[..., PlatePage],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     page = make_page()
-    probe = _probe(lambda f: None if f.autofocus_locked else "not locked")
+    # ``None`` is a read that failed, never "not locked" (m5 §28.13.5, FM-19).
+    probe = _probe(
+        lambda f: {True: None, False: "not locked", None: "unknown"}[f.autofocus_locked]
+    )
     stand = page.session._microscope
     assert stand is not None
     autofocus = stand.require(Autofocus)
@@ -1876,8 +1881,8 @@ def test_the_lock_fact_is_false_on_a_read_that_fails_and_logged_once(
 
     monkeypatch.setattr(autofocus, "is_locked", fails)
     with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
-        assert _click(page, probe) == "Run the recipe stopped at The probe: not locked"
-        assert _click(page, probe) == "Run the recipe stopped at The probe: not locked"
+        assert _click(page, probe) == "Run the recipe stopped at The probe: unknown"
+        assert _click(page, probe) == "Run the recipe stopped at The probe: unknown"
 
     line = (
         "autofocus: its lock could not be read: CoreError: is_locked failed on the fake"
@@ -2269,6 +2274,181 @@ def test_the_recipe_engage_at_the_floor_on_a_ti2e_stand_leaves_z_where_it_is(
     assert "at the offset's floor (0" in text
     assert core.getPosition("Z") == EYE_Z_UM
     assert "enableContinuousFocus(True)" not in core.log
+
+
+def _focus_question(
+    refuse_when: Callable[[RecipeFacts], str | None] | None = None,
+) -> Recipe:
+    """``plate-to-nis``' focus question, then a tool; ``refuse_when`` in place of its own when given."""
+    [asked] = [
+        action
+        for step in PLATE_TO_NIS.steps
+        if step.key == "focus-map"
+        for action in step.actions
+        if isinstance(action, Ask)
+    ]
+    assert asked.refuse_when is not None
+    if refuse_when is not None:
+        asked = dataclasses.replace(asked, refuse_when=refuse_when)
+    return Recipe(
+        name="test-focus-question",
+        version=1,
+        title="A test focus question",
+        steps=(
+            RECIPE.steps[0],
+            Step(
+                "focus-map",
+                lambda f: "The focus",
+                (asked,),
+                lambda f: None,
+            ),
+            Step(
+                "work",
+                lambda f: "The work",
+                (Run("alpha"),),
+                lambda f: f.unusable("alpha"),
+            ),
+        ),
+    )
+
+
+def _ti2e_at_the_question(
+    make_page: Callable[..., PlatePage], recipe: Recipe
+) -> tuple[PlatePage, FakeCore]:
+    """A Ti2-E-like stand at ``recipe``'s focus question: Z by eye, the offset at its floor, 0."""
+    core = FakeCore.demo_like()
+    core.setPosition("Z", EYE_Z_UM)
+    core.autofocus_target_um = lambda: (
+        FLOOR_PLANE_UM + 0.1575 * core.getAutoFocusOffset()
+    )
+    page = make_page(profile=_ti2e_keys(), core=core)
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    assert _click(page, recipe).startswith("Run the recipe: Focus on the cells in B2")
+    return page, core
+
+
+def test_go_on_at_a_lock_from_the_floor_is_refused_and_the_knob_lets_it_through(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # m5 §28.13.5, FM-353: the lock is taken from the floor and the knob left alone. The answer
+    # was taken, the plate registered, and the map refused to repeat the lock in other words.
+    recipe = _focus_question()
+    page, core = _ti2e_at_the_question(make_page, recipe)
+    autofocus = page.session._stand().require(Autofocus)
+    # An offset at its floor with nothing locked is no lock at the floor: the question of
+    # another well would refuse *go on* for a lock that is not there.
+    assert page.session._autofocus_lock() == (False, False)
+    assert autofocus.engage() is True
+    assert page.session._autofocus_lock() == (True, True)
+    assert core.getPosition("Z") == pytest.approx(FLOOR_PLANE_UM)
+    before = run_doc.read_bytes()
+    core.log.clear()
+
+    outcome = _click(page, recipe)
+
+    assert outcome == "Run the recipe: " + FOCUS_AT_THE_FLOOR.format(well="B2", map=TEN)
+    assert run_doc.read_bytes() == before
+    assert _Stub.ran == []
+    # Refused with the lock still held: the knob is all that is left to do.
+    assert core.log == []
+    assert autofocus.is_locked() is True
+
+    # The knob, under the lock: the offset leaves the floor, and the same press goes on.
+    core.setAutoFocusOffset(7480.0)
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+    assert [e.action for e in _events(run_doc) if e.kind == "answered"] == [
+        "ask focus-map"
+    ]
+    assert _Stub.ran == ["alpha"]
+
+
+def test_a_lock_that_cannot_be_read_is_said_as_such_at_the_question(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recipe = _focus_question()
+    page, core = _ti2e_at_the_question(make_page, recipe)
+    autofocus = page.session._stand().require(Autofocus)
+    core.setAutoFocusOffset(7480.0)
+    core.enableContinuousFocus(True)
+    assert autofocus.is_locked() is True
+    before = run_doc.read_bytes()
+    unread = "Run the recipe: " + FOCUS_NOT_LOCKED.format(
+        why="the autofocus's lock could not be read (the log says why)",
+        well="B2",
+        map=TEN,
+    )
+
+    # The lock's own read, then the offset's under a lock that reads: the map's Engage needs
+    # both, so neither is "not locked" nor a lock above the floor.
+    for read in ("is_locked", "offset_native"):
+
+        def fails(read: str = read) -> bool:
+            raise CoreError(f"{read} failed on the fake")
+
+        caplog.clear()
+        with (
+            monkeypatch.context() as patch,
+            caplog.at_level(logging.WARNING, logger="smc.ui.session"),
+        ):
+            patch.setattr(autofocus, read, fails)
+            assert _click(page, recipe) == unread
+            assert _click(page, recipe) == unread
+        # One line for the streak, not one a read of the facts (FM-62).
+        assert [
+            r.getMessage() for r in caplog.records if "its lock" in r.getMessage()
+        ] == [
+            f"autofocus: its lock could not be read: CoreError: {read} failed on the fake"
+        ]
+        # Read again, the streak ends: the next failing read is said again.
+        assert page.session._autofocus_lock() == (True, False)
+
+    assert run_doc.read_bytes() == before
+    assert _Stub.ran == []
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+
+
+def test_a_document_that_cannot_be_read_at_a_refusing_question_is_said_and_nothing_is_stamped(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The press reads the facts twice: for the recipe's needs, then for the question. Only the
+    # second read fails here, so it is the question's own branch that answers (FM-24, FM-98).
+    asked: list[RecipeFacts] = []
+
+    def refuse_when(facts: RecipeFacts) -> str | None:
+        asked.append(facts)
+        return None
+
+    recipe = _focus_question(refuse_when)
+    page, _ = _ti2e_at_the_question(make_page, recipe)
+    before = run_doc.read_bytes()
+    original = session_module.StandSession._recipe_facts
+    reads: list[None] = []
+
+    def held(self: Any, *args: Any) -> RecipeFacts | str:
+        reads.append(None)
+        if len(reads) == 2:
+            return "run.json: could not be read\n(another program holds it)"
+        return original(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_module.StandSession, "_recipe_facts", held)
+        outcome = _click(page, recipe)
+
+    assert outcome == (
+        "Run the recipe: run document: run.json: could not be read (another program "
+        "holds it)"
+    )
+    assert len(reads) == 2
+    assert asked == []
+    assert run_doc.read_bytes() == before
+    assert _Stub.ran == []
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
 
 
 def test_the_recipe_engage_in_a_dry_run_says_what_a_real_run_needs(

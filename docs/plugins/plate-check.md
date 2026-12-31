@@ -90,14 +90,17 @@ the wells it measured (`WallFrame.z_um`). More than 50 µm apart (`Z_APART_UM`),
 the Z and not the plate:
 
 ```text
-the walls were imaged at Z 3064.8 µm, 1186.9 µm from the 4251.7 µm plate-walls imaged them at under 2-Plan Fluor 10x, so this check cannot tell whether the plate moved: focus on the cells again, then check again; out of focus it measured B2 lies 11.7 µm from its registered centre (+4.5, +10.8) and C5 31.2 µm (+28.0, -13.9)
+the walls were imaged at Z 3064.8 µm, 1186.9 µm from the 4251.7 µm plate-walls imaged them at under 2-Plan Fluor 10x, so this check cannot tell whether the plate moved: focus on the cells again, then check again; if the cells were already sharp, the registration was not: register it again (plate-walls) before a scan, a drive to a well, a route or an NIS export; it measured B2 lies 11.7 µm from its registered centre (+4.5, +10.8) and C5 31.2 µm (+28.0, -13.9)
 ```
 
 Blurred walls fit circles off their centres: at the Ti2-E on 2026-12-09 the check
 imaged walls 1.19 mm under the registration's, after a lock from the offset's floor,
 and said three times that a plate that had not moved had moved. The refusal is a
 `WallsAtAnotherZError` (a `PluginRunError`, not a `PlateMovedError`: registering again is
-not its answer). Nothing of Z is said by a check that passes, by a check under another
+not its first answer). Two Z apart do not say which of the two was out of focus, so the
+text gives both answers in order: focus again and check again, and, when the cells were
+already sharp, register again, because it is the registration that was made out of focus
+(#1090). Nothing of Z is said by a check that passes, by a check under another
 objective (Z differs by the turn), or when either side holds no Z (a registration from
 before #837, a stand with no focus drive). The 50 µm are chosen, not measured: above the
 eye against a lock (about 12 µm), the bottom between wells (up to 31 µm) and an engage's

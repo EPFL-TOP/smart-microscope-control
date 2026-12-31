@@ -1202,15 +1202,22 @@ Live, the Z buttons and the map are yours (the fourth is the choice of the field
    *Autofocus on*, or the stand's own button) once the cells are sharp. The layer engages again
    only at an offset it has seen locked at that objective, so this lock is what the recipe relocks
    at after the registration, and what the focus map is taken under. Live may be going when you
-   press *In focus: go on*: the tool ends it and goes on. **Going on without that lock is
-   refused** (m5 §28.13, #1045), before anything is written or moved, on the focus screen and on
+   press *In focus: go on*: the tool ends it and goes on, once a lock you have just asked for
+   has come. **Going on without that lock is refused** (m5 §28.13, #1045), before anything is
+   written or moved, on the focus screen and on
    the bench's strip: `the autofocus does not read locked: lock the autofocus on the cells in B2
    at <the 10x>, then go on; smc locks it again only where you locked it`, with `the turret
    reads <label>, not <the 10x>` in place of the first clause when the turret is elsewhere, and
-   `the stand is not connected` when it is closed. The question stays asked: lock, then press
-   again. A dry run, and a stand whose autofocus holds focus one shot at a time, are not refused
-   here. On 2026-12-09 at the Ti2-E an answer with no lock let the map lock from the offset's
-   floor 1.2 mm under the cells; the map now only repeats your lock (below).
+   `the stand is not connected` when it is closed, and `the autofocus's lock could not be read
+   (the log says why)` when the read fails, which is not a lock that is off. **A lock at the
+   lowest offset is refused too** (#1090): *Lock the autofocus* from there switches the
+   autofocus on well under the cells, and only the focus knob brings the lock up to them. The
+   line says so: `the autofocus is locked at its lowest offset, where smc never locks again:
+   turn the focus knob until the cells in B2 are sharp at <the 10x>, then go on`. The question
+   stays asked: lock, or turn the knob, then press again. A dry run, and a stand whose
+   autofocus holds focus one shot at a time, are not refused here. On 2026-12-09 at the
+   Ti2-E an answer with no lock let the map lock from the offset's floor 1.2 mm under the
+   cells; the map now only repeats your lock (below).
 3. *At <the 40x>, focus up from below to the first sharp plane of cells in B2 with Live and the Z
    buttons, then go on* (version 9, m5 §30.14 D71): the recipe has turned to the scan objective
    and driven to the first well clicked. Focus **from below**: the one wrong plane seen lay above

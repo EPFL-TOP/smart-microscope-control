@@ -3115,6 +3115,11 @@ class PlatePage:
         return self._session.engage_answer
 
     @property
+    def handed_to_live(self) -> str | None:
+        """The drive action Live's worker holds, waiting or running (``StandSession.handed_to_live``, m5 §30.2 D6)."""
+        return self._session.handed_to_live
+
+    @property
     def goto_answer(self) -> GotoAnswer | None:
         """What the last *Go to* said for the row of its well, as it is now (m5 §17.12.3).
 

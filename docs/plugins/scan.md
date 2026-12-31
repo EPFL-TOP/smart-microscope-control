@@ -187,8 +187,9 @@ them with the registered centres moved into the plan's objective's frame. It is
   [`plate-check`](plate-check.md#what-it-says)'s words (`the walls were imaged at Z
   3064.8 µm, 1186.9 µm from the 4251.7 µm plate-walls imaged them at under <objective>,
   so this check cannot tell whether the plate moved: focus on the cells again, then check
-  again; out of focus it measured ...`), and never that the plate moved. The scan passes
-  it as the verdict: no frame, the autofocus's sentence after a switch-off, and **no**
+  again; if the cells were already sharp, the registration was not: register it again
+  (plate-walls), then run scan-plan and scan again, ...; it measured ...`), and never that
+  the plate moved. The scan passes it as the verdict: no frame, the autofocus's sentence after a switch-off, and **no**
   `check_plate=false`, since scanning without the check would take every field out of
   focus (109 at the map of 2026-12-09).
 - **A check that could not measure** (no wall in view: a light path that shows none, a

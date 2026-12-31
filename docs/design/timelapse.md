@@ -1199,6 +1199,7 @@ Measured on `demo-zeiss-rough` at `ca6a601b`, D73 with a throwaway prototype of 
   - *Try again* is the operator saying that the well was the right one: at `register`, before the facts are read,
     `Microscope.restore_plate_place()` gives the place back, for that measure. A second refusal withdraws it again.
     `place_plate_um` forgets what was put aside, and so does the end of the connection.
+    **Amended by D89** (#1222): every end of that measure but `done` withdraws it again.
   - The step says it by a new last field, `Step.misplaced: Callable[[RecipeFacts], bool] | None = None`; only this
     recipe's `register` sets it. A registration that *failed* (too few wells) withdraws nothing: smc judged no place.
   - Not chosen: *keep both* (the bench drives one row off, with nothing on the screen that says so); *ask for the well
@@ -1233,6 +1234,30 @@ Measured on `demo-zeiss-rough` at `ca6a601b`, D73 with a throwaway prototype of 
   connection is held. Every line that says "the holder's estimate" of such a place says "the well shown" instead. On
   a stand with D56's key the bench draws no cross, and names no well under the stage, on a map that nothing placed or
   whose registration is from before the connection, and the map's title says why. Other stands are unchanged.
+- **Completed by #1222** (`/plan 1222`, 2026-12-31). **Merging D89 is the owner's answer to that issue's item 1**; D90 to
+  D92 close holes in D73 and D75 and change no choice of the owner's. Measured on `demo-zeiss-rough` at `b5dd1e51`, B2
+  under the objective and A2 named, the refusal, *Try again*, a STOP during the walls and *Resume*: on `main` the bench's
+  *Go to* B2 drove to Y 6447 µm (B2 is at -13653 µm), saying `estimated from the well shown, not registered`; with a
+  throwaway prototype of D89 it is refused with `GOTO_UNPLACED_RESTARTS`, nothing moves, and the next *Try again* measures.
+- **D89 (D73 amended). A place given back at *Try again* is put aside again unless `register` ends `done`.** *Try again*
+  says that the well was right for one measure. A STOP, a failure (too few wells included), a refusal, a fault or a run
+  document that cannot be read leaves that measure without a verdict, and the last verdict was "wrong": the place is
+  withdrawn before the activity ends, and the next *Try again* gives it back again, with no question. A place that was
+  never judged wrong is kept through a STOP, as before. Not chosen: *leave it in use* (what D73's letter gives: the bench
+  drives one row off after a STOP).
+- **D90 (D75 completed). Which marks are from before.** The session reads the document's marks when it takes a stand: at
+  Connect, and when it is built on an open one (`PlatePage(microscope, run_doc)`, a notebook). A page rebuilt on a stand
+  that stayed open so refuses the marks made just before it: nothing dates them. A new run document holds no mark, so
+  `new_run` empties the set, and a document that could not be read at Connect no longer refuses the marks of the plates
+  after it.
+- **D91 (D75 completed). A tool given the place of a mark from before is refused on the page**, in `MARK_PLACED_BEFORE`'s
+  words: each place of the parameters `places_in` names is compared, X and Y, with the marks of the document. No date is
+  added to `Mark`: an older smc would refuse the document (FM-107), and the page does not need it. The console does not
+  judge it: every command is a connection of its own, so there every mark would be from before.
+- **D92 (D73 completed). A registration judged wrong whose record cannot be written is not used by the page.** The session
+  keeps the `failed` record in memory, answers every read of the document with it, and writes it before the next tool
+  runs; while it still cannot, the tool is refused with the document's words. So the bench's *Go to* is refused, not
+  advised against. Another process reads the file, and sees the old record until then.
 
 ### 4.6 The objects chosen on the large mosaic, with the editor's keys (#1144)
 

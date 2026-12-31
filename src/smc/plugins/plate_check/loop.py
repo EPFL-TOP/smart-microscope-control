@@ -115,9 +115,11 @@ class WallsAtAnotherZError(PluginRunError):
     the plate: on 2026-12-09 the check imaged walls 1.19 mm under the
     registration's after a lock from the offset's floor, and said three times
     that a plate that had not moved had moved. Not a ``PlateMovedError``: the
-    scan answers that one by registering again, which is not the answer here;
-    focusing on the cells again is. A ``PluginRunError`` only, so that the
-    runner and every ``except PluginRunError`` see no change.
+    scan answers that one by registering again, which is not the first answer
+    here. Two medians apart do not say which side was out of focus, so the text
+    gives both answers: focus on the cells again, the case seen, then register
+    again when they were sharp already (#1090). A ``PluginRunError`` only, so
+    that the runner and every ``except PluginRunError`` see no change.
     """
 
 
@@ -128,7 +130,8 @@ class CheckSetup:
     ``refs`` are the expected centres (the registered ones plus ``shift_um``) in
     the order measured, ``registered_xy_um`` the registered ones in the same
     order. ``again`` ends the refusal: what the operator does about a plate that
-    moved, which differs between the scan and the tool. ``assumed`` is the soft
+    moved, which differs between the scan and the tool; the refusal of walls at
+    another Z gives it as its second answer. ``assumed`` is the soft
     limits' line, or nothing. ``registered_z_um`` is the median Z of the
     registration's wall frames of the chosen wells, ``None`` when none holds one
     (a record from before #837, a stand with no focus drive): unknown, never
@@ -204,8 +207,11 @@ def prepare_check(
             f"images {objective_text(walls.objective)}: register it again with "
             "plate-walls",
         )
-    measured = {fit.well: fit.center_xy_um for fit in walls.wells}
-    chosen = _chosen_wells(stage, wells, walls.wells, measured)
+    # One record a well, for its centre and its Z alike (m3 §27.10 D6): a list that names
+    # a well twice (no smc writes one) gives its last fit to both, its frames counted once.
+    fit_of = {fit.well: fit for fit in walls.wells}
+    measured = {name: fit.center_xy_um for name, fit in fit_of.items()}
+    chosen = _chosen_wells(stage, wells, tuple(fit_of.values()), measured)
 
     diameter_um = float(useq.WellPlate.from_str(plate.plate).well_size[0]) * 1000.0
     check_frame(stage, matrix, shape, diameter_um)
@@ -257,7 +263,7 @@ def prepare_check(
         assumed=tuple(assumed),
         # The chosen wells' frames only (m3 §27.10 D6): the bottom differs between the
         # wells of one plate by up to 31 µm (#777).
-        registered_z_um=_median_z(fit for fit in walls.wells if fit.well in chosen),
+        registered_z_um=_median_z(fit_of[name] for name in chosen),
     )
 
 
@@ -468,7 +474,8 @@ def _at_another_z(setup: CheckSetup, checked: list[CheckedWell]) -> str | None:
         f"the walls were imaged at Z {check_z_um:.1f} µm, {apart_um:.1f} µm from the "
         f"{setup.registered_z_um:.1f} µm plate-walls imaged them at under "
         f"{objective_text(setup.objective)}, so this check cannot tell whether the plate "
-        f"moved: focus on the cells again, then check again; out of focus it measured "
+        f"moved: focus on the cells again, then check again; if the cells were already "
+        f"sharp, the registration was not: {setup.again}; it measured "
         f"{_wells_clause(setup, checked)}"
     )
 
