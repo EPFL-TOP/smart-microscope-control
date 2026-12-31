@@ -246,9 +246,9 @@ def sweep(
     and the sweep goes on; ``reason`` is the first line of the
     ``FocusDriveOffTarget``. The sweep scores each plane at its readback, so a
     plane read off is a point to leave out, not a reason to lose the others;
-    the returned tuples hold the planes that landed only. Without it (the scan
-    and ``focus-on-cells``, D84), the first such plane ends the sweep, as
-    before.
+    the returned tuples hold the planes that landed only. ``well-planes`` and
+    ``focus-on-cells`` pass it (m3 §21.13 D28). Without it (the scan, D84),
+    the first such plane ends the sweep, as before.
 
     Raises:
         FocusDriveOffTarget: A readback, read again once, was still farther

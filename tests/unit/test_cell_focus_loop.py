@@ -154,7 +154,7 @@ def test_a_callback_that_raises_is_not_chained_to_the_drive_error(
 def test_without_on_off_target_a_plane_off_its_target_still_ends_the_sweep(
     fake_core: FakeCore, fake_microscope: Microscope
 ) -> None:
-    # D84: the scan and focus-on-cells pass nothing, and keep their behaviour.
+    # D84: the scan passes nothing, and keeps its behaviour.
     seen: list[int] = []
     with pytest.raises(FocusDriveOffTarget, match=r"after a move to 0\.00 µm"):
         _sweep_missing_plane(fake_core, fake_microscope, 4, None, seen)
