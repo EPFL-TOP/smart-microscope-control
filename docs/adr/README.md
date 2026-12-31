@@ -24,6 +24,7 @@ and why.
 | [0014](0014-ssh-to-the-stands.md) | SSH to the stands: read-only first, then steps opened one at a time | accepted |
 | [0015](0015-process-layer-over-imaging-server-kit.md) | The process layer: any frame process local or served, ordered targets, local catch-up, the server's code kept in step (amends 0011) | accepted |
 | [0016](0016-what-the-tool-keeps-of-its-user.md) | What the tool keeps of its user: a journal that is deleted, labels that travel with the images, nobody named | accepted |
+| [0017](0017-frozen-dependencies.md) | The dependencies are frozen in one file, and an update is an issue (builds on 0009, 0015) | proposed |
 
 ## Statuses
 

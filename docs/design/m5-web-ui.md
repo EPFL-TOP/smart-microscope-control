@@ -45,7 +45,9 @@
   choice shown on the well, large (a question before the list, the band along the wall and *Choose again*, the
   mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11); an answer the
   next step relies on, refused without the operator's lock, and the map's relock that takes no first lock fixed by
-  #1045's plan (§28.13, 2026-12-16); what a recipe needs of a stand, said before its first step (four needs, a
+  #1045's plan (§28.13, 2026-12-16), with a lock at the offset's floor and a lock that cannot be read each refused in
+  its own words there, and *go on* that waits for an action handed to Live, fixed by #1090's plan (§28.13.5, §30.2 D6,
+  2026-12-31); what a recipe needs of a stand, said before its first step (four needs, a
   press that stamps nothing on a stand that lacks one, the tool's card, `smc recipes check`, a step skipped whole)
   fixed by #868's plan (§35, 2026-12-17); the fields looked at and edited at the 40x in the tool (a mode of the
   choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
@@ -54,7 +56,8 @@
   #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22);
   the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24);
   the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24);
-  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27).
+  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27);
+  the journal of the actions, fixed by #1077's plan (§44, 2026-12-31).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -11436,6 +11439,8 @@ are its two other halves.
   5. `autofocus_locked` false: `why` = `the autofocus does not read locked`;
   6. otherwise `None`.
 
+  *Amended by §28.13.5 (#1090)*: a lock that cannot be read, and a lock at the offset's floor.
+
   Each text is `NOT_LOCKED.format(why=..., well=_well(f), map=_map(f))`.
 
   `NOT_LOCKED: Final = "{why}: lock the autofocus on the cells in {well} at {map}, then go on; smc locks it again
@@ -11482,6 +11487,43 @@ its answer can still be undone).
 
 **Not verified (for the owner)**: at the Ti2-E, the operator's tool at the focus question without a lock (the
 refusal, then *Lock the autofocus* and *go on*), and the map's relock after it.
+
+#### 28.13.5 A lock the map could not repeat, and a lock that cannot be read (#1090)
+
+Fixed by #1090's plan (design session, 2026-12-31). Measured on `main` `16fc3a95`, on the declared `FakeCore` stand
+of `test_plate_page_recipe.py` (Z 4251.62, the offset at 0): `engage()` locks from the floor at Z 3065.0, and *go on*
+at a question with `_not_locked` **is taken**. The recipe then registers the plate and is refused at the map, by m2
+§12.15 D27, in other words. That is what D85 is there to prevent (FM-353). With `isContinuousFocusLocked` raising, the
+refusal reads `the autofocus does not read locked`, which is not what was read (FM-19, FM-155).
+
+D86's list, after the turret's item 4, becomes:
+
+5. `autofocus_locked` is `None`: `why` = `the autofocus's lock could not be read (the log says why)`;
+6. `autofocus_locked` is `False`: `why` = `the autofocus does not read locked`, as before;
+7. `autofocus_at_floor`: the text is `FOCUS_AT_THE_FLOOR.format(well=_well(f), map=_map(f))`, not
+   `FOCUS_NOT_LOCKED`'s: the operator has locked, and the thing left to do is the knob;
+8. otherwise `None`.
+
+`FOCUS_AT_THE_FLOOR: Final = "the autofocus is locked at its lowest offset, where smc never locks again: turn the
+focus knob until the cells in {well} are sharp at {map}, then go on"`. It says *lowest offset*, not *floor*: the
+operator reads it.
+
+- **Facts.** `RecipeFacts.autofocus_locked: bool | None = False`: `None` is a read that failed on a stand that has an
+  autofocus; `False` stays the answer with none, and with the stand closed. `RecipeFacts.autofocus_at_floor: bool =
+  False`, right after `autofocus_can_engage`: a lock that reads locked with `drive.offset_at_its_floor(microscope)`
+  (m2 §12.15 D40). The offset is read only under a lock, in the same `reading()` as the lock. When either read fails,
+  the lock is `None` and the WARNING says why, once per failing streak as today: the map's `Engage` reads the offset
+  too, and could not lock again without it.
+- **Who else reads them.** The first well's `well-plane` question refuses through the same `_not_locked` (§30.13.8
+  D95), so a new reference locked at the floor is refused there too. **Another well's `well-plane` question refuses
+  the floor, and only that** (D95 amended; D64 still leaves the rest to the tool): not in a dry run,
+  `autofocus_at_floor` answers `FOCUS_AT_THE_FLOOR` with that well. Its offset is the one the map's scan engages at in
+  that well (§30.13 D68), and from the floor the scan would take a first lock there, in a plane the operator never
+  saw. The timelapse recipe takes the same `focus-map` step.
+- **A dry run** and a stand that holds focus one shot at a time are still not refused.
+- The recipe's version stays 10: no step, key or order changes (D88).
+
+**Failure modes**: FM-19, FM-98, FM-155, FM-353.
 
 ## 29. The stand session out of the page's controller (#780)
 
@@ -11929,9 +11971,26 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
   outcome, so the view says how a Connect that failed ended on the warning line, line for line (#1177).
 - **D6. The tool ends Live for the operator.** A press on `focus` while Live goes calls `page.live(False)`,
   shows `Ending Live, then going on`, and the view runs the recipe at the first tick at which
-  `status().running` is `None`, once (a second press while it waits does nothing more). The asks lose "end
+  `status().running` is `None`, once (a second press while it waits does nothing more). *Amended by #1090
+  (2026-12-31), below.* The asks lose "end
   Live, then" and say "then go on" for "then press Run the recipe" (`ASK_FOCUS_REGISTER`, `ASK_FOCUS_SCAN`,
   `ASK_FOCUS_LEFT_OUT`); the recipe's version is unchanged (the steps and actions are).
+  - **Live ends once its worker holds no action** (#1090). Live runs a drive action between two frames, and an action
+    still waiting when Live ends is dropped (m5 §6.3, #295). Measured on `main` `16fc3a95`: *Lock the autofocus*, then
+    *In focus: go on* at once, with Live on, drops the lock (`autofocus engage was not run`), and the question refuses
+    the answer for want of the lock just asked for. So a press during Live is only kept, and `_follow_live` calls
+    `page.live(False)` at the first tick that finds nothing handed to Live, which is the press's own tick when
+    nothing is. The operator's presses are carried out in the order made. `StandSession.handed_to_live -> str |
+    None` (and `PlatePage`'s, which passes it on) names the action that waits, else the one that runs, read under
+    `_lock` with no device call. The line under the button is `ENDING_LIVE` in both cases. *Focus {first} again*
+    (§30.13.8 D89) waits the same way.
+  - **A lock that did not come drops the press.** When the view's own *Lock the autofocus* ended without a lock, a
+    *go on* that waited for it is dropped, Live stays on, and the warning line keeps how the lock ended (#1134's
+    words): the question would refuse the answer with less to say. *Focus {first} again* needs no lock and is not
+    dropped. A STOP still drops both.
+  - Not chosen: *go on refused while an action waits* (a second press for the operator, who did nothing wrong), and
+    *Live's end runs a waiting engage as it runs a switch-off*: the end of Live is also STOP's, and no engage is sent
+    after a STOP (FM-88).
 - **D7. The bench loses its button and keeps the line.** `recipe_button`, `on_run_recipe` and the button's half
   of `_draw_recipe` go; `recipe_text` stays in the bench's header, where the expert sees where the tool's recipe
   stands. `RUN_THE_RECIPE` stays: it is the activity's name and the strip's prefix. `docs/ui/plate-page.md`'s
@@ -13679,7 +13738,8 @@ cells at 0, B3's at +15 µm, the lock following the offset at 10 units/µm):
   so that `pending_ask`'s `Ask` refuses as an `Ask` does, before the stamp, nothing moved (FM-353).
   `plate-to-nis`'s `well-plane` refuses only the first well's question, with `_not_locked(facts)` (§28.13 D86's
   words, `FOCUS_NOT_LOCKED`): D92's answer relies on the operator's lock. Another well's question refuses
-  nothing at the click: D64 decides on resume, as today.
+  nothing at the click: D64 decides on resume, as today. *Amended by §28.13.5 (#1090)*: it refuses a lock at the
+  offset's floor.
 - **D96. An *at its edge* says on which side.** `well_planes/algorithm.py` (pure): `edge_side(scores:
   Sequence[float]) -> EdgeSide | None` reads the scores of the planes that landed as `find_peak` smooths them:
   `up` when the run of the smoothed maximum reaches the last smoothed plane, `down` when it reaches the first,
@@ -17206,7 +17266,11 @@ On `main` `dae6045e`, Panel 1.12.0, macOS, Chromium headless, with throwaway scr
   3. `a` is an action's `started` and `b` is not that action's `ended`: the process died in between;
   4. `a` and `b` are an action's `started` and its `ended` `failed` or `refused`, and the next event is the step's own `ended`
      that is not `done`: work that is made again. A run that ended `failed` because it asks for a well (`Run.asks`) is
-     followed by an `asked`, and counts.
+     followed by an `asked`, and counts;
+  5. `a` is not an action's `started` and `b` is more than `_BETWEEN_STAMPS_S` (10 s) after it: no action was going, so
+     nothing was at work (#1179: a recipe stopped with no event of its own, then pressed again, or a process that died between
+     two actions). The stamps around an action are milliseconds apart: 610 such pairs of the Ti2-E's 17 timelines have
+     0.27 s at most.
 
   A step skipped counts 0. A STOP's part of a scan counts, since the scan is continued. With `now`, the time since the last event
   is added to its step under the same rules (3 and 4 do not apply to an action still going). A scan that *failed* and was then
@@ -17215,7 +17279,9 @@ On `main` `dae6045e`, Panel 1.12.0, macOS, Chromium headless, with throwaway scr
   `<store>/<profile>/recipe-times@<recipe>.json` (`kept_path`'s rule), replaced whole at each finished run. It holds the profile,
   the recipe and its version, when it ended, the number of wells answered, and the seconds of every step. The session writes
   it in `_recipe_done`, and only there. It is not written on a dry run, nor when a record of the document is a dry run's. A
-  write that fails is one log line and **changes nothing of the recipe's outcome** (it is a comfort, not a result).
+  finished run whose times are not kept, for such a record or because the document cannot be read, says why in one log line
+  (#1179: the tool then says `time left not known yet`, with nothing else to say why). A write that fails is one log line and
+  **changes nothing of the recipe's outcome** (it is a comfort, not a result).
 - **D3. A kept time is used or it is not there.** `StandSession.recipe_times(recipe)` answers `None` in a dry run (its scans take no
   frame, and it ends at the map), when nothing is kept, for another version of the recipe, for steps that are not the
   recipe's, and for a file that cannot be read or validated (logged once per text). The view reads it in `refresh`, never at a tick.
@@ -17773,3 +17839,170 @@ Inside the session, the cells' picture keeps the `route` record its visit was ma
 
 **Not verified (for the owner, Refs #198)**: the card's height and the line under the enlarged picture in the stand's browser on
 Windows.
+
+## 44. The journal of the actions (#1077)
+
+Fixed by #1077's plan (design session, 2026-12-31), from [ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md) (*The
+journal*). It adds one file beside the run document, one line on the first screen and one key of the stand file. It changes no
+step, no question and not one byte of the run document. **Merging this section decides it.** Read first where the user is told
+(D8), what a stand file that cannot be read means (D9) and what a killed process can lose (D3).
+
+### 44.1 What was measured (2026-12-31, planning #1077)
+
+On `main` `16fc3a95`, in the worktree's `.venv` on macOS, with a throwaway prototype that was reverted.
+
+- **What a line costs the press**, 2000 presses: 11 us at the median, 0.1 ms at the 99th percentile, 0.9 ms for the first one
+  (it starts the file). With the journal off, 1 us. The thread wrote the 2000 lines in 0.14 s; a line is about 245 bytes.
+- **The UI tests with the journal forced on**: 3733 pass. Of the 6 that fail, 5 pin what this section changes on purpose (a file
+  more in a folder, a module more in `smc.ui`, a pane more in the button's row) and one counts what the bench's frame tick reads (D5).
+- **Two defects of the prototype that those tests found**: a band typed as `nan` made the line refuse its value, and the press failed
+  with it (D4); a `close()` that no longer went through `stop()` broke four tests of the end of the tool (D6).
+- **The first screen's line** under the map is out of the window at 1280 x 620 and at its last line at 1280 x 800. Beside *Connect
+  the stand* it is one line, read in both, and moves nothing.
+
+### 44.2 Decisions
+
+- **D1. The file.** `<stem>.journal.jsonl` beside the run document, JSON lines appended by `smc.run.files.append_lines`. Four lines:
+  `opened` (the last day, the version of smc, the stand's name, dry run or not), `screen` (a page now shows another screen or question),
+  `action`, and `ended` (how an action that went on the worker ended). A press before the run document exists has its line too.
+- **D2. An action is a method, marked once.** `@journalled("<action>", "<argument kept>", ...)` on the methods of `StandSession`, and on
+  those of `PlatePage` that change the page's own state. An action called by another writes no second line. An action that starts an
+  activity is `started`, and its `ended` line names it by `id`; one that ends in the call is `done` or `refused`, with the reason. What
+  runs on the worker by itself (the recipe's own steps) writes nothing: the run document has it. `ended` has `how = None` where the
+  activity does not judge itself; its text says what happened.
+- **D3. The press never waits for the disk.** A daemon thread, `smc-ui-journal`, writes from a queue in the order of the calls. `close()` waits
+  for it for 1 s at most. A crash of the page loses nothing. A server that is killed can lose the lines of its last milliseconds.
+- **D4. The journal never fails an action.** Whatever goes wrong while a line is made or written is kept as text (FM-98), logged once a plate,
+  and said once a plate in each view of the tool (`JOURNAL_NOT_SAVED`), as §42 D8 does. The next line is tried. A number that is not finite is
+  written as its text.
+- **D5. Where the press was made.** The guard of a page's handlers opens a *press*, with the page, the screen, the step and the question drawn.
+  An action reads it from a `ContextVar`. A press that the page refuses before it asks the session for anything is an action `press`, `refused`,
+  with the words shown. A view takes `page.journal` once, when it is made, so that no tick reads it.
+- **D6. STOP is written after the stop was sent**, stamped with the time of the press, and takes no lock (FM-70). `close()` still goes through
+  `stop()`: its line has no page. The STOP that a `connect` carries out on the worker is not written twice.
+- **D7. Nobody is named.** Texts pass through `scrub_text`, cut at 300 characters, after the run's folder became `<run folder>` and the home
+  folder `~`, in both spellings of a Windows path and whatever the case: the last part of a home folder is a login. A folder typed and a
+  preset's file are not kept.
+- **D8. The user is told** by ADR-0016's sentence (`JOURNAL_TOLD`), beside the one button on the `plate` screen of the tool, and in the
+  same words at the top of the bench's first step (not photographed: the build's `/ui-check` reads it). It is not drawn where the journal is off.
+- **D9. Off by default in Python, on in `smc ui`.** Only the command calls `record_actions()`, so a test or a notebook writes no journal. The stand
+  file gains `journal` (optional, `true`). `smc ui` and `smc tool` both read it: the service has no other place to say it. No stand file means on. A
+  stand file that is there and cannot be read means **off**, with a line in the log: a stand that switched it off is never recorded by mistake.
+- **D10. A new plate has its own journal.** `new_run` moves to it; the press that made the plate is in the old one. A file opened again (a restart)
+  gets another `opened` line, with the last day of the first one.
+- **D11. A folder that holds only a journal is empty.** `plate_folder`'s check and `new_run` accept it: otherwise a folder chosen, left for another
+  and chosen again would be refused for a file that the user never made.
+- **D12. The reader.** A screen's time runs from the line that shows it to the next line that shows another one, or to the last line before the next
+  `opened`. Two tabs are one sequence. The time between two actions is never named. `recipe_times.py <run.json>` adds a table under its
+  own when the journal is there; `--journals <file or folder> ...` gives totals over several, one table per version of smc, dry runs apart.
+
+### 44.3 Interface
+
+```python
+# smc/run/journal.py (new; the standard library, pydantic and smc.run.files)
+JOURNAL_VERSION: Final = 1
+KEPT_MONTHS: Final = 6
+Value = str | int | float | bool | tuple[str, ...]
+
+
+class Opened(_Line):  # every line: v, utc
+    line: Literal["opened"]
+    last_day: date
+    smc_version: str
+    stand: str
+    dry_run: bool
+
+
+class ScreenShown(_Placed):  # page ("tool", "bench" or None), screen, step, ask
+    line: Literal["screen"]
+
+
+class ActionMade(_Placed):
+    line: Literal["action"]
+    id: str
+    action: str
+    what: dict[str, Value]
+    how: Literal["done", "refused", "started"]
+    why: str
+
+
+class ActionEnded(_Line):
+    line: Literal["ended"]
+    of: str
+    how: Literal["done", "stopped", "failed"] | None
+    text: str
+
+
+class RunJournal:  # lines, problems; last_day: the first ``opened`` line's
+    ...
+
+
+class ScreenTime(NamedTuple):
+    page: str
+    screen: str
+    step: str | None
+    seconds: float
+    actions: Mapping[str, int]
+    refused: int
+
+
+def journal_path(run_doc: Path) -> Path: ...
+def last_day_from(
+    today: date,
+) -> date: ...  # 31 August + 6 months: the last day of February
+def dump_line(line: JournalLine) -> str: ...  # ASCII
+def parse_journal(data: bytes) -> RunJournal: ...  # never raises, as parse_labels
+def read_journal(path: Path) -> RunJournal: ...  # no file: empty
+def only_a_journal(names: Iterable[str]) -> bool: ...  # nothing, or journals alone
+def screen_times(lines: Sequence[JournalLine]) -> tuple[ScreenTime, ...]: ...
+
+
+# smc/ui/journal.py (new; no Panel)
+JOURNAL_TOLD: Final = (
+    "smc records the actions made here with their times, without your name, "
+    "to improve the tool. Deleted after 6 months."
+)
+JOURNAL_NOT_SAVED: Final = "The actions are not recorded: {why}. The work goes on"
+
+
+class Place(NamedTuple):
+    page: Literal["tool", "bench"]
+    screen: str
+    step: str | None = None
+    ask: str | None = None
+
+
+class SessionJournal:
+    on: bool
+    problem: str  # "" or JOURNAL_NOT_SAVED filled, until a new plate
+
+    def begin(self, run_doc: Path, *, stand: str, dry_run: bool) -> None: ...
+    def use(self, run_doc: Path) -> None: ...  # new_run
+    def pressed(self, place: Place) -> ContextManager[None]: ...
+    def refused(self, text: str) -> None: ...
+    def shown(self, place: Place) -> None: ...
+    def close(self, timeout_s: float) -> bool: ...
+
+
+def journalled(action: str, *keep: str) -> Callable[[F], F]: ...
+
+
+# StandSession and PlatePage
+journal: SessionJournal
+
+
+def record_actions(self) -> None: ...  # called by smc ui, once
+
+
+# smc/launcher.py
+def journal_wanted(
+    path: Path,
+) -> tuple[bool, str]: ...  # D9; the text is the log's line
+```
+
+### 44.4 What this does not do
+
+- No deletion yet: #1224, by the end of June 2027.
+- No mouse, key, zoom, scroll or idle time, and no name.
+- No collector (#1052), and no page of what was said (#639).
+- A tool run from a console (`smc run`) is not in the journal.

@@ -242,8 +242,24 @@ def _valid_json() -> dict[str, Any]:
         ),
         (json.dumps({**_valid_json(), "version": 2}).encode(), "version:"),
         (json.dumps({**_valid_json(), "note": "x"}).encode(), "note:"),
+        # ``json.loads`` raises a plain ``ValueError`` over 4300 digits, a ``RecursionError``
+        # past the nesting limit: both are a file this process will not read. Python 3.10
+        # writes "(4300)" where the later ones write "(4300 digits)" (FM-102).
+        (
+            b'{"version": ' + b"1" * 5000 + b"}",
+            "not JSON that can be read (Exceeds the limit (4300",
+        ),
+        (b"[" * 200_000, "not JSON"),
     ],
-    ids=["not-json", "not-utf8", "naive-time", "version-2", "unknown-key"],
+    ids=[
+        "not-json",
+        "not-utf8",
+        "naive-time",
+        "version-2",
+        "unknown-key",
+        "a-number-past-the-digit-limit",
+        "nested-too-deep",
+    ],
 )
 def test_a_hand_edited_record_is_refused_with_its_label(
     tmp_path: Path, content: bytes, reason: str
@@ -256,6 +272,8 @@ def test_a_hand_edited_record_is_refused_with_its_label(
     assert info.value.label == "kept:demo/Nikon 10X S Fluor"
     assert info.value.reason.startswith(reason)
     assert "\n" not in info.value.reason
+    # The interpreter's advice to a programmer is no line of the tool's.
+    assert "set_int_max_str_digits" not in info.value.reason
     assert str(info.value).startswith("kept:demo/Nikon 10X S Fluor: ")
 
 

@@ -14,14 +14,17 @@ decides nothing: its decisions are the ``NEXT:`` line.
     python scripts/dev/lane.py A1 [--from A1.2] [--wait ...]
     python scripts/dev/lane.py --check <file with a draft Point>
 
-Exit codes: 0 done (or the next action printed); 1 an unknown lane (a letter other
-than ``S`` and ``A`` included: it ends before any ``gh`` call), no Point, or the
-problems that ``--check`` found; 2 a ``gh`` failure; 3 ``--wait`` timed
-out; 4 a usage error or an unexpected crash (a crash must not read as the
-verdict of 1, FM-82). A ``gh`` call that fails for a short GitHub reason (a 5xx,
-a timeout, a body that is not JSON) is tried again, three tries with a pause
-between, in a single run and at every poll of ``--wait``; exit 2 is the third
-failure in a row (#591).
+``--check`` prints the problems of the draft's lanes, or ``ok``, then a ``warning:``
+line when the Point is longer than ``/point`` allows (``POINT_MAX_LINES``).
+
+Exit codes: 0 done (or the next action printed; a ``warning:`` of ``--check`` is not
+a problem); 1 an unknown lane (a letter other than ``S`` and ``A`` included: it ends
+before any ``gh`` call), no Point, or the problems that ``--check`` found; 2 a ``gh``
+failure; 3 ``--wait`` timed out; 4 a usage error or an unexpected crash (a crash
+must not read as the verdict of 1, FM-82). A ``gh`` call that fails for a short
+GitHub reason (a 5xx, a timeout, a body that is not JSON) is tried again, three
+tries with a pause between, in a single run and at every poll of ``--wait``; exit
+2 is the third failure in a row (#591).
 
 The grammar of a lane is fixed in ``/point`` (step 7); ``parse_point`` is its
 only reader. Stdlib only, Python 3.10, ASCII output (#42): the Point's text is
@@ -33,6 +36,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import re
 import subprocess
 import sys
@@ -291,6 +295,39 @@ def check_point(body: str) -> list[str]:
                     f" ({' -> '.join(cycle)}): a lane that waits forever"
                 )
     return problems
+
+
+# A Point is read on a screen, and the owner could not follow two that were long (#1235):
+# the limit counts the lines a screen shows, so a paragraph of history costs what it takes
+# there, not one line. `/point`'s skill names both numbers, and a test holds them together.
+POINT_MAX_LINES = 75
+POINT_LINE_CHARS = 160
+
+
+def screen_lines(body: str) -> int:
+    """The lines ``body`` takes on a screen: a long line as many as its characters fill.
+
+    A blank line is one, the blank lines that end the text are none.
+    """
+    return sum(
+        max(1, math.ceil(len(line) / POINT_LINE_CHARS))
+        for line in body.rstrip().splitlines()
+    )
+
+
+def length_warnings(body: str) -> list[str]:
+    """One line when a draft Point is longer than ``/point`` allows; [] when it is not.
+
+    A warning, not a problem: the lanes of a long Point can still be driven.
+    """
+    lines = screen_lines(body)
+    if lines <= POINT_MAX_LINES:
+        return []
+    return [
+        f"warning: {lines} lines on a screen ({len(body.rstrip().splitlines())} in the"
+        f" file), more than the {POINT_MAX_LINES} that /point allows: cut the history,"
+        " shorten the long lines"
+    ]
 
 
 def after_cycle(lanes: dict[str, list[Step]], step_id: str) -> list[str] | None:
@@ -1146,6 +1183,8 @@ def main(argv: list[str] | None = None) -> int:
             return 4
         problems = check_point(text)
         print("\n".join(ascii_only(p) for p in problems) if problems else "ok")
+        for warning in length_warnings(text):
+            print(warning)
         return 1 if problems else 0
     if not ns.lane:
         ap.error("a lane (S1, S2, ... or A1, A2) or --check FILE is required")

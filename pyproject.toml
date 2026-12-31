@@ -258,6 +258,11 @@ follow_imports = "skip"
 testpaths = ["tests"]
 # Hardware tests are opt-in: `pytest -m hardware --profile nikon-ti2` at the scope.
 addopts = "-ra -m 'not hardware'"
+# The folder of a test that passed is deleted at its end: kept until the end of the run, as
+# pytest does by default, they made 25 GB and filled a Windows runner's disk (#1211). A test
+# that failed keeps its own. To read what a passing test wrote:
+# `pytest -o tmp_path_retention_policy=all --basetemp=<folder> <test>`.
+tmp_path_retention_policy = "failed"
 markers = [
   "hardware: needs a real microscope; deselected by default (see ADR-0005)",
   "demo: runs against Micro-Manager's demo devices (needs `mmcore install`)",
