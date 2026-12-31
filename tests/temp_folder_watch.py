@@ -16,6 +16,7 @@ writes is in the two first numbers, never in the third.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 from pathlib import Path
@@ -37,15 +38,15 @@ def folder_bytes(folder: Path) -> int:
     total = 0
     pending = [str(folder)]
     while pending:
-        try:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
+        with contextlib.suppress(OSError), os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                # Each entry on its own: a file that a thread renamed between the listing
+                # and here must not take the rest of its folder out of the count.
+                with contextlib.suppress(OSError):
                     if entry.is_dir(follow_symlinks=False):
                         pending.append(entry.path)
                     else:
                         total += entry.stat(follow_symlinks=False).st_size
-        except OSError:
-            continue
     return total
 
 

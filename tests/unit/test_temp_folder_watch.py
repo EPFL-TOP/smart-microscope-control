@@ -7,10 +7,13 @@ verdict rests on what the machine has free (FM-388).
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -156,8 +159,13 @@ def test_a_test_that_replaces_disk_usage_does_not_change_the_line(
         import shutil
         from types import SimpleNamespace
 
+        import temp_folder_watch
+
         def test_a_full_disk(monkeypatch):
-            monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=1))
+            full = lambda _: SimpleNamespace(free=1)
+            monkeypatch.setattr(shutil, "disk_usage", full)
+            # As this module's own tests do, whose run has a watch of its own.
+            monkeypatch.setattr(temp_folder_watch, "_disk_usage", full)
         """
     )
     disk(5.0)
@@ -191,6 +199,47 @@ def test_with_workers_one_line_counts_what_each_of_them_left(
 
     result.assert_outcomes(passed=4)
     assert _said(result) == [(8.0, 6.0, 0.04)]
+
+
+def test_the_suite_itself_loads_the_watch(pytestconfig: pytest.Config) -> None:
+    # The other tests load it in runs of their own: without this one, the suite could stop
+    # saying its line and nothing would be red. True in a worker too, which has the module
+    # and no watch.
+    assert pytestconfig.pluginmanager.has_plugin("temp_folder_watch")
+
+
+def test_what_cannot_be_read_leaves_the_rest_in_the_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Gone:
+        """A file that was renamed after its folder was listed."""
+
+        path = str(tmp_path / "gone.tif")
+
+        def is_dir(self, *, follow_symlinks: bool) -> bool:
+            return False
+
+        def stat(self, *, follow_symlinks: bool) -> os.stat_result:
+            raise FileNotFoundError(2, "No such file or directory", self.path)
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.tif").write_bytes(b"0" * 300)
+    (tmp_path / "b.tif").write_bytes(b"0" * 50)
+    real = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(path: str) -> Iterator[list[Any]]:
+        if Path(path) == locked:
+            raise PermissionError(13, "Permission denied", path)
+        with real(path) as entries:
+            found = list(entries)
+        yield [Gone(), *found] if Path(path) == tmp_path else found
+
+    monkeypatch.setattr(temp_folder_watch, "os", SimpleNamespace(scandir=scandir))
+
+    assert temp_folder_watch.folder_bytes(tmp_path) == 350
 
 
 def test_a_disk_that_cannot_be_read_leaves_the_run_as_it_is(
