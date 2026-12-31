@@ -24,6 +24,7 @@ import useq
 
 from smc.plugins.scan.algorithm import RESERVED_NAMES
 from smc.plugins.scan_plan.algorithm import grid_size
+from smc.run.journal import only_a_journal
 from smc.ui.tool import LABEL_PLATE_ON
 
 __all__ = [
@@ -421,8 +422,9 @@ def _refuse_a_folder_that_holds_something(folder: Path, suggestion: Path) -> Non
     document, which the session would refuse anyway (``new_run``) with less help. The suggestion
     is a folder the operator can type.
     """
-    first = _look(lambda: next(iter(folder.iterdir()), None), folder)
-    if first is None:
+    # A journal alone is no plate's files (m5 §44 D11): the operator never made it, and a
+    # folder chosen, left and chosen again holds one.
+    if _look(lambda: only_a_journal(entry.name for entry in folder.iterdir()), folder):
         return
     document = folder / RUN_DOCUMENT_NAME
     template = (
