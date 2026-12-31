@@ -1876,7 +1876,11 @@ class MMAutofocus:
         from that constant. When the reads disagree or the second seed is
         refused, the first lock holds and ``True`` is returned with a WARNING;
         a fault or a stop between the two is raised as it comes, off, with
-        the first seed pending again.
+        the first seed pending again. Each of the two locks has the whole
+        ``timeout_s``, so such a call can hold the microscope lock for about
+        twice ``timeout_s``, plus the reads and the return move (§12.14.6
+        D37): bounded still (FM-32), and a first lock that came late does not
+        leave the second less than ``settle_s``.
 
         ``first_lock=False`` takes neither exception (m2 §12.15 D27): the
         seed step is not run (so neither is a second lock), the check is the
@@ -1917,6 +1921,9 @@ class MMAutofocus:
                 could not switch it off, or not in time, and then says it may
                 still move Z; or it cancelled the call before anything was
                 sent.
+            MicroscopeHaltedError: The stand was halted, before anything was
+                sent or during the reads between two locks (m2 §12.14.6 D36):
+                never a ``False``, which would read as a lock that was lost.
             HardwareError: Its state could not be read once the wait ended, or
                 Z could not be read while the guard needed it. It was given up
                 on as at the deadline: switched off, or still registered as a
@@ -2286,7 +2293,15 @@ class MMAutofocus:
                 return self._would_repeat_a_lock(
                     focus, z_start, limit_s, reason, z_limits
                 )
-            self._refuse_engage(reason, on, missing, offset_limits, unit)
+            self._refuse_engage(
+                reason,
+                on,
+                missing,
+                offset_limits,
+                unit,
+                locked=locked,
+                relock_only=True,
+            )
         if (
             first_lock
             and offset_limits is not None
@@ -2305,14 +2320,24 @@ class MMAutofocus:
             except Exception as exc:
                 # At a seed, the seed step has written the offset (with the
                 # autofocus off, which moves no Z): the text says so (FM-155).
-                at, sent = (
-                    ("the offset law's seed", "so it was not switched on")
-                    if is_seed
-                    else ("the offset's floor", "so nothing was sent")
-                )
+                # A second seed names the constant it was aimed from, not the
+                # law (m2 §12.14.6 D38).
+                here = f"({offset:g}{unit})"
+                if seeded is None or not is_seed:
+                    at, sent = f"the offset's floor {here}", "so nothing was sent"
+                elif seeded.constant_um is None:
+                    at, sent = (
+                        f"the offset law's seed {here}",
+                        "so it was not switched on",
+                    )
+                else:
+                    at, sent = (
+                        f"the second seed, from this place's constant {here}",
+                        "so it was not switched on",
+                    )
                 raise _EngageRefusedError(
-                    f"its state could not be read ({_named(exc)}); at {at} "
-                    f"({offset:g}{unit}), whether it is off decides how far Z "
+                    f"its state could not be read ({_named(exc)}); at {at}, "
+                    f"whether it is off decides how far Z "
                     f"may move toward the sample (m2 §12.11 D9), {sent}",
                     label=label,
                 ) from exc
@@ -2412,7 +2437,9 @@ class MMAutofocus:
             )
         if relock_only and self._executor.dry_run and not on:
             return self._would_repeat_a_lock(focus, z_start, limit_s, reason, z_limits)
-        self._refuse_engage(reason, on, missing, offset_limits, unit)
+        self._refuse_engage(
+            reason, on, missing, offset_limits, unit, relock_only=relock_only
+        )
 
     def _would_repeat_a_lock(
         self,
@@ -2447,14 +2474,24 @@ class MMAutofocus:
         missing: list[str],
         offset_limits: tuple[float, float] | None,
         unit: str,
+        *,
+        locked: bool = False,
+        relock_only: bool = False,
     ) -> NoReturn:
         """The engage check's refusal: switched off first when it reads on, then D1's advice.
 
         One tail for every refusal of an offset (m2 §12.2 D1, §12.11 D9,
         §12.15 D27), so that each says the same advice and switches a
         searching autofocus off the same way before it raises.
+
+        ``locked`` and ``relock_only`` are ``engage(first_lock=False)``'s only
+        (m2 §12.15.5 D39): a lock found held at the floor is said to be one,
+        not a search, and the advice ends with where the knob must take the
+        offset, since an operator who locks from the floor and leaves the knob
+        alone would meet this same refusal at the next press.
         """
         label = self._label
+        was = "on and locked" if locked else "on and searching"
         if on:
             try:
                 self._executor.safe(self._off, lambda: None)
@@ -2462,11 +2499,11 @@ class MMAutofocus:
                 # Not the bare switch-off fault: it would drop why it was being
                 # switched off, and that it may now drive Z (FM-127).
                 raise HardwareError(
-                    f"autofocus {label}: not engaged: {reason}; it was on and "
-                    f"searching, and it could not be switched off ({_named(exc)}); "
-                    f"it may still move Z: stop() and check the stand, then resume()"
+                    f"autofocus {label}: not engaged: {reason}; it was {was}, and "
+                    f"it could not be switched off ({_named(exc)}); it may still move "
+                    f"Z: stop() and check the stand, then resume()"
                 ) from exc
-        switched = "; it was on and searching, so it was switched off" if on else ""
+        switched = f"; it was {was}, so it was switched off" if on else ""
         if missing or offset_limits is None:
             advice = (
                 f"A first lock from below (m2 §12.10) needs {_joined(missing)}, which "
@@ -2480,6 +2517,8 @@ class MMAutofocus:
                 f"({offset_limits[0]:g}{unit}), engage, then turn the knob with "
                 f"{label} on until the sample is sharp; smc then reads the lock"
             )
+            if relock_only:
+                advice += ", and repeats it only at an offset above the floor"
         raise _EngageRefusedError(f"{reason}{switched}. {advice}", label=label)
 
     def _engaged_for_the_check(self, *, propagate: bool = False) -> bool:
@@ -2824,7 +2863,10 @@ class MMAutofocus:
         then the first lock's branch, with the band anchored on Z by eye.
 
         A fault or a stop of the switch-off, the return or the write is
-        raised as it comes, with nothing relocked (D33, FM-88).
+        raised as it comes, with nothing relocked (D33, FM-88). So is a halt
+        pressed during the reads (§12.14.6 D36): the emergency stop switched
+        the autofocus off, and read as a lost lock it would be answered
+        ``False`` with "engage again", which the halt refuses (FM-64).
 
         Beyond the plan (adversarial review): once the Z reads are taken, the
         first lock is read again, with its objective and offset. A lock lost,
@@ -2849,6 +2891,7 @@ class MMAutofocus:
                 reads.append(float(focus.position_um()))
         except Exception as exc:
             unread = f"Z could not be read under the lock ({_named(exc)})"
+        self._raise_a_halt(probe)
         # Read once the Z reads are taken, before anything is decided or sent:
         # the first lock, on the objective and at the offset it was taken at.
         # A lock lost meanwhile, or a turn at the stand, would otherwise have
@@ -2856,12 +2899,14 @@ class MMAutofocus:
         # the sample with another objective in place (adversarial review).
         lost = self._first_lock_lost(probe)
         if lost:
+            # Pressed while the lock itself was read: the same halt.
+            self._raise_a_halt(probe)
             return self._no_first_lock_left(probe, lost)
         if unread:
             self._no_second_lock(probe, unread)
             return True
-        z_lock = agreed_z_um(reads, self._settle_tolerance_um)
-        if z_lock is None:
+        z_lock_um = agreed_z_um(reads, self._settle_tolerance_um)
+        if z_lock_um is None:
             listed = ", ".join(f"{read:.2f}" for read in reads[:-1])
             listed = f"{listed} and {reads[-1]:.2f}"
             if not all(math.isfinite(read) for read in reads):
@@ -2874,9 +2919,9 @@ class MMAutofocus:
                 )
             self._no_second_lock(probe, why)
             return True
-        constant = place_constant_um(law, z_lock, probe.offset)
+        constant_um = place_constant_um(law, z_lock_um, probe.offset)
         outcome = seed_offset(
-            law, probe.z_eye_um, away=direction, limits=limits, intercept_um=constant
+            law, probe.z_eye_um, away=direction, limits=limits, intercept_um=constant_um
         )
         seed = outcome.offset
         why = outcome.why
@@ -2894,7 +2939,7 @@ class MMAutofocus:
             )
         if seed is None:
             self._no_second_lock(
-                probe, f"with this place's constant ({constant:.2f} µm), {why}"
+                probe, f"with this place's constant ({constant_um:.2f} µm), {why}"
             )
             return True
         logger.info(
@@ -2902,14 +2947,14 @@ class MMAutofocus:
             "within %.2f µm): here the law's constant is %.2f µm, not %.2f µm (%s µm); "
             "off, and Z back to %.2f µm for the second lock",
             self._label,
-            z_lock,
+            z_lock_um,
             f"{probe.offset:g}",
             self._unit_suffix(),
             len(reads),
             max(reads) - min(reads),
-            constant,
+            constant_um,
             law.intercept_um,
-            f"{constant - law.intercept_um:+.2f}",
+            f"{constant_um - law.intercept_um:+.2f}",
             probe.z_eye_um,
         )
         self._pending_again(probe)
@@ -2958,7 +3003,7 @@ class MMAutofocus:
             target_um=outcome.target_um,
             below_um=law.below_um,
             measured=law.measured,
-            constant_um=constant,
+            constant_um=constant_um,
         )
         lock = self._engage(
             description, limit_s, assumed, first_lock=True, seeded=second
@@ -2973,16 +3018,26 @@ class MMAutofocus:
                     _named(exc),
                 )
             else:
-                under = probe.z_eye_um - z_um
+                under_um = probe.z_eye_um - z_um
                 logger.info(
                     "autofocus %s: the second lock reads Z %.2f µm, %.2f µm %s Z %.2f µm",
                     self._label,
                     z_um,
-                    abs(under),
-                    "under" if under >= 0 else "over",
+                    abs(under_um),
+                    "under" if under_um >= 0 else "over",
                     probe.z_eye_um,
                 )
         return lock.locked
+
+    def _raise_a_halt(self, probe: _Seed) -> None:
+        """A stand halted between two locks: the first seed pending, and raised (m2 §12.14.6 D36).
+
+        Nothing more is sent: the emergency stop has switched the autofocus off.
+        After ``resume()``, the next press takes a first lock from Z then (D24).
+        """
+        if self._executor.halted:
+            self._pending_again(probe)
+            raise MicroscopeHaltedError
 
     def _pending_again(self, probe: _Seed) -> None:
         """The first seed pending again, and no longer an offset seen like any other (m2 §12.14.4 D31.1).
@@ -3187,8 +3242,16 @@ class MMAutofocus:
         itself is the one to set (m2 §12.12 D14). The offset is the one the
         guard engaged at; the floor is the profile's. From a seed, neither: the
         law is wrong at this place, and the next press goes from the floor (m2
-        §12.14 D24, D25).
+        §12.14 D24, D25). From a second seed, the place's constant is, not the
+        law it corrected (§12.14.6 D38).
         """
+        if guard.seeded_by is not None and guard.constant_um is not None:
+            return (
+                f"The second seed's plane lies past the Z soft limits, away from the "
+                f"sample: this place's constant, read under the first lock "
+                f"({guard.constant_um:.2f} µm), is wrong here. Engage again: the next "
+                f"first lock at this objective goes from the floor (m2 §12.14 D24)"
+            )
         if guard.seeded_by is not None:
             return (
                 f"The seed's plane lies past the Z soft limits, away from the sample: "

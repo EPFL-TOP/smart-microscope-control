@@ -56,6 +56,7 @@ from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     CHECK_ON_THE_BENCH,
     DETECTOR,
+    FOCUS_AT_THE_FLOOR,
     FOCUS_PLANE_BY_HAND,
     MAP_AGAIN,
     NO_FIELD_ON_PLATE,
@@ -1343,16 +1344,27 @@ def test_the_first_wells_question_refuses_an_answer_without_a_lock() -> None:
     assert bound(locked) is None
 
 
-def test_another_wells_question_refuses_nothing_at_the_click() -> None:
-    # D64 decides on resume, as before: no lock read at the click for B3.
+def test_another_wells_question_refuses_only_a_lock_at_the_floor() -> None:
+    # D64 decides on resume, as before, but for a lock at the offset's floor (m5 §28.13.5): the
+    # map's scan engages B3 at its own offset, and from the floor it would take a first lock.
     asks = _planes_asks()
     assert asks.refuse_when is not None
     unlocked = _facts(autofocus_can_engage=True, autofocus_locked=False)
-    assert asks.refuse_when(unlocked, "B3") is None
-    assert asks.refuse_when(_facts(connected=False), "B3") is None
+    unread = _facts(autofocus_can_engage=True, autofocus_locked=None)
+    locked = _facts(autofocus_can_engage=True, autofocus_locked=True)
+    for taken in (unlocked, unread, locked, _facts(connected=False)):
+        assert asks.refuse_when(taken, "B3") is None
+    at_floor = replace(locked, autofocus_at_floor=True)
+    # The well asked, B3, and not the first well clicked, B2.
+    assert asks.refuse_when(at_floor, "B3") == (
+        "the autofocus is locked at its lowest offset, where smc never locks again: turn "
+        f"the focus knob until the cells in B3 are sharp at {TEN_X}, then go on"
+    )
+    assert asks.refuse_when(replace(at_floor, dry_run=True), "B3") is None
     bound = asked_for(asks, "B3").refuse_when
     assert bound is not None
     assert bound(unlocked) is None
+    assert bound(at_floor) == FOCUS_AT_THE_FLOOR.format(well="B3", map=TEN_X)
 
 
 def test_at_edge_says_higher_up_or_lower_down() -> None:
@@ -1946,6 +1958,29 @@ def test_focus_map_refuses_an_answer_while_the_autofocus_does_not_read_locked() 
     )
 
 
+def test_focus_map_says_a_lock_that_could_not_be_read() -> None:
+    # FM-19, FM-155: a read that failed is not "does not read locked".
+    assert _refusal(autofocus_locked=None) == (
+        "the autofocus's lock could not be read (the log says why): lock the autofocus on "
+        f"the cells in B2 at {TEN_X}, then go on; smc locks it again only where you locked "
+        "it"
+    )
+
+
+def test_focus_map_refuses_a_lock_at_the_offsets_floor() -> None:
+    # m5 §28.13.5: the map's Engage refuses to repeat it (m2 §12.15 D27), after plate-walls and
+    # in other words. The operator has locked: what is left to do is the knob, not a lock.
+    assert _refusal(autofocus_at_floor=True) == (
+        "the autofocus is locked at its lowest offset, where smc never locks again: turn "
+        f"the focus knob until the cells in B2 are sharp at {TEN_X}, then go on"
+    )
+    # The turret elsewhere is still said first: the knob at the 40x is not the map's focus.
+    elsewhere = _refusal(autofocus_at_floor=True, objective=FORTY_X)
+    assert elsewhere is not None
+    assert elsewhere.startswith(f"the turret reads {FORTY_X}, not {TEN_X}: ")
+    assert _refusal(autofocus_at_floor=True, dry_run=True) is None
+
+
 def test_focus_map_refuses_an_answer_with_the_turret_at_another_objective() -> None:
     # Locked at the 40x is not the lock the map repeats: the turret is said first.
     assert _refusal(objective=FORTY_X) == (
@@ -2007,6 +2042,8 @@ def test_the_focus_refusals_are_one_line_under_200_characters_with_the_ti2_label
         _refusal(autofocus_locked=False, wells=("B12",)),
         _refusal(objective=FORTY_X, wells=("B12",)),
         _refusal(connected=False, wells=("B12",)),
+        _refusal(autofocus_locked=None, wells=("B12",)),
+        _refusal(autofocus_at_floor=True, wells=("B12",)),
     ]
     for text in texts:
         assert text is not None

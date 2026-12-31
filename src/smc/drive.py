@@ -64,6 +64,7 @@ __all__ = [
     "jog_z",
     "move_xy",
     "move_z",
+    "offset_at_its_floor",
     "read_autofocus",
     "read_autofocus_offset",
     "read_in_range",
@@ -989,6 +990,35 @@ def read_autofocus_offset(microscope: Microscope) -> DriveResult:
     return DriveResult(
         f"offset {here}, soft limits [{limits[0]:g}, {limits[1]:g}]{outside}"
     )
+
+
+def offset_at_its_floor(microscope: Microscope) -> bool:
+    """Whether ``engage(first_lock=False)`` would refuse the offset in place for its floor (m2 §12.15.5 D40).
+
+    ``True`` on a stand that declares ``engage_drives_z_to_offset``, has offset soft
+    limits, and whose offset reads at or below the lower one; ``False`` otherwise, and
+    with no autofocus. Reads only. The recipe's focus question asks it while the operator
+    is still at the cells: the layer's own refusal comes at the map, after the
+    registration, and stays the guard (m2 §12.15 D27).
+
+    Raises:
+        HardwareError: The offset could not be read, or read as no number (FM-104): that
+            is not an offset above the floor, and the caller says it is unknown.
+    """
+    if not microscope.profile.autofocus.engage_drives_z_to_offset:
+        return False
+    autofocus = microscope.get(Autofocus)
+    if autofocus is None:
+        return False
+    limits = autofocus.offset_limits_native()
+    if limits is None:
+        return False
+    offset = autofocus.offset_native()
+    if not math.isfinite(offset):
+        raise HardwareError(
+            f"the autofocus offset reads {offset:g}, which is no number"
+        )
+    return offset <= limits[0]
 
 
 def set_autofocus_offset(microscope: Microscope, value: float | None) -> DriveResult:

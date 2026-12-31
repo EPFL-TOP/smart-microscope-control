@@ -1222,8 +1222,9 @@ def test_a_refused_check_after_the_switch_off_says_the_autofocus_was_left_off(
 AT_ANOTHER_Z = re.compile(
     r"the walls were imaged at Z -?\d+\.\d µm, \d+\.\d µm from the -?\d+\.\d µm "
     rf"plate-walls imaged them at under {re.escape(TEN)}, so this check cannot tell "
-    r"whether the plate moved: focus on the cells again, then check again; out of focus "
-    r"it measured A1 lies \d+\.\d µm from its registered centre "
+    r"whether the plate moved: focus on the cells again, then check again; if the cells "
+    rf"were already sharp, the registration was not: {re.escape(AGAIN)}; it measured A1 "
+    r"lies \d+\.\d µm from its registered centre "
 )
 
 

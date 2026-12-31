@@ -202,7 +202,8 @@ objects stay chosen. A dry run ends before the time-lapse and says none of this.
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
-halted.`) until it is pressed. A press that was waiting for Live to end is dropped by a STOP.
+halted.`) until it is pressed. A press that was waiting for Live to end, or for the lock you
+had just asked for, is dropped by a STOP.
 
 The two maps and every button of the focus and going screens fit the stand's 1280 x 620 window
 and 1280 x 800: the maps sit side by side, so the left half is the words, the button, the
@@ -728,7 +729,11 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
 2. **The plate is on: go on.** The recipe turns to the **map objective** and drives to the
    first well. It stops and asks you to **focus on the cells** there with Live and the Z buttons
    (*Focusing by eye* above) and to **lock the autofocus** (*Lock the autofocus*).
-3. **In focus: go on.** If Live is going it is ended for you and the recipe goes on at once. It
+3. **In focus: go on.** If Live is going it is ended for you and the recipe goes on at once. You
+   may press it right after *Lock the autofocus*: it waits for the lock, under `Ending Live, then
+   going on`. If the lock does not come, the press is dropped, Live stays on and the warning
+   line says why. A lock at the autofocus's **lowest offset** is not enough: the line says
+   to turn the focus knob until the cells are sharp, then press again. The recipe
    checks the map objective's camera calibration at your focus, turns to the stand's
    **lowest-magnification objective** that can be used (the profile's `register_objective`, or
    the map objective when nothing lower is calibrated) and registers the plate from its walls
@@ -746,7 +751,9 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    the well when the question comes, and the autofocus is still locked: the drive before it
    moves nothing. Press *In focus: go on*: the plane under the lock is taken, and the next well
    is swept. Do not move Z with the autofocus off before the press: the lock would leave that
-   plane, and the recipe asks you to lock and focus again.
+   plane, and the recipe asks you to lock and focus again. If you locked again there and the
+   autofocus is at its lowest offset, the press is refused with the same line as at the first
+   well: turn the knob to the cells first.
    **If the first well's focus was wrong** (every other well is measured from it, so they all
    come out at the edge, or far off), press **Focus B2 again** (the first well's name), beside
    *In focus: go on* at every other well's question. The question you were at is set aside,
