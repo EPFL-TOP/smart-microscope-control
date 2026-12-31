@@ -800,6 +800,9 @@ def _set_options(select: Any, options: tuple[tuple[str, str], ...]) -> None:
     select.param.trigger("options")
 
 
+#: The CSS name of the header row, which ``/ui-check`` reads the height of (``header row:``): a
+#: pixel more there moves every screen down, and only its map's ``NO`` said so (#1179).
+HEADER_ROW_NAME = "smc-tool-header"
 #: The chip's CSS name and its width (the longest words, ``smc is waiting for you``, at 1em bold),
 #: and the name of the two panels that say the request or the work.
 MODE_CHIP_NAME = "smc-tool-mode"
@@ -2149,6 +2152,7 @@ class ToolView:
                 self.stop_button,
                 self.bench_link,
                 sizing_mode="stretch_width",
+                css_classes=[HEADER_ROW_NAME],
             ),
             self.message,
             # Hidden: the keys' listener on the page's document (m5 §36.2 D9).

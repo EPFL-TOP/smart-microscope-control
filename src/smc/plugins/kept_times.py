@@ -95,6 +95,12 @@ def read_times(
         raise KeptError(
             label, f"not JSON ({exc.msg}, line {exc.lineno} column {exc.colno})"
         ) from exc
+    except (ValueError, RecursionError) as exc:
+        # A number of over 4300 digits, or nesting past Python's limit: well-formed text that
+        # this process will not read (FM-125). The advice after ``;`` is for a programmer.
+        raise KeptError(
+            label, f"not JSON that can be read ({str(exc).partition(';')[0]})"
+        ) from exc
     try:
         times = RecipeTimes.model_validate(raw)
     except ValidationError as exc:

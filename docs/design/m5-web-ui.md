@@ -17206,7 +17206,11 @@ On `main` `dae6045e`, Panel 1.12.0, macOS, Chromium headless, with throwaway scr
   3. `a` is an action's `started` and `b` is not that action's `ended`: the process died in between;
   4. `a` and `b` are an action's `started` and its `ended` `failed` or `refused`, and the next event is the step's own `ended`
      that is not `done`: work that is made again. A run that ended `failed` because it asks for a well (`Run.asks`) is
-     followed by an `asked`, and counts.
+     followed by an `asked`, and counts;
+  5. `a` is not an action's `started` and `b` is more than `_BETWEEN_STAMPS_S` (10 s) after it: no action was going, so
+     nothing was at work (#1179: a recipe stopped with no event of its own, then pressed again, or a process that died between
+     two actions). The stamps around an action are milliseconds apart: 610 such pairs of the Ti2-E's 17 timelines have
+     0.27 s at most.
 
   A step skipped counts 0. A STOP's part of a scan counts, since the scan is continued. With `now`, the time since the last event
   is added to its step under the same rules (3 and 4 do not apply to an action still going). A scan that *failed* and was then
@@ -17215,7 +17219,9 @@ On `main` `dae6045e`, Panel 1.12.0, macOS, Chromium headless, with throwaway scr
   `<store>/<profile>/recipe-times@<recipe>.json` (`kept_path`'s rule), replaced whole at each finished run. It holds the profile,
   the recipe and its version, when it ended, the number of wells answered, and the seconds of every step. The session writes
   it in `_recipe_done`, and only there. It is not written on a dry run, nor when a record of the document is a dry run's. A
-  write that fails is one log line and **changes nothing of the recipe's outcome** (it is a comfort, not a result).
+  finished run whose times are not kept, for such a record or because the document cannot be read, says why in one log line
+  (#1179: the tool then says `time left not known yet`, with nothing else to say why). A write that fails is one log line and
+  **changes nothing of the recipe's outcome** (it is a comfort, not a result).
 - **D3. A kept time is used or it is not there.** `StandSession.recipe_times(recipe)` answers `None` in a dry run (its scans take no
   frame, and it ends at the map), when nothing is kept, for another version of the recipe, for steps that are not the
   recipe's, and for a file that cannot be read or validated (logged once per text). The view reads it in `refresh`, never at a tick.
