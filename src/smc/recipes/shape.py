@@ -111,11 +111,15 @@ class RecipeFacts:
     scan_calibration_problem: str | None
     profile: str
     objective_labels: tuple[str, ...]
-    #: The autofocus reads locked; ``False`` without one, or on a read that failed (m5 §28.8.3).
-    autofocus_locked: bool = False
+    #: The autofocus reads locked; ``False`` without one, and with the stand closed; ``None``:
+    #: it has one and the read failed, which is not "not locked" (m5 §28.13.5, FM-19).
+    autofocus_locked: bool | None = False
     #: The autofocus can hold focus continuously (``Autofocus.can_engage()``, never a device
     #: read); ``False`` without a stand or an autofocus (m5 §28.13 D86).
     autofocus_can_engage: bool = False
+    #: It reads locked with its offset at the floor, where the map's ``Engage`` never locks
+    #: again (``drive.offset_at_its_floor``, m2 §12.15.5 D40, m5 §28.13.5).
+    autofocus_at_floor: bool = False
     #: ``None``: the page's kept focus map is readable and was scanned at the map objective;
     #: else why not, in the words the ``map`` step closes with.
     focus_map_problem: str | None = None

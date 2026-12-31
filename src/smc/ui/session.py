@@ -8796,6 +8796,7 @@ class StandSession:
         register, why = self._register_choice(
             labels, frame, view.plate, _first_ask(doc.recipe)
         )
+        locked, at_floor = self._autofocus_lock()
         return RecipeFacts(
             connected=self._microscope is not None,
             dry_run=self._dry_run,
@@ -8814,8 +8815,9 @@ class StandSession:
             ),
             profile=self._profile.microscope.name,
             objective_labels=labels,
-            autofocus_locked=self._autofocus_locked(),
+            autofocus_locked=locked,
             autofocus_can_engage=self._autofocus_can_engage(),
+            autofocus_at_floor=at_floor,
             focus_map_problem=self._focus_map_problem(map_label, doc),
             register_why=why,
             map_calibration_problem=self._objective_calibration_problem(
@@ -8983,20 +8985,27 @@ class StandSession:
             return None, f"measured {date}, {age_days:.1f} days ago, over {max_age:g}"
         return kept, None
 
-    def _autofocus_locked(self) -> bool:
-        """One read of the autofocus's lock for the recipe's facts (m5 §28.8.3); ``False`` without one, or on a read that failed.
+    def _autofocus_lock(self) -> tuple[bool | None, bool]:
+        """The autofocus's lock for the recipe's facts, and whether it is held at the offset's floor (m5 §28.13.5).
+
+        ``(False, False)`` with no stand or no autofocus. The offset is read only under a
+        lock, in the same ``reading()``: a lock at the floor is one the map's ``Engage``
+        never repeats (m2 §12.15.5 D40). A failure of either read is ``(None, False)``, a
+        lock that could not be read and never one that reads off (FM-19): the map's
+        ``Engage`` reads the offset too, and could not lock again without it.
 
         A failure is logged at WARNING once per failing streak, as ``_labels_of`` does: the
         recipe reads its facts at every step, and the line would repeat at each one.
         """
         with self.reading() as microscope:
             if microscope is None:
-                return False
+                return False, False
             autofocus = microscope.get(Autofocus)
             if autofocus is None:
-                return False
+                return False, False
             try:
                 locked = bool(autofocus.is_locked())
+                at_floor = locked and drive.offset_at_its_floor(microscope)
             except Exception as exc:
                 if not self._lock_read_failure_logged:
                     self._lock_read_failure_logged = True
@@ -9005,9 +9014,9 @@ class StandSession:
                         type(exc).__name__,
                         _one_line(exc),
                     )
-                return False
+                return None, False
         self._lock_read_failure_logged = False
-        return locked
+        return locked, at_floor
 
     def _autofocus_can_engage(self) -> bool:
         """Whether the autofocus holds focus continuously, for the recipe's facts (m5 §28.13 D86).

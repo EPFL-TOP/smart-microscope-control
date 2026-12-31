@@ -1617,6 +1617,95 @@ def test_read_autofocus_offset_without_soft_limits_says_no_first_lock(
     )
 
 
+# --- the question asks before the layer refuses (m2 §12.15.5 D40, #1090) --------------
+
+
+def _held_at(
+    offset: float,
+    *,
+    declared: bool = True,
+    limits: tuple[float, float] | None = (5000.0, 12000.0),
+) -> Microscope:
+    """The demo locked at ``offset``, as an operator's lock at the stand, and the log cleared."""
+    profile = Profile.demo().model_copy(deep=True)
+    profile.safety.autofocus_offset_soft_limits = limits
+    profile.autofocus.engage_drives_z_to_offset = declared
+    core = FakeCore.demo_like()
+    core.setAutoFocusOffset(offset)
+    microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
+    core.enableContinuousFocus(True)
+    core.log.clear()
+    return microscope
+
+
+@pytest.mark.parametrize(
+    ("offset", "at_floor"),
+    [(4999.0, True), (5000.0, True), (5001.0, False)],
+    ids=["below", "at", "above"],
+)
+def test_offset_at_its_floor_is_true_exactly_where_a_relock_is_refused_there(
+    offset: float, at_floor: bool
+) -> None:
+    # One rule, held in two places: the recipe's question and the layer's refusal at the map.
+    microscope = _held_at(offset)
+    try:
+        assert microscope.require(Autofocus).is_locked() is True
+        assert drive.offset_at_its_floor(microscope) is at_floor
+        assert _fake(microscope).log == []
+
+        refused = ""
+        try:
+            relocked = microscope.require(Autofocus).engage(first_lock=False)
+        except SafetyRefusedError as exc:
+            relocked, refused = False, str(exc)
+        assert ("at the offset's floor" in refused) is at_floor
+        assert relocked is not at_floor
+    finally:
+        microscope.close()
+
+
+def test_offset_at_its_floor_is_false_where_no_floor_is_declared() -> None:
+    # Off a declared stand, or with no soft limits, no engage is refused for its offset's floor.
+    for microscope in (
+        _held_at(4999.0, declared=False),
+        _held_at(4999.0, limits=None),
+    ):
+        try:
+            assert drive.offset_at_its_floor(microscope) is False
+            assert _fake(microscope).log == []
+        finally:
+            microscope.close()
+
+    profile = Profile.demo().model_copy(deep=True)
+    profile.safety.autofocus_offset_soft_limits = (5000.0, 12000.0)
+    profile.autofocus.engage_drives_z_to_offset = True
+    core = FakeCore.demo_like()
+    core.unloadDevice("Autofocus")
+    microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
+    core.log.clear()
+    try:
+        assert microscope.get(Autofocus) is None
+        assert drive.offset_at_its_floor(microscope) is False
+        assert core.log == []
+    finally:
+        microscope.close()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_offset_at_its_floor_raises_on_an_offset_that_is_no_number(
+    value: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-104: no read is not an offset above the floor, whose lock the map could repeat.
+    microscope = _held_at(5001.0)
+    try:
+        autofocus = microscope.require(Autofocus)
+        monkeypatch.setattr(autofocus, "offset_native", lambda: value)
+        with pytest.raises(HardwareError, match="which is no number"):
+            drive.offset_at_its_floor(microscope)
+    finally:
+        microscope.close()
+
+
 # --- an offset outside the soft limits says so (m2 §12.10.6, #407) --------------------
 
 ABOVE_AND_WHAT_IT_MEANS = (

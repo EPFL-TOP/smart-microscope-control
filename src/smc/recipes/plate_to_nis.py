@@ -209,6 +209,7 @@ __all__ = [
     "CHECK_ON_THE_BENCH",
     "CONFIRM_PLANE",
     "DETECTOR",
+    "FOCUS_AT_THE_FLOOR",
     "FOCUS_NOT_LOCKED",
     "FOCUS_PLANE_BY_HAND",
     "MAP_AGAIN",
@@ -284,6 +285,13 @@ ASK_FOCUS_MAP = AskTemplate(
 FOCUS_NOT_LOCKED: Final = (
     "{why}: lock the autofocus on the cells in {well} at {map}, then go on; smc locks it "
     "again only where you locked it"
+)
+#: Why *go on* is refused under a lock held at the offset's floor (m5 §28.13.5): the operator
+#: has locked, and the thing left to do is the knob. The map's ``Engage`` never locks again
+#: there (m2 §12.15 D27), and the operator reads *lowest offset*, not the layer's *floor*.
+FOCUS_AT_THE_FLOOR: Final = (
+    "the autofocus is locked at its lowest offset, where smc never locks again: turn the "
+    "focus knob until the cells in {well} are sharp at {map}, then go on"
 )
 #: Why ``calibrate-map`` runs nothing when the plate is registered at the map objective (m5
 #: §28.12 D32): ``calibrate-register`` measures that objective's calibration into the run
@@ -504,12 +512,15 @@ def _well(facts: RecipeFacts) -> str:
 
 
 def _not_locked(facts: RecipeFacts) -> str | None:
-    """Why *go on* at ``focus-map`` is refused, in D86's order; ``None``: the answer is taken.
+    """Why *go on* at ``focus-map`` is refused, in the order of D86 and m5 §28.13.5; ``None``: taken.
 
     A dry run never shows a lock (the demo's ``is_locked()`` reads ``False`` there, measured),
     and an autofocus that cannot hold focus continuously meets ``Engage``'s own refusal at the
     map, as before; neither is refused here. A stand not connected has no autofocus to read,
-    which is why it is said before ``autofocus_can_engage``, ``False`` there too.
+    which is why it is said before ``autofocus_can_engage``, ``False`` there too. A lock that
+    could not be read is not one that reads off (FM-19), and a lock at the offset's floor is
+    one the map's ``Engage`` refuses to repeat: said here, while the operator is at the cells,
+    and not after the registration (FM-353).
     """
     if facts.dry_run:
         return None
@@ -519,8 +530,12 @@ def _not_locked(facts: RecipeFacts) -> str | None:
         return None
     elif facts.map_objective is not None and facts.objective != facts.map_objective:
         why = f"the turret reads {facts.objective or 'no objective'}, not {_map(facts)}"
+    elif facts.autofocus_locked is None:
+        why = "the autofocus's lock could not be read (the log says why)"
     elif not facts.autofocus_locked:
         why = "the autofocus does not read locked"
+    elif facts.autofocus_at_floor:
+        return FOCUS_AT_THE_FLOOR.format(well=_well(facts), map=_map(facts))
     else:
         return None
     return FOCUS_NOT_LOCKED.format(why=why, well=_well(facts), map=_map(facts))
@@ -904,12 +919,16 @@ def _refuse_plane(facts: RecipeFacts, well: str) -> str | None:
     """Why *go on* at a ``well-plane`` question is refused at the click; ``None``: taken (D95).
 
     Only the first well's question, after a focus again, is refused without a lock: its answer
-    is the operator's own lock, read with no engage (D92). Another well's question refuses
-    nothing here: the tool decides on resume, as before (D64).
+    is the operator's own lock, read with no engage (D92). Another well's question refuses a
+    lock at the offset's floor and nothing else (m5 §28.13.5): its offset is the one the map's
+    scan engages at there (D68), and from the floor the scan would take a first lock in a plane
+    the operator never saw. The rest is the tool's to decide on resume, as before (D64).
     """
-    if well != _first_well(facts):
+    if well == _first_well(facts):
+        return _not_locked(facts)
+    if facts.dry_run or not facts.autofocus_at_floor:
         return None
-    return _not_locked(facts)
+    return FOCUS_AT_THE_FLOOR.format(well=well, map=_map(facts))
 
 
 def asked_well(document: RunDocument) -> str | None:

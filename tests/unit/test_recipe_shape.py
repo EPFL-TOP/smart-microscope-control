@@ -134,10 +134,12 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     names = [f.name for f in fields(RecipeFacts)]
     # m5 §28.12.3: version 5's two facts with defaults follow them; m3 §34 D9: version 6's
     # three after those; m5 §28.13 D86: the autofocus's continuous way, after its lock;
-    # m3 §35 D9: the stand's layout; timelapse §4.5 D57: whether its XY restarts, last.
-    assert names[-10:] == [
+    # m3 §35 D9: the stand's layout; timelapse §4.5 D57: whether its XY restarts, last;
+    # m5 §28.13.5: a lock held at the offset's floor, after the autofocus's continuous way.
+    assert names[-11:] == [
         "autofocus_locked",
         "autofocus_can_engage",
+        "autofocus_at_floor",
         "focus_map_problem",
         "register_why",
         "map_calibration_problem",
@@ -153,6 +155,7 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     assert defaults["xy_restarts"] is False
     assert defaults["autofocus_locked"] is False
     assert defaults["autofocus_can_engage"] is False
+    assert defaults["autofocus_at_floor"] is False
     assert defaults["focus_map_problem"] is None
     assert defaults["register_why"] == ""
     assert defaults["map_calibration_problem"] is None
