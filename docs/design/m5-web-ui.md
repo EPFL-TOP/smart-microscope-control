@@ -45,7 +45,9 @@
   choice shown on the well, large (a question before the list, the band along the wall and *Choose again*, the
   mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11); an answer the
   next step relies on, refused without the operator's lock, and the map's relock that takes no first lock fixed by
-  #1045's plan (§28.13, 2026-12-16); what a recipe needs of a stand, said before its first step (four needs, a
+  #1045's plan (§28.13, 2026-12-16), with a lock at the offset's floor and a lock that cannot be read each refused in
+  its own words there, and *go on* that waits for an action handed to Live, fixed by #1090's plan (§28.13.5, §30.2 D6,
+  2026-12-31); what a recipe needs of a stand, said before its first step (four needs, a
   press that stamps nothing on a stand that lacks one, the tool's card, `smc recipes check`, a step skipped whole)
   fixed by #868's plan (§35, 2026-12-17); the fields looked at and edited at the 40x in the tool (a mode of the
   choice screen, the user's edits kept apart from the proposal, `fields-edit` between them and the list, the tool's
@@ -54,10 +56,7 @@
   #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22);
   the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24);
   the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24);
-  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27);
-  a lock at the offset's floor and a lock that cannot be read, each refused in its own words at the focus
-  question, and *go on* that waits for an action handed to Live, fixed by #1090's plan (§28.13.5, §30.2 D6,
-  2026-12-31).
+  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
