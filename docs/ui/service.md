@@ -105,11 +105,20 @@ file; `~/.smc/stand.toml` off Windows).
 profile = "nikon-ti2"   # what `smc ui -p` takes: a name on the search paths, or the path of a .toml
 runs = 'C:\smc\runs'    # an absolute folder: the run document is C:\smc\runs\run.json
 port = 5006             # optional, 5006
+journal = true          # optional, true: record the actions made on the pages (below)
 ```
 
+- `journal = false` turns the record of the actions off: `smc ui`, and the service, which reads
+  the same file, then write no `<stem>.journal.jsonl` and the pages do not say that they do
+  ([what is recorded](tool.md#what-smc-records-of-your-actions)). The value is `true` or
+  `false`, without quotes. **With no stand file the actions are recorded; a stand file that is
+  there and cannot be read turns the record off**, with a line in the log that says why, so that
+  a PC that switched it off is never recorded by mistake. **Before going back to an smc older
+  than this key, take the key out**: that version refuses a stand file with a key it does not
+  know, and does not start.
 - **A Windows path goes between single quotes** (`'C:\smc\runs'`, a TOML literal string):
   between double quotes a backslash is an escape, and the file is refused (the sentence says so).
-- `profile` and `runs` are required; a key that is not one of the three is refused by name, so a
+- `profile` and `runs` are required; a key that is not one of the four is refused by name, so a
   misspelt `prot` is not silently the default port. `runs` must be an absolute folder, and it is
   checked when a tool is **started** (a PC where the service runs needs no folder of its own).
 - `runs` is the folder of the service's `--run-doc` (`<runs>\run.json`): set-up 1 and set-up 2
