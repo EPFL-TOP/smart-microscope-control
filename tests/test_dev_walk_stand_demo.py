@@ -136,7 +136,12 @@ def _served(
     server behind (FM-35).
     """
     output = tmp_path / "walk-output.txt"
-    env = {**os.environ, "SMC_STAND_DATA": str(tmp_path / "sentinel")}
+    # No stand file of this PC's decides whether the actions are recorded (m5 §44 D9).
+    env = {
+        **os.environ,
+        "SMC_STAND_DATA": str(tmp_path / "sentinel"),
+        "SMC_STAND_FILE": str(tmp_path / "no-stand.toml"),
+    }
     with output.open("wb") as log:
         command = subprocess.Popen(
             [sys.executable, str(SCRIPT), stand, "--out", str(tmp_path / "walks")],
@@ -183,7 +188,9 @@ def test_the_command_serves_the_prepared_stand_until_ctrl_c(
 
     sentinel = tmp_path / "sentinel"
     assert not sentinel.exists() or not list(sentinel.iterdir())
-    assert not list((folder / "plate").iterdir())
+    # Nothing was pressed: the plate folder holds the journal of the page opened and no
+    # run document, which a folder of its own may hold (m5 §44 D11).
+    assert [path.name for path in (folder / "plate").iterdir()] == ["run.journal.jsonl"]
     # No server left: nothing answers on its port.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         assert probe.connect_ex(("localhost", port)) != 0
