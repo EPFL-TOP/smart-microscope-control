@@ -1008,13 +1008,18 @@ class Microscope:
         if self._placed_um is not None:
             self._withdrawn_um, self._placed_um = self._placed_um, None
 
-    def restore_plate_place(self) -> None:
+    def restore_plate_place(self) -> bool:
         """Give back the place ``withdraw_plate_place`` put aside: the operator says it was right (D73).
 
-        Nothing was put aside, and nothing happens.
+        Returns:
+            Whether a place was given back: whoever asked for it for one measure puts it aside
+            again when that measure ends with no verdict (D89). Nothing was put aside, and
+            nothing happens.
         """
-        if self._withdrawn_um is not None:
-            self._placed_um, self._withdrawn_um = self._withdrawn_um, None
+        if self._withdrawn_um is None:
+            return False
+        self._placed_um, self._withdrawn_um = self._withdrawn_um, None
+        return True
 
     @property
     def plate_was_shown(self) -> bool:
