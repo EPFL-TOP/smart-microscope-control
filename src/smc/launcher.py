@@ -61,6 +61,7 @@ __all__ = [
     "another_stand_refusal",
     "banner_lines",
     "found_line",
+    "journal_wanted",
     "no_browser_took_it_line",
     "open_page",
     "opened_line",
@@ -96,7 +97,7 @@ STAND_FILE_TODO: Final = (
     "the desktop), or ask whoever installed smc on this PC."
 )
 
-_KEYS: Final = "'profile', 'runs' and 'port'"
+_KEYS: Final = "'profile', 'runs', 'port' and 'journal'"
 
 
 class StandFileError(Exception):
@@ -114,7 +115,10 @@ class StandFileError(Exception):
 
 
 class StandFile(BaseModel):
-    """What this PC's installation says about its stand: the three values ``smc ui`` is typed with.
+    """What this PC's installation says about its stand: the values ``smc ui`` is typed with.
+
+    ``journal`` is the switch of the record of the pages' actions (m5 §44 D9): ``false`` on a
+    stand whose owner does not want it.
 
     ``runs`` is read, not checked (m5 section 32 D3): whether the folder exists is the start's to
     say, so that a PC where a service runs the tool needs no runs folder of its own, and another
@@ -128,6 +132,7 @@ class StandFile(BaseModel):
     ]
     runs: Path
     port: Annotated[int, Field(strict=True, ge=1, le=65535)] = DEFAULT_PORT
+    journal: Annotated[bool, Field(strict=True)] = True
 
     @field_validator("runs", mode="before")
     @classmethod
@@ -234,6 +239,32 @@ def read_stand_file(path: Path) -> StandFile:
         raise StandFileError(_validation_sentence(path, exc)) from None
 
 
+def journal_wanted(path: Path) -> tuple[bool, str]:
+    """Whether this PC records the actions made on the pages, per the stand file at ``path`` (m5 §44 D9).
+
+    No stand file means recorded. A stand file that is there and cannot be read means **not**:
+    a stand that switched the record off is never recorded by mistake.
+
+    Returns:
+        Whether to record, and the log's line when a file that cannot be read said no
+        (``""`` otherwise, a file that says ``journal = false`` included).
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True, ""
+    except OSError as exc:
+        return False, (
+            f"the actions are not recorded: the stand file {path} cannot be read "
+            f"({exc.strerror or type(exc).__name__})."
+        )
+    try:
+        stand = read_stand_file(path)
+    except StandFileError as exc:
+        return False, f"the actions are not recorded: {exc}"
+    return stand.journal, ""
+
+
 def _validation_sentence(path: Path, exc: ValidationError) -> str:
     """One sentence for every problem of the file, each naming its key."""
     problems: list[str] = []
@@ -256,6 +287,8 @@ def _validation_sentence(path: Path, exc: ValidationError) -> str:
             )
         elif key == "runs":
             problems.append(f"'runs' {error['msg'].removeprefix('Value error, ')}")
+        elif key == "journal":
+            problems.append("'journal' must be true or false, without quotes")
         else:
             problems.append(f"'{key}' is not valid: {error['msg']}")
     return f"The stand file {path}: " + "; ".join(problems) + "."
