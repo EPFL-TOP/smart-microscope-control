@@ -3782,6 +3782,26 @@ def test_a_lock_said_inside_a_handlers_tick_keeps_its_line(
     assert view.message.object == NOT_LOCKED
 
 
+def test_a_lock_said_inside_another_press_is_not_that_presss_refusal(
+    lock_page: PlatePage,
+) -> None:
+    # The handler that ticks first finds the answer: the lock's failure is news of an earlier
+    # press, and a press that was refused in the journal would be one the user never made.
+    view = at_the_lock(lock_page, refused=1)
+    lock_page.record_actions()
+    view.lock_button.clicks += 1
+    assert lock_page.join(WAIT_S)
+
+    view.right_view.value = WELL_VIEW
+
+    assert view.message.object == NOT_LOCKED
+    assert lock_page.journal._flush(WAIT_S)
+    lines = read_journal(journal_path(lock_page.run_doc)).lines
+    assert [line.action for line in lines if isinstance(line, ActionMade)] == [
+        "autofocus"
+    ]
+
+
 def test_only_the_view_that_pressed_says_the_lock_did_not_come(
     lock_page: PlatePage,
 ) -> None:
@@ -4354,6 +4374,8 @@ def test_live_ended_for_a_press_that_waited_is_no_action_of_the_journal(
         calls = spy_run_recipe(page, monkeypatch)
     page.record_actions()
     page.live(True)
+    live_worker = page.session._worker
+    assert live_worker is not None
     view.tick()
 
     (view.focus_again_button if again else view.button).clicks += 1
@@ -4363,6 +4385,9 @@ def test_live_ended_for_a_press_that_waited_is_no_action_of_the_journal(
         view.tick()
         time.sleep(0.02)
     assert page.join(WAIT_S), "the activity did not end"
+    # ``join`` waits for the latest worker alone, and Live's puts its line after the lock.
+    live_worker.join(WAIT_S)
+    assert not live_worker.is_alive(), "Live did not end"
 
     assert page.journal._flush(WAIT_S)
     lines = read_journal(journal_path(page.run_doc)).lines
