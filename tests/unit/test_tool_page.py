@@ -1162,8 +1162,13 @@ def test_focus_again_shows_at_another_wells_plane_only(page: PlatePage) -> None:
     assert seen_buttons(view, "Focus B2 again") == 1
     # Beside the one button, in its row.
     assert view.button_row.objects[:2] == [view.button, view.focus_again_button]
-    # The third is the ended screen's, of a stand whose XY restarts (timelapse §4.5 D62).
-    assert view.button_row.objects[2:] == [view.ended_new_plate_button]
+    # The third is the ended screen's, of a stand whose XY restarts (timelapse §4.5 D62), and
+    # the last is ADR-0016's sentence, hidden while nothing is recorded (m5 §44 D8).
+    assert view.button_row.objects[2:] == [
+        view.ended_new_plate_button,
+        view.journal_told,
+    ]
+    assert not view.journal_told.visible
     assert not view.ended_new_plate_button.visible
     # Enabled as the lock is: not while another activity goes.
     page.run("slow", [])
