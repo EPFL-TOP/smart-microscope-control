@@ -24,6 +24,7 @@ import pytest
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret, ZStage
 from smc.hardware.profile import Profile
+from smc.hardware.safety import ZFrame
 from smc.plugins import PluginRunError
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
@@ -635,3 +636,100 @@ def test_settle_goto_answers_a_drive_refused_before_it_started_and_leaves_one_th
     session.settle_goto(ended, "B2", False, "going to B2")
     assert session.goto_answer == going
     assert session.status().goto == "going to B2"
+
+
+def _frames(
+    monkeypatch: pytest.MonkeyPatch, answers: list[ZFrame | None]
+) -> list[ZFrame | None]:
+    """Every stand answers ``z_frame()`` with ``answers`` in order, the last one from then on; the list of what was read."""
+    read: list[ZFrame | None] = []
+
+    def z_frame(self: Microscope) -> ZFrame | None:
+        read.append(answers[min(len(read), len(answers) - 1)])
+        return read[-1]
+
+    monkeypatch.setattr(Microscope, "z_frame", z_frame)
+    return read
+
+
+DOUBT = ZFrame(False, None, "Focus reports Frame = 'in doubt'", "")
+ABSOLUTE = ZFrame(True, 0.0, "", "")
+
+
+@pytest.mark.parametrize("answer", [ABSOLUTE, None])
+def test_an_absolute_frame_is_not_read_again_by_a_tick(
+    monkeypatch: pytest.MonkeyPatch, run_doc: Path, answer: ZFrame | None
+) -> None:
+    # timelapse §4.9 D83: one read when the stand is taken, and none in a tick after it, on a
+    # stand whose frame is absolute or that declares none.
+    read = _frames(monkeypatch, [answer])
+    session = StandSession.closed(
+        Profile.demo(),
+        run_doc,
+        opener=lambda: Microscope.from_core(
+            cast("Any", FakeCore.demo_like()), Profile.demo()
+        ),
+        entry_points=_entry_points(),
+    )
+    try:
+        assert session.status().z_in_doubt is False
+        assert read == []
+        session.connect()
+        assert session.join(WAIT_S)
+        for _ in range(3):
+            assert session.status().z_in_doubt is False
+        assert read == [answer]
+    finally:
+        session.close()
+        session.release()
+
+
+def test_a_frame_in_doubt_is_read_until_it_is_absolute_and_again_for_the_next_stand(
+    monkeypatch: pytest.MonkeyPatch, run_doc: Path
+) -> None:
+    read = _frames(monkeypatch, [DOUBT, DOUBT, ABSOLUTE, DOUBT])
+    session = StandSession.closed(
+        Profile.demo(),
+        run_doc,
+        opener=lambda: Microscope.from_core(
+            cast("Any", FakeCore.demo_like()), Profile.demo()
+        ),
+        entry_points=_entry_points(),
+    )
+    try:
+        session.connect()
+        assert session.join(WAIT_S)
+        assert [session.status().z_in_doubt for _ in range(4)] == [
+            True,
+            False,
+            False,
+            False,
+        ]
+        assert read == [DOUBT, DOUBT, ABSOLUTE]
+        session.disconnect()
+        assert session.join(WAIT_S)
+        assert session.status().z_in_doubt is False
+        # The next connection reads its own: the stand may have been switched off.
+        session.connect()
+        assert session.join(WAIT_S)
+        assert session.status().z_in_doubt is True
+    finally:
+        session.close()
+        session.release()
+
+
+def test_the_doubt_is_known_during_an_activity_that_began_before_any_status(
+    monkeypatch: pytest.MonkeyPatch, session: StandSession
+) -> None:
+    # The first status of an activity serves no read (m3 §15.4 D4): what was read of the frame
+    # is said all the same, and nothing is read on the caller's thread.
+    session._z_doubt = True
+    _frames(monkeypatch, [DOUBT])
+    _Stub.behaviour["first"] = "wait"
+    session.run("first", [])
+    try:
+        assert _Stub.started["first"].wait(WAIT_S)
+        assert session.status().z_in_doubt is True
+    finally:
+        _Stub.release["first"].set()
+        assert session.join(WAIT_S)

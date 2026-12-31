@@ -2288,6 +2288,9 @@ class PlatePage:
             RuntimeError: As ``goto_mark``: Live goes, another activity goes, the page is
                 closed, or the run was refused before it started.
         """
+        # Before the drive starts: with no activity going ``status()`` reads the stand, and
+        # during the drive it serves the read kept before a STOP or before a Resume.
+        halted = self._session.status().halted
         unmoved = self.goto_mark(name)
         # The mark before is read after the drive started: the drive before it has ended, so
         # its answer is in.
@@ -2296,7 +2299,7 @@ class PlatePage:
         # A halted stand takes the press and refuses the move, and a drive that has already
         # ended where it began showed nothing: neither object may later read as judged.
         refused = unmoved is not None and unmoved.is_set()
-        if not refused and not self._session.status().halted:
+        if not refused and not halted:
             self._session.mark_shown(name)
 
     def labels_problem(self) -> str:

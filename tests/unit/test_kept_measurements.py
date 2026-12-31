@@ -243,10 +243,11 @@ def _valid_json() -> dict[str, Any]:
         (json.dumps({**_valid_json(), "version": 2}).encode(), "version:"),
         (json.dumps({**_valid_json(), "note": "x"}).encode(), "note:"),
         # ``json.loads`` raises a plain ``ValueError`` over 4300 digits, a ``RecursionError``
-        # past the nesting limit: both are a file this process will not read.
+        # past the nesting limit: both are a file this process will not read. Python 3.10
+        # writes "(4300)" where the later ones write "(4300 digits)" (FM-102).
         (
             b'{"version": ' + b"1" * 5000 + b"}",
-            "not JSON that can be read (Exceeds the limit (4300 digits)",
+            "not JSON that can be read (Exceeds the limit (4300",
         ),
         (b"[" * 200_000, "not JSON"),
     ],

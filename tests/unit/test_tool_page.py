@@ -70,6 +70,7 @@ from smc.hardware.profile import (
     Profile,
     RecipeSection,
 )
+from smc.hardware.safety import Safety, ZFrame
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.geometry import Matrix2
 from smc.plugins.kept_times import RecipeTimes, keep_times
@@ -111,7 +112,7 @@ from smc.recipes.plate_to_nis import (
     OFFSET_NOT_MEASURED,
     WALL_MARGIN_UM,
 )
-from smc.recipes.plate_to_timelapse import PLACE_LOST
+from smc.recipes.plate_to_timelapse import NO_IMAGE_TAKEN, PLACE_LOST, Z_NOT_SET
 from smc.recipes.shape import CHOICE_ASK, MARKS_ASK, action_name
 from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
 from smc.run.document import (
@@ -6938,6 +6939,39 @@ def _labelled_shown(page: PlatePage) -> list[str]:
 
 
 @pytest.mark.usefixtures("a_marks_question")
+def test_a_mark_is_labelled_by_the_stand_at_the_press_not_by_an_older_read(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the drive goes, ``status()`` serves the read kept before the STOP, or before the resume."""
+    _at_the_marks(page, monkeypatch)
+    # The drive is still going when the press returns, and no newer read of the stand lands.
+    go = threading.Event()
+    run_plugin = page.session._run_plugin
+
+    def held(*args: Any, **kwargs: Any) -> Any:
+        assert go.wait(WAIT_S), "the test never let the drive go"
+        return run_plugin(*args, **kwargs)
+
+    monkeypatch.setattr(page.session, "_run_plugin", held)
+    monkeypatch.setattr(page.session, "_start_stand_read", lambda: None)
+
+    assert page.status().halted is False
+    page.stop()
+    page.visit_mark("B2_1")
+    go.set()
+    assert page.join(WAIT_S)
+    assert _labelled_shown(page) == []
+
+    go.clear()
+    assert page.status().halted is True
+    page.resume()
+    page.visit_mark("B2_1")
+    go.set()
+    assert page.join(WAIT_S)
+    assert _labelled_shown(page) == ["B2_1"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
 def test_a_mark_is_labelled_shown_only_when_the_stage_was_sent_to_it(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -10079,7 +10113,11 @@ def finish_lapse(page: PlatePage) -> None:
 
 
 def a_lapse_record(
-    page: PlatePage, *, assumed: tuple[str, ...] = (), companion: bool = True
+    page: PlatePage,
+    *,
+    assumed: tuple[str, ...] = (),
+    companion: bool = True,
+    **fields: Any,
 ) -> str:
     """The time-lapse's record in the run document, and its root companion in the folder; the companion's relative path."""
     folder = "timelapse/abc123"
@@ -10097,6 +10135,7 @@ def a_lapse_record(
         pixel_size_um=1.0,
         calibration_objective=TEN,
         assumed=assumed,
+        **fields,
     )
     then = datetime.now(timezone.utc)
     write_stage(
@@ -13350,3 +13389,207 @@ def test_the_tool_draws_no_cross_on_a_plate_registered_before_the_connection(
     now = datetime.now(timezone.utc)
     assert cross(now) == [0.0]
     assert cross(now - timedelta(hours=1)) == []
+
+
+# --- a time-lapse that cannot take an image says so (timelapse §4.9, #1233) -------------------
+
+
+def _z_frame_reads(monkeypatch: pytest.MonkeyPatch, absolute: bool) -> None:
+    """Every stand's focus says that its frame is absolute, or in doubt."""
+    frame = ZFrame(absolute, None, "" if absolute else "Focus says so", "")
+    monkeypatch.setattr(Microscope, "z_frame", lambda _self: frame)
+
+
+def _at_the_plate_question(page: PlatePage) -> None:
+    parts = ASK_PLATE_ON.format(turns=f"turns to {TEN}")
+    stamp_lapse(page, "started", "stand")
+    stamp_lapse(page, "ended", "stand", how="done")
+    stamp_lapse(page, "started", "plate-on")
+    stamp_lapse(
+        page, "asked", "plate-on", "ask plate-on", text=parts.sentence(), ask=parts
+    )
+
+
+TURN_FIRST = "Before the plate goes on, turn the objective once"
+
+
+def test_the_turn_advice_goes_when_the_stand_reads_absolute(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _z_frame_reads(monkeypatch, absolute=False)
+    connect(page)
+    _at_the_plate_question(page)
+    stored = page.run_doc.read_bytes()
+    view = shown(page)
+
+    lines = card_lines(view)
+    assert lines[0] == TURN_FIRST
+    assert "start it again: Disconnect then Connect is not enough" in "\n".join(lines)
+    question = ASK_PLATE_ON.format(turns=f"turns to {TEN}")
+    # The turn that the press confirms is named on the card, in doubt as out of it (FM-14).
+    assert question.why in "\n".join(lines)
+    # The question's own steps are still there, after the turn's.
+    for step in question.steps:
+        assert step[1:] in "\n".join(lines)
+
+    _z_frame_reads(monkeypatch, absolute=True)
+    view.tick()
+
+    assert card_lines(view)[0] == question.headline
+    assert "Disconnect then Connect" not in "\n".join(card_lines(view))
+    # Never from the stored question: the document says the same in doubt and out of it.
+    assert page.run_doc.read_bytes() == stored
+
+
+def test_a_dry_run_and_the_other_recipe_show_no_turn_advice(
+    dry_page: PlatePage, page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _z_frame_reads(monkeypatch, absolute=False)
+    connect(dry_page)
+    _at_the_plate_question(dry_page)
+    view = shown(dry_page)
+    assert dry_page.status().z_in_doubt is True
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert headline(view) == ASK_PLATE_ON.headline
+
+
+def test_the_recipe_for_nis_shows_no_turn_advice(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its Z is the autofocus's: it says nothing of a turn it does not need (``z_first`` None).
+    _z_frame_reads(monkeypatch, absolute=False)
+    connect(page)
+    parts = ASK_PLATE_ON.format(turns=f"turns to {TEN}")
+    ask(page, "plate-on", "plate-on", parts.sentence(), ask=parts)
+    view = shown(page)
+
+    assert page.status().z_in_doubt is True
+    assert headline(view) == parts.headline
+
+
+def _lapse_ended(page: PlatePage, how: str, text: str) -> ToolView:
+    """The time-lapse recipe at its last step, which ended ``how`` with ``text``."""
+    for step in PLATE_TO_TIMELAPSE.steps[:-1]:
+        stamp_lapse(page, "started", step.key)
+        stamp_lapse(page, "ended", step.key, how="done")
+    stamp_lapse(page, "started", "timelapse")
+    stamp_lapse(page, "ended", "timelapse", how=how, text=text)
+    return shown(page)
+
+
+@pytest.mark.parametrize(
+    ("how", "before"), [("failed", ""), ("refused", "Camera calibration: ")]
+)
+def test_a_timelapse_that_imaged_nothing_is_the_ended_screens_title(
+    page: PlatePage, how: str, before: str
+) -> None:
+    connect(page)
+    view = _lapse_ended(page, how, f"{before}{NO_IMAGE_TAKEN}: {Z_NOT_SET}")
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert view.ended_title.object == "No image was taken"
+    assert view.ended_outcome.object == Z_NOT_SET[:1].upper() + Z_NOT_SET[1:]
+    assert view.mode_chip.object == MODE_WORDS["stopped"]
+    assert view.button.label == LABEL_TRY_AGAIN
+
+
+def test_a_timelapse_that_failed_otherwise_keeps_the_steps_title(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    view = _lapse_ended(page, "failed", "a stack could not be written (the disk)")
+
+    assert view.ended_title.object != "No image was taken"
+    assert view.ended_outcome.object == "a stack could not be written (the disk)"
+
+    # Nor does the next plate's document keep the headline of the last one's.
+    view = _lapse_ended(page, "failed", f"{NO_IMAGE_TAKEN}: {Z_NOT_SET}")
+    assert view.ended_title.object == "No image was taken"
+    page.new_plate()
+    view.tick()
+    assert view._ended_as is None
+
+
+def test_the_done_screen_says_failed_visits_without_a_class_or_a_file_name(
+    page: PlatePage,
+) -> None:
+    # The layer's own refusal of a Z in doubt, as the plugin keeps it for the page (D88).
+    safety = Safety(
+        max_jog_um=1000.0,
+        z_frame=lambda: ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", ""),
+    )
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_absolute_target_um(12.0)
+    words = str(refused.value)
+    connect(page)
+    finish_lapse(page)
+    a_lapse_record(
+        page,
+        assumed=(
+            f"4 of 6 visits had a problem, the first at t0001 B2_1: SafetyRefusedError: "
+            f"{words} (each on its line of visits.jsonl)",
+        ),
+        visits=6,
+        visits_failed=4,
+        first_failure=(1, "B2_1", words),
+    )
+    view = shown(page)
+
+    notes = view.done_notes.object
+    assert notes.split("\n")[1].startswith(
+        "4 of 6 visits had a problem, the first at time point 2, B2_1: Z move to 12.0 µm "
+        "refused: the frame of Z is in doubt"
+    )
+    assert notes.endswith("Jogs with the Z buttons stay allowed.")
+    for foreign in ("Error", "smc z", "[safety]", "max_z_jog_um", "visits.jsonl"):
+        assert foreign not in notes, foreign
+
+
+def test_the_turn_advice_is_the_plate_screens_alone(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The operator may go on without the turn (D83): at a later question the plate is on, and
+    # a turn and a new start would lose its place.
+    _z_frame_reads(monkeypatch, absolute=False)
+    connect(page)
+    _at_the_plate_question(page)
+    stamp_lapse(page, "answered", "plate-on", "ask plate-on")
+    stamp_lapse(page, "ended", "plate-on", how="done")
+    for key in LAPSE_KEYS[
+        LAPSE_KEYS.index("plate-on") + 1 : LAPSE_KEYS.index("focus-map")
+    ]:
+        stamp_lapse(page, "started", key)
+        stamp_lapse(page, "ended", key, how="done")
+    _asks_lapse(page, "focus-map")
+    # The question again with its parts, as the recipe asks it: the card is drawn from them.
+    parts = ASK_FOCUS_MAP.format(well="B2", map=TEN)
+    stamp_lapse(
+        page, "asked", "focus-map", "ask focus-map", text=parts.sentence(), ask=parts
+    )
+    view = shown(page)
+
+    assert page.status().z_in_doubt is True
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    assert headline(view) == parts.headline
+    assert TURN_FIRST not in card_lines(view)
+
+
+def test_no_image_because_of_the_soft_limits_names_no_profile_key(
+    page: PlatePage,
+) -> None:
+    safety = Safety(max_jog_um=1000.0, z_soft_limits_um=(-100.0, 200.0))
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_absolute_target_um(250.0)
+    connect(page)
+    view = _lapse_ended(
+        page, "failed", f"{NO_IMAGE_TAKEN}: B2_1: {refused.value}: nothing moved"
+    )
+
+    assert view.ended_title.object == NO_IMAGE_TAKEN
+    said = view.ended_outcome.object
+    assert said.startswith("B2_1: Z target 250.0 µm is outside the soft limits")
+    assert "an expert changes them in the stand's profile" in said
+    assert "[safety]" not in said

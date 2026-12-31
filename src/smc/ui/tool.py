@@ -393,7 +393,12 @@ EDIT_CARD_CELLS: Final = RequestCard(
 
 
 def request_card(
-    asked: AskText | None, text: str, state: ToolState, *, connected: bool
+    asked: AskText | None,
+    text: str,
+    state: ToolState,
+    *,
+    connected: bool,
+    z_first: AskText | None = None,
 ) -> RequestCard:
     """The card for the question that waits, or for what the plate screen asks when none does (m5 §30.15 D99, D102).
 
@@ -403,6 +408,12 @@ def request_card(
     nothing stamped says *Begin*; a question with no parts (an older document, a recipe of a
     third party) is its text as the headline; the closing step is the state's button, always:
     the recipe never types a button's name (FM-155).
+
+    ``z_first`` is what the operator does before anything the question asks, while the frame of
+    Z is in doubt (timelapse §4.9 D83): with a question that waits, the card has its headline
+    and its why, and its steps before the question's own. The question's why is kept after it:
+    the press confirms every turn that line names, and the next step turns the turret under the
+    plate with no other question (FM-14).
     """
     press = "" if state.label is None else f'Press "{state.label}"'
     if not connected:
@@ -410,6 +421,12 @@ def request_card(
     if state.label == LABEL_BEGIN:
         return RequestCard(BEGIN_HEADLINE, (), press, f"Why: {BEGIN_WHY}")
     if asked is not None:
+        if z_first is not None:
+            asked = AskText(
+                headline=z_first.headline,
+                steps=(*z_first.steps, *asked.steps),
+                why=f"{z_first.why} {asked.why}".strip(),
+            )
         return RequestCard(
             asked.headline,
             tuple(step[:1].upper() + step[1:] for step in asked.steps),

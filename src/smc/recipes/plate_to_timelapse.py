@@ -51,6 +51,12 @@ residual, a whole pitch off, so there ``register`` closes only on wells of the p
 (D59), and a place found before the stand was connected again is not used (``place_is_lost``,
 D60). On every other stand ``find-plate`` is skipped (``SKIP_FIND``) and the rest is version 3's.
 
+**A stand whose Z is in doubt** (timelapse §4.9, #1233: the Zeiss before its first objective
+turn after a power-on) takes no absolute Z, so no stack. The recipe says it at the plate's
+question (``z_first``), where nothing would be done twice, refuses the marks' answer
+(``Z_NOT_SET``) and, for a document answered before, the time-lapse itself; and a time-lapse that
+took no image ends ``failed`` with ``NO_IMAGE_TAKEN`` for a headline, never ``done``.
+
 A dry run ends after the map: it takes no frame, so no mosaic and no mark exist to follow (D14).
 Pure: nothing here runs, moves or reads a file. The plugin's names are strings, never an import
 (a recipe imports no backend of ``smc.hardware`` and no plugin).
@@ -66,7 +72,13 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from smc.plugins.slots import CameraCalibration, PlateResult, TimelapseResult
+from smc.plugins.slots import (
+    NOTHING_IMAGED,
+    CameraCalibration,
+    PlateResult,
+    TimelapseResult,
+    visits_problem_head,
+)
 from smc.plugins.slots.plate import holder_estimate, normalise_well, well_geometry
 from smc.recipes.needs import MAP_OBJECTIVE, PLATE_PLACE
 from smc.recipes.plate_to_nis import (
@@ -101,6 +113,7 @@ __all__ = [
     "FOCUS_NOT_AT_THE_MAP",
     "MAP_EYE_AGAIN",
     "NOT_AT_THE_MAP",
+    "NO_IMAGE_TAKEN",
     "NO_MAP_OBJECTIVE",
     "NO_TICK",
     "PLACE_LOST",
@@ -113,11 +126,14 @@ __all__ = [
     "SKIP_EYE",
     "SKIP_FIND",
     "SKIP_LOCK",
+    "Z_BEFORE_THE_PLATE",
+    "Z_NOT_SET",
     "edges_missed",
     "place_is_lost",
     "plate_centre_shown",
     "question_well",
     "timelapse_companion",
+    "timelapse_ended_title",
     "timelapse_notes",
 ]
 
@@ -236,6 +252,31 @@ EDGE_MISSED: Final = (
 #: What a registration that failed there adds to the plugin's words (D59).
 SHOWN_WELL: Final = "{words}; the well you brought under the objective must be {well}"
 
+#: What the plate screen's card says first while the frame of Z is in doubt (D83): before the
+#: plate goes on nothing is lost by the turn and the new start, which lose the plate's place
+#: later (D60). It does not refuse: the wells can be scanned without it.
+Z_BEFORE_THE_PLATE: Final = AskTemplate(
+    "Before the plate goes on, turn the objective once",
+    (
+        "with nothing on the stage, turn to another objective and back on the stand's touch "
+        "screen",
+        "close smc and start it again: Disconnect then Connect is not enough",
+    ),
+    "the stand was switched on and smc cannot set its height yet. The wells can be scanned "
+    "and the objects chosen without this, but no time-lapse can start.",
+)
+#: Why the time-lapse cannot start while the frame of Z is in doubt, and the way out (D84): a
+#: new plate on every stand, because the plate was taken off.
+Z_NOT_SET: Final = (
+    "the time-lapse cannot start: smc cannot set the stand's height until the objective is "
+    "turned once after the stand is switched on. Take the plate off, turn to another "
+    "objective and back on the stand's touch screen, close smc and start it again, then "
+    "start a new plate"
+)
+#: The headline of a time-lapse that took no image (D87): the head of the step's words, which
+#: ``timelapse_ended_title`` reads back for the ended screen's title.
+NO_IMAGE_TAKEN: Final = "No image was taken"
+
 #: The file a time-lapse's folder holds beside each position's: every position's images with
 #: paths relative to the folder, for Bio-Formats (``smc.plugins.timelapse.companion``'s
 #: ``COMPANION_NAME``, which a test pins to this).
@@ -342,8 +383,26 @@ def _not_at_the_map(facts: RecipeFacts) -> str | None:
     )
 
 
+def _z_not_set(facts: RecipeFacts) -> str | None:
+    """Why the time-lapse cannot start: the frame of Z is in doubt, read at the press (D84); ``None``: it can.
+
+    A dry run ends before the time-lapse and refuses nothing.
+    """
+    return Z_NOT_SET if facts.z_in_doubt and not facts.dry_run else None
+
+
+def _no_timelapse_now(facts: RecipeFacts) -> str | None:
+    """The refusal of both tools of the ``timelapse`` step: Z first, then the objective in place.
+
+    The marks' answer is refused while Z is in doubt, but a document answered before still
+    comes here (D84); the calibration is not taken first, for a time-lapse that cannot start.
+    """
+    z = _z_not_set(facts)
+    return _not_at_the_map(facts) if z is None else f"{NO_IMAGE_TAKEN}: {z}"
+
+
 def _from_kept(facts: RecipeFacts) -> tuple[str, ...] | str:
-    return _not_at_the_map(facts) or ("from_kept=true",)
+    return _no_timelapse_now(facts) or ("from_kept=true",)
 
 
 def _result_of(document: RunDocument, slot: str) -> dict[str, object] | None:
@@ -386,12 +445,12 @@ def _timelapse_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     sheet's and the visits' (D51: the plate's order, then the mark's number), one function the
     page and this share. A real run refuses while the turret reads another objective than the
     map's: nothing turned it, so somebody did, and the marks are that objective's frames'
-    positions.
+    positions. It refuses first while the frame of Z is in doubt (D84).
     """
     ticked = [mark for mark in ordered_marks(facts.document.marks) if mark.ticked]
     if not ticked:
         return NO_TICK
-    refused = _not_at_the_map(facts)
+    refused = _no_timelapse_now(facts)
     if refused is not None:
         return refused
     stops = [
@@ -399,6 +458,19 @@ def _timelapse_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
         for mark in ticked
     ]
     return (f"positions={json.dumps(stops)}",)
+
+
+def _timelapse_failed(facts: RecipeFacts, words: str) -> str:
+    """The words of a time-lapse that failed: ``NO_IMAGE_TAKEN`` and why when it took no image (D87).
+
+    While the frame of Z is in doubt the why is what to do about it, never the layer's refusal
+    of one move. A time-lapse that failed otherwise (a full disk) keeps its own words.
+    """
+    _, taken_none, reason = words.partition(NOTHING_IMAGED)
+    if not taken_none:
+        return words
+    why = Z_NOT_SET if facts.z_in_doubt else reason.lstrip(": ")
+    return f"{NO_IMAGE_TAKEN}: {why}"
 
 
 def _shared(key: str) -> Step:
@@ -729,6 +801,27 @@ def _timelapse_of(document: RunDocument) -> TimelapseResult | None:
     return found
 
 
+def timelapse_ended_title(document: RunDocument) -> str | None:
+    """``NO_IMAGE_TAKEN`` when the ``timelapse`` step last ended without an image, in this recipe's own words; else ``None`` (D87).
+
+    Read from the timeline, as ``question_well`` reads its question: an ``ended`` event holds
+    a text and no parts. A run that took none ended ``failed`` and its words start with the
+    headline; a press refused in doubt ended ``refused``, and the worker puts the tool's title
+    before the words, so the headline is looked for and not only at their start.
+    """
+    if document.recipe is None:
+        return None
+    for event in reversed(document.recipe.events):
+        if event.step == "timelapse" and event.action is None:
+            ended = event.kind == "ended" and event.how != "done"
+            return (
+                NO_IMAGE_TAKEN
+                if ended and f"{NO_IMAGE_TAKEN}: " in event.text
+                else None
+            )
+    return None
+
+
 def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
     """What the done screen says of a finished time-lapse: where it is, then every line the run assumed (D33, FM-326).
 
@@ -737,11 +830,20 @@ def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
     problem, a companion that could not be written. The screen says *Done* because the recipe
     ended; the plugin's lines are what says whether the night was worth it. No ``timelapse``
     record that ended ``done`` and validates, and no line.
+
+    The line that counts the visits with a problem names an exception's class and a file, for
+    an expert who reads the record; the screen says the same from the result's own fields (D88).
     """
     found = _timelapse_of(document)
     if found is None:
         return ()
-    return (f"The time-lapse is in {found.folder}", *found.assumed)
+    lines = found.assumed
+    if found.visits_failed > 0 and found.first_failure is not None:
+        t, position, words = found.first_failure
+        head = visits_problem_head(found.visits_failed, found.visits)
+        said = f"{head}, the first at time point {t + 1}, {position}: {words}"
+        lines = tuple(said if line.startswith(head) else line for line in lines)
+    return (f"The time-lapse is in {found.folder}", *lines)
 
 
 #: ``PLATE_TO_NIS``'s ``focus-map`` and ``map`` with the skip of a stand whose autofocus does not
@@ -854,7 +956,12 @@ PLATE_TO_TIMELAPSE = Recipe(
         Step(
             "marks",
             lambda f: "The objects to image",
-            (parts_ask(MARKS_ASK, lambda f: ASK_MARKS.format()),),
+            (
+                # D84: refused while Z is in doubt, before anything is stamped (FM-353).
+                parts_ask(
+                    MARKS_ASK, lambda f: ASK_MARKS.format(), refuse_when=_z_not_set
+                ),
+            ),
             _ticked,
         ),
         # D32: the calibration first, from the stand's kept one unless the run document holds
@@ -870,7 +977,7 @@ PLATE_TO_TIMELAPSE = Recipe(
                     _from_kept,
                     skip_when=_calibrated_at_the_map,
                 ),
-                Run("timelapse", _timelapse_pairs),
+                Run("timelapse", _timelapse_pairs, failed_words=_timelapse_failed),
             ),
             lambda f: f.unusable("timelapse"),
             reuses="the stand's kept camera calibration, checked on the plate",
@@ -883,4 +990,5 @@ PLATE_TO_TIMELAPSE = Recipe(
     # objective, so needs no scan objective, and where the autofocus does not hold focus the
     # eye's path runs, so needs no autofocus that holds.
     needs=(MAP_OBJECTIVE, PLATE_PLACE),
+    z_first=Z_BEFORE_THE_PLATE,
 )

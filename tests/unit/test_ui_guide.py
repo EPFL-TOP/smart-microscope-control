@@ -2841,9 +2841,8 @@ def test_page_words_names_the_z_buttons_where_a_z_move_is_refused_in_a_frame_in_
 
     said = page_words(" ".join(str(refused.value).split()))
 
-    assert said.endswith(
-        "Jogs with the Z buttons stay allowed within [safety] max_z_jog_um."
-    )
+    # #1233: nor is the profile's key of the jog's limit a thing to do on the page.
+    assert said.endswith("). Jogs with the Z buttons stay allowed.")
     assert "smc " not in said
 
 

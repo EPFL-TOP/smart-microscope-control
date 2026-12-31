@@ -73,11 +73,13 @@ from smc.plugins.slots.scan import (
 )
 from smc.plugins.slots.scan_plan import PlannedField, PlanSelection, ScanPlanResult
 from smc.plugins.slots.timelapse import (
+    NOTHING_IMAGED,
     CorrectionRecord,
     TimelapseCheckpoint,
     TimelapseResult,
     TrackStepRecord,
     Visit,
+    visits_problem_head,
 )
 from smc.plugins.slots.timings import TimingsResult
 from smc.plugins.slots.well_objects import WellObject, WellObjectsResult
@@ -99,6 +101,7 @@ from smc.plugins.slots.well_planes import (
 __all__ = [
     "EDGE_WORDS",
     "IMAGE_SIDES",
+    "NOTHING_IMAGED",
     "WHY_WORDS",
     "Z_MOVED_UNLOCKED",
     "AlgorithmUse",
@@ -174,6 +177,7 @@ __all__ = [
     "refuse_image_side",
     "score_text",
     "signed_um",
+    "visits_problem_head",
     "well_geometry",
     "why_words",
 ]
