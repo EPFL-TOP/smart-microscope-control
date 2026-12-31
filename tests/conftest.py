@@ -22,7 +22,9 @@ outlives its test (#1083, FM-359); it is a module of ``tests/`` that a test of i
 loads into an inner pytest run (``test_page_leaks.py``). ``walk_memo``
 (``tests/walk_memo.py``) remembers the detector's contrast for the walk modules that
 ask for it, and ``fast_demo_xy`` here raises the demo stage's velocity for the modules
-that ask for it (#1206): neither is autouse.
+that ask for it (#1206): neither is autouse. ``temp_folder_watch``
+(``tests/temp_folder_watch.py``) ends every run with a line that says what the disk of the
+temporary folder had free and what the run left in it (#1211).
 """
 
 from __future__ import annotations
@@ -46,7 +48,13 @@ if TYPE_CHECKING:
     from smc.plugins.geometry import Matrix2
     from smc.plugins.slots import CameraCalibration
 
-pytest_plugins = ["smc.testing.fixtures", "pytester", "page_leaks", "walk_memo"]
+pytest_plugins = [
+    "smc.testing.fixtures",
+    "pytester",
+    "page_leaks",
+    "walk_memo",
+    "temp_folder_watch",
+]
 
 #: The Ti2-E at 10x, a camera at 180 degrees that is not mirrored (m3 §17.1, §19.1):
 #: the image's left is the stage's +X and its bottom the stage's +Y.
