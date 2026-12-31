@@ -123,7 +123,7 @@ from smc.run.document import (
     RunDocumentError,
     append_recipe_event,
 )
-from smc.run.journal import ActionMade, journal_path, read_journal
+from smc.run.journal import ActionEnded, ActionMade, journal_path, read_journal
 from smc.run.labels import Shown, labels_path, read_labels
 from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
@@ -4329,6 +4329,52 @@ def test_a_new_plate_is_one_line_of_the_journal_and_the_question_smc_posts_none(
 
     assert actions(old) == ["new-plate"]
     assert actions(page.run_doc) == []
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["go-on", "focus-again"])
+def test_live_ended_for_a_press_that_waited_is_no_action_of_the_journal(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    connect(page)
+    calls: list[int] = []
+    if again:
+        _ask_plane(page, "B3")
+        view = shown(page)
+        real = page.focus_first_again
+
+        def focus_again() -> None:
+            calls.append(1)
+            real()
+
+        monkeypatch.setattr(page, "focus_first_again", focus_again)
+    else:
+        ask(page, "focus-map", "focus-map")
+        view = shown(page)
+        lock(view)
+        calls = spy_run_recipe(page, monkeypatch)
+    page.record_actions()
+    page.live(True)
+    view.tick()
+
+    (view.focus_again_button if again else view.button).clicks += 1
+    deadline = time.monotonic() + WAIT_S
+    while not calls:
+        assert time.monotonic() < deadline, "the press was not carried out"
+        view.tick()
+        time.sleep(0.02)
+    assert page.join(WAIT_S), "the activity did not end"
+
+    assert page.journal._flush(WAIT_S)
+    lines = read_journal(journal_path(page.run_doc)).lines
+    actions = [line for line in lines if isinstance(line, ActionMade)]
+    # The tick ended Live, not the user: no *Live off*, which would have had no page.
+    (live,) = [a for a in actions if a.action == "live"]
+    assert live.what == {"on": True}
+    assert [(a.action, a.page) for a in actions if a.action != "live"] == [
+        ("focus-again" if again else "recipe", "tool")
+    ]
+    # How Live ended is still said, under the press that started it.
+    assert live.id in [line.of for line in lines if isinstance(line, ActionEnded)]
 
 
 def test_the_question_posted_at_a_new_plate_counts_as_a_press_of_the_new_document(

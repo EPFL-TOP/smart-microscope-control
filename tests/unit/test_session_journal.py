@@ -321,6 +321,39 @@ def test_a_recipe_says_how_it_ended(
     assert _ends(session)[pressed.id].how == how
 
 
+class _NextStartsAtRelease:
+    """The session's lock, behind which the next activity starts as soon as one has ended."""
+
+    def __init__(self, session: StandSession) -> None:
+        self._session = session
+        self._lock = session._lock
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+        if (
+            threading.current_thread() is self._session._worker
+            and self._session._current_run is None
+        ):
+            # What ``_start_activity`` does to the judgement of the one before.
+            self._session._judged_as = None
+
+
+def test_how_an_activity_ended_is_read_before_the_next_can_start(
+    session: StandSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session.record_actions()
+    monkeypatch.setattr(session, "_lock", _NextStartsAtRelease(session))
+    # Its tool ends done and its check refuses: only the recipe's judgement says failed.
+    session.run_recipe(UNMET)
+    _ended(session)
+
+    (pressed,) = [a for a in _actions(session) if a.action == "recipe"]
+    assert _ends(session)[pressed.id].how == "failed"
+
+
 def test_a_refusal_a_method_returns_is_why_it_was_refused(
     session: StandSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

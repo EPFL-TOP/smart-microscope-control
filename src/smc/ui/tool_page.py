@@ -5371,7 +5371,9 @@ class ToolView:
             self._go_on_after_live = False
             return False
         if status.running is not None:
-            self.page.live(False)
+            # Ended for the press that waited, not turned off by the user: no line (m5 §44 D2).
+            with unrecorded():
+                self.page.live(False)
             return False
         self._go_on_after_live = False
         _status, timeline, fresh = self._read()
@@ -5415,7 +5417,8 @@ class ToolView:
         if self.page.handed_to_live is not None:
             return False
         if status.running is not None:
-            self.page.live(False)
+            with unrecorded():
+                self.page.live(False)
             return False
         self._again_after_live = False
         _status, _timeline, fresh = self._read()

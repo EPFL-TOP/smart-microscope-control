@@ -3811,12 +3811,14 @@ class StandSession:
                 # After the activity's own writes (a run's record is on disk by now),
                 # so a session that sees the count change reads them.
                 self._ended += 1
-            ended = self._last_ended
+                # Read before the lock is given up: an activity started next resets the
+                # judgement, and this one's line would say how that one ended.
+                ended, judged = self._last_ended, self._judged_as
             self.journal.ended(
                 told,
                 "failed"
                 if raised
-                else self._judged_as or _judged(ended, judged_before, outcome),
+                else judged or _judged(ended, judged_before, outcome),
                 outcome,
             )
             if failed is not None:
