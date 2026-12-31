@@ -54,7 +54,8 @@
   #1056's plan (§37, 2026-12-21); one look for the two recipes, the rail that says where the recipe is, and the newcomer's walk's screens fixed by #1072's plan (§38, 2026-12-22);
   the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24);
   the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24);
-  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27).
+  the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27);
+  the journal of the actions, fixed by #1077's plan (§44, 2026-12-31).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -17779,3 +17780,170 @@ Inside the session, the cells' picture keeps the `route` record its visit was ma
 
 **Not verified (for the owner, Refs #198)**: the card's height and the line under the enlarged picture in the stand's browser on
 Windows.
+
+## 44. The journal of the actions (#1077)
+
+Fixed by #1077's plan (design session, 2026-12-31), from [ADR-0016](../adr/0016-what-the-tool-keeps-of-its-user.md) (*The
+journal*). It adds one file beside the run document, one line on the first screen and one key of the stand file. It changes no
+step, no question and not one byte of the run document. **Merging this section decides it.** Read first where the user is told
+(D8), what a stand file that cannot be read means (D9) and what a killed process can lose (D3).
+
+### 44.1 What was measured (2026-12-31, planning #1077)
+
+On `main` `16fc3a95`, in the worktree's `.venv` on macOS, with a throwaway prototype that was reverted.
+
+- **What a line costs the press**, 2000 presses: 11 us at the median, 0.1 ms at the 99th percentile, 0.9 ms for the first one
+  (it starts the file). With the journal off, 1 us. The thread wrote the 2000 lines in 0.14 s; a line is about 245 bytes.
+- **The UI tests with the journal forced on**: 3733 pass. Of the 6 that fail, 5 pin what this section changes on purpose (a file
+  more in a folder, a module more in `smc.ui`, a pane more in the button's row) and one counts what the bench's frame tick reads (D5).
+- **Two defects of the prototype that those tests found**: a band typed as `nan` made the line refuse its value, and the press failed
+  with it (D4); a `close()` that no longer went through `stop()` broke four tests of the end of the tool (D6).
+- **The first screen's line** under the map is out of the window at 1280 x 620 and at its last line at 1280 x 800. Beside *Connect
+  the stand* it is one line, read in both, and moves nothing.
+
+### 44.2 Decisions
+
+- **D1. The file.** `<stem>.journal.jsonl` beside the run document, JSON lines appended by `smc.run.files.append_lines`. Four lines:
+  `opened` (the last day, the version of smc, the stand's name, dry run or not), `screen` (a page now shows another screen or question),
+  `action`, and `ended` (how an action that went on the worker ended). A press before the run document exists has its line too.
+- **D2. An action is a method, marked once.** `@journalled("<action>", "<argument kept>", ...)` on the methods of `StandSession`, and on
+  those of `PlatePage` that change the page's own state. An action called by another writes no second line. An action that starts an
+  activity is `started`, and its `ended` line names it by `id`; one that ends in the call is `done` or `refused`, with the reason. What
+  runs on the worker by itself (the recipe's own steps) writes nothing: the run document has it. `ended` has `how = None` where the
+  activity does not judge itself; its text says what happened.
+- **D3. The press never waits for the disk.** A daemon thread, `smc-ui-journal`, writes from a queue in the order of the calls. `close()` waits
+  for it for 1 s at most. A crash of the page loses nothing. A server that is killed can lose the lines of its last milliseconds.
+- **D4. The journal never fails an action.** Whatever goes wrong while a line is made or written is kept as text (FM-98), logged once a plate,
+  and said once a plate in each view of the tool (`JOURNAL_NOT_SAVED`), as §42 D8 does. The next line is tried. A number that is not finite is
+  written as its text.
+- **D5. Where the press was made.** The guard of a page's handlers opens a *press*, with the page, the screen, the step and the question drawn.
+  An action reads it from a `ContextVar`. A press that the page refuses before it asks the session for anything is an action `press`, `refused`,
+  with the words shown. A view takes `page.journal` once, when it is made, so that no tick reads it.
+- **D6. STOP is written after the stop was sent**, stamped with the time of the press, and takes no lock (FM-70). `close()` still goes through
+  `stop()`: its line has no page. The STOP that a `connect` carries out on the worker is not written twice.
+- **D7. Nobody is named.** Texts pass through `scrub_text`, cut at 300 characters, after the run's folder became `<run folder>` and the home
+  folder `~`, in both spellings of a Windows path and whatever the case: the last part of a home folder is a login. A folder typed and a
+  preset's file are not kept.
+- **D8. The user is told** by ADR-0016's sentence (`JOURNAL_TOLD`), beside the one button on the `plate` screen of the tool, and in the
+  same words at the top of the bench's first step (not photographed: the build's `/ui-check` reads it). It is not drawn where the journal is off.
+- **D9. Off by default in Python, on in `smc ui`.** Only the command calls `record_actions()`, so a test or a notebook writes no journal. The stand
+  file gains `journal` (optional, `true`). `smc ui` and `smc tool` both read it: the service has no other place to say it. No stand file means on. A
+  stand file that is there and cannot be read means **off**, with a line in the log: a stand that switched it off is never recorded by mistake.
+- **D10. A new plate has its own journal.** `new_run` moves to it; the press that made the plate is in the old one. A file opened again (a restart)
+  gets another `opened` line, with the last day of the first one.
+- **D11. A folder that holds only a journal is empty.** `plate_folder`'s check and `new_run` accept it: otherwise a folder chosen, left for another
+  and chosen again would be refused for a file that the user never made.
+- **D12. The reader.** A screen's time runs from the line that shows it to the next line that shows another one, or to the last line before the next
+  `opened`. Two tabs are one sequence. The time between two actions is never named. `recipe_times.py <run.json>` adds a table under its
+  own when the journal is there; `--journals <file or folder> ...` gives totals over several, one table per version of smc, dry runs apart.
+
+### 44.3 Interface
+
+```python
+# smc/run/journal.py (new; the standard library, pydantic and smc.run.files)
+JOURNAL_VERSION: Final = 1
+KEPT_MONTHS: Final = 6
+Value = str | int | float | bool | tuple[str, ...]
+
+
+class Opened(_Line):  # every line: v, utc
+    line: Literal["opened"]
+    last_day: date
+    smc_version: str
+    stand: str
+    dry_run: bool
+
+
+class ScreenShown(_Placed):  # page ("tool", "bench" or None), screen, step, ask
+    line: Literal["screen"]
+
+
+class ActionMade(_Placed):
+    line: Literal["action"]
+    id: str
+    action: str
+    what: dict[str, Value]
+    how: Literal["done", "refused", "started"]
+    why: str
+
+
+class ActionEnded(_Line):
+    line: Literal["ended"]
+    of: str
+    how: Literal["done", "stopped", "failed"] | None
+    text: str
+
+
+class RunJournal:  # lines, problems; last_day: the first ``opened`` line's
+    ...
+
+
+class ScreenTime(NamedTuple):
+    page: str
+    screen: str
+    step: str | None
+    seconds: float
+    actions: Mapping[str, int]
+    refused: int
+
+
+def journal_path(run_doc: Path) -> Path: ...
+def last_day_from(
+    today: date,
+) -> date: ...  # 31 August + 6 months: the last day of February
+def dump_line(line: JournalLine) -> str: ...  # ASCII
+def parse_journal(data: bytes) -> RunJournal: ...  # never raises, as parse_labels
+def read_journal(path: Path) -> RunJournal: ...  # no file: empty
+def only_a_journal(names: Iterable[str]) -> bool: ...  # nothing, or journals alone
+def screen_times(lines: Sequence[JournalLine]) -> tuple[ScreenTime, ...]: ...
+
+
+# smc/ui/journal.py (new; no Panel)
+JOURNAL_TOLD: Final = (
+    "smc records the actions made here with their times, without your name, "
+    "to improve the tool. Deleted after 6 months."
+)
+JOURNAL_NOT_SAVED: Final = "The actions are not recorded: {why}. The work goes on"
+
+
+class Place(NamedTuple):
+    page: Literal["tool", "bench"]
+    screen: str
+    step: str | None = None
+    ask: str | None = None
+
+
+class SessionJournal:
+    on: bool
+    problem: str  # "" or JOURNAL_NOT_SAVED filled, until a new plate
+
+    def begin(self, run_doc: Path, *, stand: str, dry_run: bool) -> None: ...
+    def use(self, run_doc: Path) -> None: ...  # new_run
+    def pressed(self, place: Place) -> ContextManager[None]: ...
+    def refused(self, text: str) -> None: ...
+    def shown(self, place: Place) -> None: ...
+    def close(self, timeout_s: float) -> bool: ...
+
+
+def journalled(action: str, *keep: str) -> Callable[[F], F]: ...
+
+
+# StandSession and PlatePage
+journal: SessionJournal
+
+
+def record_actions(self) -> None: ...  # called by smc ui, once
+
+
+# smc/launcher.py
+def journal_wanted(
+    path: Path,
+) -> tuple[bool, str]: ...  # D9; the text is the log's line
+```
+
+### 44.4 What this does not do
+
+- No deletion yet: #1224, by the end of June 2027.
+- No mouse, key, zoom, scroll or idle time, and no name.
+- No collector (#1052), and no page of what was said (#639).
+- A tool run from a console (`smc run`) is not in the journal.
