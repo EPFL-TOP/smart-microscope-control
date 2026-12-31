@@ -7656,7 +7656,9 @@ class StandSession:
 
         Under ``_lock`` as ``_write_marks`` is. A plate measured again since, by another process
         or in a file put in its place, is another attempt: that judgement was not of it, and it
-        is left as it is.
+        is left as it is. A document that holds no such record is a file that is not there (a
+        share or a disk that dropped, read as a new document): the judgement is kept, since the
+        file still says ``done`` when it comes back.
         """
         with self._lock:
             judged = self._unwritten
@@ -7664,7 +7666,9 @@ class StandSession:
                 return None
             try:
                 held = RunDocument.load_or_new(self._run_doc).stages.get(judged.plugin)
-                if held is not None and held.attempt == judged.attempt:
+                if held is None:
+                    return None
+                if held.attempt == judged.attempt:
                     write_stage(self._run_doc, judged)
             except RunDocumentError as exc:
                 # The text, never the error (FM-98).

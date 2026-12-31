@@ -1054,7 +1054,17 @@ def _measured(skipped: list[str]) -> Recipe:
 
 
 @pytest.mark.parametrize(
-    "end", ["stopped", "failed", "refused", "raises", "unreadable", "done", "skipped"]
+    "end",
+    [
+        "stopped",
+        "failed",
+        "refused",
+        "raises",
+        "unreadable",
+        "unchecked",
+        "done",
+        "skipped",
+    ],
 )
 def test_a_place_given_back_is_put_aside_at_every_end_but_done(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
@@ -1072,11 +1082,22 @@ def test_a_place_given_back_is_put_aside_at_every_end_but_done(
         how = ends.pop(0)
         if how == "raises":
             raise RuntimeError("the action broke")
+        if how == "unchecked":
+            # The measure is done, and the document cannot be read for the step's check.
+            unread.append("the file is held")
+            return "done", "the measure done"
         return how, f"the measure {how}"
+
+    real_facts = StandSession._recipe_facts
+    unread: list[str] = []
+
+    def facts(session: StandSession) -> RecipeFacts | str:
+        return unread.pop() if unread else real_facts(session)
 
     skipped: list[str] = []
     recipe = _measured(skipped)
     monkeypatch.setattr(StandSession, "_recipe_action", act)
+    monkeypatch.setattr(StandSession, "_recipe_facts", facts)
     try:
         page.session.run_recipe(recipe, page=page._hooks)
         assert WRONG_WELL in _outcome(page.session)
@@ -1084,12 +1105,11 @@ def test_a_place_given_back_is_put_aside_at_every_end_but_done(
 
         with monkeypatch.context() as patched:
             if end == "unreadable":
-                real = StandSession._recipe_facts
 
                 def unreadable(session: StandSession) -> RecipeFacts | str:
                     # Once the place was given back: the needs read the facts before it.
                     if stand.plate_centre_um is None:
-                        return real(session)
+                        return real_facts(session)
                     held.append(stand.plate_centre_um)
                     return "the file is held"
 
@@ -1105,6 +1125,7 @@ def test_a_place_given_back_is_put_aside_at_every_end_but_done(
         expected = {
             "raises": "the action broke",
             "unreadable": "the file is held",
+            "unchecked": "the file is held",
         }.get(end, f"the measure {end}")
         assert expected in said
         # It was in use during the measure, and is not after it.
@@ -1217,6 +1238,69 @@ def test_a_registration_judged_wrong_that_cannot_be_written_drives_nothing(
         assert (at.x_um, at.y_um) == (10.0, 20.0)
     finally:
         page.close()
+
+
+def test_a_judgement_outlives_a_run_folder_that_is_away_for_one_press(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-24: a share that dropped reads as a new document with no record. The press then forgot
+    # the judgement, and the file, back again and still ``done``, was driven from.
+    run_doc = tmp_path / "plate" / "run.json"
+    run_doc.parent.mkdir()
+    away = tmp_path / "away"
+    page = _capture_page(run_doc)
+
+    def held(path: Path, _record: StageRecord) -> None:
+        raise RunDocumentError(path, "the file is held")
+
+    try:
+        _capture(page, "A1")
+        _capture(page, "D6")
+        assert "Registration done" in _register(page)
+        stage = page.session._stand().require(XYStage)
+        stage.move_to_um(10.0, 20.0)
+        with monkeypatch.context() as patched:
+            patched.setattr("smc.ui.session.write_stage", held)
+            page.session.run_recipe(_judged([]), page=page._hooks)
+            assert WRONG_WELL in _outcome(page.session)
+
+        run_doc.parent.rename(away)
+        page.run("goto-well", ["well=B2"])
+        _outcome(page.session)
+        assert not run_doc.exists()
+        away.rename(run_doc.parent)
+
+        page.run("goto-well", ["well=B2"])
+        _outcome(page.session)
+        record = RunDocument.load(run_doc).provider("plate")
+        assert record is not None
+        assert (record.status, record.error) == (StageStatus.failed, WRONG_WELL)
+        at = stage.position_um()
+        assert (at.x_um, at.y_um) == (10.0, 20.0)
+    finally:
+        page.close()
+
+
+def test_a_run_into_another_document_does_not_wait_for_the_judgement(
+    make_session: Callable[..., StandSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An objective's calibration is written to its own document: the plate's held file is not its.
+    stand = _stand()
+    record = _plate_record(stand.opened_utc + timedelta(seconds=1))
+    session = make_session(stand, record)
+    other = tmp_path / "other.json"
+    write_stage(other, record)
+    session._unwritten = record.model_copy(update={"status": StageStatus.failed})
+
+    def held(path: Path, _record: StageRecord) -> None:
+        raise RunDocumentError(path, "the file is held")
+
+    monkeypatch.setattr("smc.ui.session.write_stage", held)
+
+    assert "the file is held" in str(session._prepare("reads-plate", []))
+    assert not isinstance(session._prepare("reads-plate", [], doc_path=other), str)
 
 
 def test_a_registration_measured_again_is_not_taken_for_the_one_judged_wrong(
@@ -1577,6 +1661,34 @@ def test_a_page_built_on_an_open_stand_refuses_the_marks_the_document_held(
             assert _visited(page, "B2_1") == (500.0, 600.0)
         write_marks(run_doc, [OLD_MARK, NEW_MARK])
         assert _visited(page, "B2_2") == (700.0, 600.0)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("taken", ["connected", "given open"])
+def test_a_document_that_could_not_be_read_when_the_stand_was_taken_vouches_for_no_mark(
+    tmp_path: Path, taken: str
+) -> None:
+    # The file held then and read again after: nothing says which of its marks are old.
+    run_doc = tmp_path / "run.json"
+    if taken == "connected":
+        page = _capture_page(run_doc)
+        run_doc.write_text("{", encoding="utf-8")
+        _reconnect(page)
+    else:
+        run_doc.write_text("{", encoding="utf-8")
+        page = PlatePage(_stand(), run_doc)
+    try:
+        run_doc.unlink()
+        _marked(run_doc, OLD_MARK)
+        stage = page.session._stand().require(XYStage)
+        stage.move_to_um(10.0, 20.0)
+
+        with pytest.raises(RuntimeError, match=re.escape(MARK_PLACED_BEFORE)):
+            page.visit_mark("B2_1")
+
+        at = stage.position_um()
+        assert (at.x_um, at.y_um) == (10.0, 20.0)
     finally:
         page.close()
 
