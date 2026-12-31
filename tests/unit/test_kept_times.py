@@ -88,8 +88,9 @@ def test_a_number_past_the_digit_limit_is_refused_with_its_reason(
     with pytest.raises(KeptError) as refused:
         read(tmp_path)
 
+    # Python 3.10 writes "(4300)" where the later ones write "(4300 digits)" (FM-102).
     assert refused.value.reason.startswith(
-        "not JSON that can be read (Exceeds the limit (4300 digits)"
+        "not JSON that can be read (Exceeds the limit (4300"
     )
     assert "\n" not in refused.value.reason
     # The interpreter's advice to a programmer is no line of the tool's.
