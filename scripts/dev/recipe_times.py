@@ -24,9 +24,18 @@ between two steps, a pass that never ended). Session 8's ``b1-2`` lasted 18 minu
 its rows added up to 6.7, because the two failures and their retries were in no row.
 
 The count is of the **asks answered**, the only operator action the run document holds
-(m5 §28.3). The page's own jogs, Live starts, *Autofocus on* and turns are in its console
-log, which has no time on any line (#639), and nothing writes them into the run document:
+(m5 §28.3). The page's own jogs, Live starts, *Autofocus on* and turns are not in it:
 the line says so, so that "2" is not read as the whole of what the operator did.
+
+Where the journal of the actions lies beside the run document (``<stem>.journal.jsonl``,
+m5 §44), the line says so no more and a second table gives, for each screen of the tool and
+each step of the bench, its minutes, its refused presses and the count of each action.
+``--journals`` totals several of them::
+
+    python scripts/dev/recipe_times.py --journals <file or folder> ...
+
+A folder is searched for ``*.journal.jsonl``. The sessions of one version of smc are one
+table, a dry run's are apart, and nothing names a person: the journals hold none.
 
 Under the row of each step that took a scan (``map``, the 10x scan, and ``scan``, the 40x
 one) comes where that scan's time went: ``ScanResult.timing_line()``, the time of a field
@@ -39,8 +48,8 @@ line, and its row is as it is for any step.
 
 Output is ASCII (a Windows console is not UTF-8), and nothing here opens a stand.
 
-Exit codes: 0 when the document holds a timeline, 1 when it holds none, 2 when
-it cannot be read or for a usage error.
+Exit codes: 0 when the document holds a timeline (with ``--journals``: when a line was
+read), 1 when it holds none, 2 when it cannot be read or for a usage error.
 """
 
 from __future__ import annotations
@@ -48,7 +57,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -63,6 +72,14 @@ from smc.run import (
     RunDocument,
     RunDocumentError,
     StageRecord,
+)
+from smc.run.journal import (
+    JournalLine,
+    Opened,
+    ScreenTime,
+    journal_path,
+    read_journal,
+    screen_times,
 )
 from smc.ui.guide import focus_map_file
 
@@ -115,11 +132,15 @@ def table(
     recovery: Mapping[str, float],
     split: TimeSplit,
     scan_lines: Mapping[str, str] | None = None,
+    *,
+    recorded: bool = False,
 ) -> list[str]:
     """The lines the script prints for a timeline's summary: the steps, the whole, the asks and the wall time.
 
     ``recovery`` maps a step's key to its recovery minutes (a step with none reads 0.0);
-    ``scan_lines`` maps a step's key to the sentence printed under its row.
+    ``scan_lines`` maps a step's key to the sentence printed under its row. ``recorded`` is
+    ``True`` when the journal of the actions is there: the count's line no longer says what
+    it leaves out.
     """
     width = max([len("step"), *(len(step.step) for step in summary.steps)])
     lines = [
@@ -140,9 +161,8 @@ def table(
         if summary.total_minutes is None
         else f"{summary.total_minutes:.1f} min"
     )
-    lines.append(
-        f"total: {total}, asks answered: {summary.operator_actions} {NOT_RECORDED}"
-    )
+    left_out = "" if recorded else f" {NOT_RECORDED}"
+    lines.append(f"total: {total}, asks answered: {summary.operator_actions}{left_out}")
     wall, steps, recovering, elsewhere = (value / 10 for value in _tenths(split))
     lines.append(
         f"wall: {wall:.1f} min, first stamp to last = {steps:.1f} in the steps + "
@@ -302,10 +322,120 @@ def scan_lines(
     return said
 
 
+def journal_table(title: str, times: Sequence[ScreenTime]) -> list[str]:
+    """The minutes, the refused presses and the actions of each screen, under ``title`` (m5 §44 D12)."""
+    header = ("page", "screen", "step", "minutes", "refused", "actions")
+    rows = [
+        (
+            time.page,
+            time.screen,
+            time.step or "-",
+            f"{time.seconds / 60.0:.1f}",
+            str(time.refused),
+            ", ".join(f"{name} {count}" for name, count in sorted(time.actions.items()))
+            or "-",
+        )
+        for time in times
+    ]
+    widths = [max(len(row[i]) for row in (header, *rows)) for i in range(5)]
+
+    def line(row: tuple[str, ...]) -> str:
+        names = (f"{row[i]:<{widths[i]}}" for i in range(3))
+        numbers = (f"{row[i]:>{widths[i]}}" for i in range(3, 5))
+        return "  ".join((*names, *numbers, row[5]))
+
+    return [title, line(header), *(line(row) for row in rows)]
+
+
+def _sessions(lines: Sequence[JournalLine]) -> list[list[JournalLine]]:
+    """A journal's lines cut at each ``opened``: one run of the page's server apiece."""
+    sessions: list[list[JournalLine]] = []
+    for line in lines:
+        if isinstance(line, Opened) or not sessions:
+            sessions.append([])
+        sessions[-1].append(line)
+    return sessions
+
+
+def _journal_files(named: Sequence[Path]) -> list[Path] | None:
+    """The journals the arguments name, a folder's found below it; ``None`` when one is not there."""
+    files: list[Path] = []
+    for path in named:
+        try:
+            if path.is_dir():
+                files += sorted(path.rglob("*.journal.jsonl"))
+                continue
+            path.stat()
+        except OSError as exc:
+            print(f"recipe_times: {path}: {exc.strerror or exc}", file=sys.stderr)
+            return None
+        files.append(path)
+    return files
+
+
+def totals(named: Sequence[Path]) -> int:
+    """Print one table per version of smc over the journals named, a dry run's apart; the exit code."""
+    files = _journal_files(named)
+    if files is None:
+        return 2
+    lines: dict[tuple[str, bool], list[JournalLine]] = {}
+    used: dict[tuple[str, bool], set[Path]] = {}
+    for file in files:
+        try:
+            journal = read_journal(file)
+        except OSError as exc:
+            print(f"recipe_times: {file}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        for problem in journal.problems:
+            print(f"recipe_times: {file}: {problem}", file=sys.stderr)
+        for session in _sessions(journal.lines):
+            first = session[0]
+            if not isinstance(first, Opened):
+                # No version or dry run to put them under, and no start to time them from.
+                print(
+                    f"recipe_times: {file}: {len(session)} lines before the first "
+                    "opened line are left out",
+                    file=sys.stderr,
+                )
+                continue
+            key = (first.smc_version, first.dry_run)
+            lines.setdefault(key, []).extend(session)
+            used.setdefault(key, set()).add(file)
+    if not lines:
+        print("recipe_times: no journal line in what was named", file=sys.stderr)
+        return 1
+    for key in sorted(lines):
+        version, dry_run = key
+        count = len(used[key])
+        title = (
+            f"smc {version}{', dry run' if dry_run else ''}: {count} "
+            f"journal{'s' if count != 1 else ''}"
+        )
+        _show(journal_table(title, screen_times(lines[key])))
+    return 0
+
+
+def _show(lines: Sequence[str]) -> None:
+    for line in lines:
+        print(line.encode("ascii", "replace").decode("ascii"))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("run_doc", type=Path, help="the run document the recipe ran into")
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument(
+        "run_doc", type=Path, nargs="?", help="the run document the recipe ran into"
+    )
+    what.add_argument(
+        "--journals",
+        type=Path,
+        nargs="+",
+        metavar="FILE_OR_FOLDER",
+        help="total the journals of the actions named, or found below a folder",
+    )
     ns = ap.parse_args(argv)
+    if ns.journals:
+        return totals(ns.journals)
     try:
         doc = RunDocument.load(ns.run_doc)
     except RunDocumentError as exc:
@@ -319,16 +449,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     summary = timeline_summary(timeline)
-    lines = table(
-        timeline.recipe,
-        timeline.version,
-        summary,
-        recovery_minutes(timeline),
-        time_split(timeline, summary),
-        scan_lines(ns.run_doc, doc, timeline),
+    journal: Sequence[JournalLine] = ()
+    try:
+        found = read_journal(journal_path(ns.run_doc))
+    except OSError as exc:
+        print(f"recipe_times: the journal: {exc}", file=sys.stderr)
+    else:
+        journal = found.lines
+        for problem in found.problems:
+            print(f"recipe_times: the journal: {problem}", file=sys.stderr)
+    _show(
+        table(
+            timeline.recipe,
+            timeline.version,
+            summary,
+            recovery_minutes(timeline),
+            time_split(timeline, summary),
+            scan_lines(ns.run_doc, doc, timeline),
+            recorded=bool(journal),
+        )
     )
-    for line in lines:
-        print(line.encode("ascii", "replace").decode("ascii"))
+    if journal:
+        title = "journal: time and actions of each screen"
+        _show(journal_table(title, screen_times(journal)))
     return 0
 
 
