@@ -6657,6 +6657,8 @@ its exception: a turn may add one move of Z down to the ceiling (D7).
 - **The ceiling clause**, right after, only when `ceiling` is given and the objective reads `label`:
   - `z_away_from_sample` is not `"decreasing"`: `; not checked against the registration's focus:
     [safety] z_away_from_sample is not "decreasing"`;
+  - the frame of Z is in doubt (a Zeiss after a power-on): m4 §15.4 D13, said before whether `z_mid`
+    was read is looked at;
   - `z_mid` is `None`: `; not checked against the registration's focus under '<R>': Z could not be
     read`;
   - `z_mid > ceiling.z_um`: `ZStage.move_to_um(ceiling.z_um, keep_autofocus=False)`, then `; then
@@ -6746,6 +6748,8 @@ test.
   for word, and the check that matters runs later: `scan`'s start check refuses a plane above the
   registration's focus (m3 §29.6). A turn that did turn is not unreached because a read failed
   after it, and `reached=False` would stop a recipe on a stage that moved. Closed with this line.
+  A frame of Z in doubt is not this case: the ceiling is then not compared because of the frame,
+  and the turn is `reached=False` whether or not Z was read (m4 §15.4 D13, #1203).
 - **Closed: `_bring_back` has an `isfinite` guard.** It was added by #907: `not
   math.isfinite(step_read)` raises `TurnZNotRestoredError`, as the second line behind the settle
   that never returns a number (§16.7 D10). No test reaches it, because the settle gives none
