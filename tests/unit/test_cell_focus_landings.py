@@ -23,6 +23,7 @@ from test_well_planes_landings import _miss_next, _on_snap, _plane_index
 from test_well_planes_seen import _Rig
 
 from smc.plugins import PluginRunError, load, parse_params, run_plugin
+from smc.plugins.api import RunContext
 from smc.plugins.slots import CellFocusResult
 from smc.run import RunDocument, StageRecord, StageStatus
 
@@ -335,6 +336,27 @@ def test_a_stop_during_the_second_read_of_the_move_passes(
     assert record.status is StageStatus.stopped
     assert not rig.core.isContinuousFocusEnabled()
     assert any("the autofocus was left off" in line for line in _warnings(caplog))
+
+
+def test_a_stop_after_the_wait_of_a_missed_move_locks_nothing(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pressed too late for the wait to see it: the move ends as a miss, and the STOP is
+    # looked at again before the autofocus is engaged.
+    stop = threading.Event()
+    wait = RunContext.wait_s
+
+    def waited(self: RunContext, seconds: float) -> None:
+        wait(self, seconds)
+        stop.set()
+
+    monkeypatch.setattr(RunContext, "wait_s", waited)
+    _on_snap(rig, {PLANES: _miss_next(rig)})
+
+    record = _run_with_stop(rig, stop)
+
+    assert record.status is StageStatus.stopped
+    assert not rig.core.isContinuousFocusEnabled()
 
 
 @pytest.mark.parametrize(
