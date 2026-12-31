@@ -35,6 +35,7 @@ from smc.hardware.backends import mm
 from smc.hardware.errors import (
     AutofocusExcursionError,
     HardwareError,
+    MicroscopeHaltedError,
     MotionStoppedError,
     SafetyRefusedError,
 )
@@ -387,6 +388,31 @@ def test_a_probes_plane_past_the_z_soft_limits_takes_the_floor_and_warns(
         ) in _lines(caplog, logging.WARNING)
 
 
+def test_a_second_seeds_plane_past_the_z_soft_limits_keeps_the_first_lock(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The limits are read again for the second lock, and a read can differ (m4 §15.4 D15): with
+    # one value the plane would always lie between two that were checked inside (m2 §12.14.6).
+    def narrowed(self: Safety) -> tuple[float, float] | None:
+        if sys._getframe(1).f_code.co_name == "_second_lock":
+            return (4230.0, 4350.0)
+        return self.declared_z_soft_limits_um
+
+    with _two_locks(shift_um=-66.0) as stand:
+        monkeypatch.setattr(Safety, "z_soft_limits_um", property(narrowed))
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            assert stand.af.engage() is True
+
+        assert stand.core.log == [_write(PROBE), ON]
+        assert stand.af.offset_native() == PROBE
+        why = (
+            "with this place's constant (2954.30 µm), the seed's plane lies at Z 4224.60 µm, "
+            "outside the Z soft limits [4230, 4350] µm"
+        )
+        assert _lines(caplog, logging.WARNING) == [NOT_TAKEN.format(why=why)]
+        assert stand.af.is_locked() is True
+
+
 # --- D33: failures between the locks and in the second -----------------------------------------
 
 
@@ -407,6 +433,56 @@ def test_a_z_stop_between_the_locks_leaves_it_off_and_the_probe_pending(
         # The next press is a first lock again, from Z now: a new probe, 6274 from Z 4088.46.
         monkeypatch.undo()
         monkeypatch.setattr(mm, "_CONSTANT_READ_GAP_S", 0.0)
+        stand.core.log.clear()
+        assert stand.af.engage() is True
+        assert stand.core.log[0] == _write(6274.0)
+
+
+@pytest.mark.parametrize(
+    "when", ["before the first read", "between two reads", "while the lock is read"]
+)
+def test_a_halt_during_the_reads_of_the_constant_is_raised_and_the_probe_pending(
+    caplog: pytest.LogCaptureFixture, when: str
+) -> None:
+    # The emergency stop switches PFS off: read as a lost lock (FM-64), it ended the engage in
+    # ``False`` with "engage again", which the halt refuses (m2 §12.14.6 D36).
+    with _two_locks(shift_um=-66.0) as stand:
+        with pytest.MonkeyPatch.context() as patch:
+            microscope = stand.microscope
+            if when == "before the first read":
+                _after_the_first_lock(patch, stand, microscope.stop)
+            elif when == "between two reads":
+
+                def stopping(z_um: float) -> float:
+                    microscope.stop()
+                    return z_um
+
+                _reads_under_the_lock(patch, stand, [lambda z: z, stopping])
+            else:
+                autofocus = _state(stand)
+                lost = autofocus._first_lock_lost
+
+                def stopped_meanwhile(probe: Any) -> str:
+                    microscope.stop()
+                    return str(lost(probe))
+
+                patch.setattr(autofocus, "_first_lock_lost", stopped_meanwhile)
+            with (
+                caplog.at_level(logging.WARNING, logger=LOGGER),
+                pytest.raises(MicroscopeHaltedError),
+            ):
+                stand.af.engage()
+
+        assert not [
+            line for line in _lines(caplog, logging.WARNING) if "engage again" in line
+        ]
+        assert _state(stand)._seeds == {"10x": PROBE}
+        assert stand.af.is_engaged() is False
+        assert RETURN not in stand.core.log
+        assert _write(8065.0) not in stand.core.log
+
+        # The next press is a first lock again, from Z then: a new probe, 6274 from Z 4088.46.
+        stand.microscope.resume()
         stand.core.log.clear()
         assert stand.af.engage() is True
         assert stand.core.log[0] == _write(6274.0)
@@ -586,6 +662,69 @@ def test_a_second_seed_whose_plane_lies_above_the_eye_by_more_than_r_trips_and_n
         )
         assert _state(stand)._seed_tripped == frozenset({"10x"})
         assert stand.af.is_engaged() is False
+
+
+def test_a_second_lock_past_the_soft_limit_names_the_constant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Once the first lock read the place, the plane drops far under the lower Z limit (10 µm):
+    # the constant is wrong there, and the law it corrected is not named (m2 §12.14.6 D38).
+    with _two_locks(shift_um=-66.0) as stand:
+        _after_the_first_lock(monkeypatch, stand, lambda: _plane(stand, -4300.0))
+        with pytest.raises(AutofocusExcursionError) as tripped:
+            stand.af.engage()
+
+        z_um = 3020.3 - 4300.0 + 0.1575 * 8065
+        assert str(tripped.value) == (
+            f"autofocus PFS: Z went from 4234.60 µm to {z_um:.2f} µm while it engaged at "
+            "the second seed, from this place's constant, outside the soft limits "
+            "[10, 4350] µm; it was switched off. The second seed's plane lies past the Z "
+            "soft limits, away from the sample: this place's constant, read under the first "
+            "lock (2954.30 µm), is wrong here. Engage again: the next first lock at this "
+            f"objective goes from the floor (m2 §12.14 D24). {GUARDS}"
+        )
+        assert _state(stand)._seed_tripped == frozenset({"10x"})
+        assert stand.af.is_engaged() is False
+
+
+def test_a_second_seed_whose_state_cannot_be_read_names_the_constant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 8065 was already read locked, so what the state reads decides the band (§12.11 D9): once
+    # the second seed is written the state cannot be read, and the text names the constant the
+    # seed was aimed from, not the law (m2 §12.14.6 D38).
+    with _two_locks(shift_um=-66.0) as stand:
+        core = stand.core
+        autofocus = _state(stand)
+        autofocus._seen = {"10x": frozenset({8065.0})}
+        set_position = core.setPosition
+
+        def unreadable() -> bool:
+            raise RuntimeError("PFS did not answer")
+
+        def unreadable_from_the_second_seed(label: str, value: float) -> None:
+            set_position(label, value)
+            if label == "PFSOffset" and value == 8065.0:
+                # The fake's lock read calls the state's, which would fail first.
+                monkeypatch.setattr(core, "isContinuousFocusLocked", lambda: False)
+                monkeypatch.setattr(core, "isContinuousFocusEnabled", unreadable)
+
+        monkeypatch.setattr(core, "setPosition", unreadable_from_the_second_seed)
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage()
+
+        text = str(refused.value)
+        assert text.startswith(
+            "autofocus PFS: not engaged: its state could not be read ("
+        )
+        assert text.endswith(
+            "); at the second seed, from this place's constant (8065 PFSOffset units), "
+            "whether it is off decides how far Z may move toward the sample (m2 §12.11 D9), "
+            "so it was not switched on"
+        )
+        assert "PFS did not answer" in text
+        assert "offset law" not in text
+        assert core.log.count(ON) == 1
 
 
 def test_the_second_locks_band_is_anchored_at_the_eye_when_the_return_reads_high(

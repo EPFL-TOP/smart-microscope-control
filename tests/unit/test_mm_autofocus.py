@@ -4975,13 +4975,15 @@ def test_a_z_stop_interrupted_or_halted_frees_its_core_without_the_cyclic_collec
 #: Z by eye at the Ti2-E on 2026-12-09, and the plane the floor's lock took there.
 EYE_Z_UM = 4251.62
 FLOOR_PLANE_UM = 3065.0
+#: The end of the advice of an engage that only repeats a lock (m2 §12.15.5 D39).
+ABOVE_THE_FLOOR_ONLY = ", and repeats it only at an offset above the floor"
 RELOCK_ONLY_FLOOR = (
     "autofocus PFS: not engaged: at the offset's floor (0 PFSOffset units), and this "
     "engage only repeats a lock: a lock seen at the floor at one place says nothing of "
     "its plane at another (m2 §12.11 D9){switched}. Lock it from below (m2 §12.10): "
     "with PFS off, focus on the sample by eye, set the offset to its floor (0 PFSOffset "
     "units), engage, then turn the knob with PFS on until the sample is sharp; smc then "
-    "reads the lock"
+    "reads the lock" + ABOVE_THE_FLOOR_ONLY
 )
 
 
@@ -5151,8 +5153,55 @@ def test_engage_with_no_first_lock_at_an_unseen_offset_above_the_floor_is_refuse
         assert "offset 7480 PFSOffset units has not been seen locked" in str(
             refused.value
         )
+        # The advice starts from the floor here too, so it says the knob must leave it (D39).
+        assert str(refused.value).endswith(
+            "smc then reads the lock" + ABOVE_THE_FLOOR_ONLY
+        )
         assert stand.core.log == []
         assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+        # The default engage takes a first lock at the floor, so its advice says nothing of it.
+        with pytest.raises(SafetyRefusedError) as default:
+            stand.af.engage()
+        assert str(default.value).endswith("smc then reads the lock")
+
+
+def test_engage_with_no_first_lock_at_a_held_floor_says_it_was_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A lock held at the floor is switched off (D27), and the words say what was read: it was
+    # locked, not searching (m2 §12.15.5 D39).
+    with _focused_by_eye() as stand:
+        stand.engage_directly()
+        assert stand.af.is_locked() is True
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(
+            switched="; it was on and locked, so it was switched off"
+        )
+        assert stand.core.log == [OFF]
+
+        # Held again, and the switch-off fails: it may still move Z (FM-127).
+        stand.engage_directly()
+        switch = stand.core.enableContinuousFocus
+
+        def stuck_on(enable: bool) -> None:
+            if enable:
+                switch(True)
+                return
+            raise RuntimeError("PFS: stuck on")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(stand.core, "enableContinuousFocus", stuck_on)
+            with pytest.raises(HardwareError) as stuck:
+                stand.af.engage(first_lock=False)
+        assert not isinstance(stuck.value, SafetyRefusedError)
+        assert str(stuck.value) == (
+            f"autofocus PFS: not engaged: {FLOOR_REASON}; it was on and locked, and it "
+            "could not be switched off (autofocus: enableContinuousFocus(False) failed "
+            "(PFS: stuck on); check the device: power, cable, another program holding it); "
+            "it may still move Z: stop() and check the stand, then resume()"
+        )
 
 
 def test_engage_with_no_first_lock_on_a_stand_that_does_not_declare_engages_as_before() -> (
@@ -5243,8 +5292,11 @@ def test_dry_run_engage_with_no_first_lock_at_the_floor_switches_a_locked_autofo
     with _focused_by_eye(dry_run=True) as stand:
         stand.engage_directly()
         assert stand.af.is_locked() is True
-        with pytest.raises(SafetyRefusedError, match="only repeats a lock"):
+        with pytest.raises(SafetyRefusedError) as refused:
             stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(
+            switched="; it was on and locked, so it was switched off"
+        )
         assert stand.core.log == [OFF]
 
 

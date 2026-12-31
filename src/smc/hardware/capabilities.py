@@ -407,7 +407,10 @@ class Autofocus(Protocol):
         ``timeout_s`` defaults to the profile's ``lock_timeout_s``, else 5 s
         (assumed); it must be finite and in (0, 600] s. Its search drives Z,
         so a ``ZStage.stop()`` during the search ends it with the autofocus
-        off, as a raise (``MotionStoppedError``), never a ``False``.
+        off, as a raise (``MotionStoppedError``), never a ``False``. A first
+        lock taken as two (m2 §12.14.4) gives each the whole ``timeout_s``: the
+        call can then hold the microscope for about twice ``timeout_s``, plus
+        the reads and the return move between them (D37), and stays bounded.
 
         ``True``: locked and settled (``[autofocus] settle_s``). On a stand
         that declares ``engage_drives_z_to_offset``, it engages at an offset
