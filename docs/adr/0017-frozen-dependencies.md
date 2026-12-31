@@ -101,7 +101,7 @@ issue replaces.
 - The install line grows by `-c constraints.txt`. Someone who forgets it gets
   today's behaviour, with no message.
 - The build backend (`hatchling`) and `pip` are not covered by the file.
-- **To build**, in one issue: the file, the install lines (CI, `worktree.py`,
+- **To build**, in one issue (#1253): the file, the install lines (CI, `worktree.py`,
   `docs/hardware/microscope-pc-setup.md` and the other pages that give one), the
   check in `lint & types`, the weekly run and its issue, and Dependabot's settings.
   #1001 then uses the file and no longer creates it.
