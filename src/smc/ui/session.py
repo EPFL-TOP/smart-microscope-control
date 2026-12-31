@@ -292,6 +292,7 @@ from smc.ui.guide import (
     usual_orientation,
 )
 from smc.ui.journal import (
+    BUSY_WORDS,
     SessionJournal,
     Told,
     journalled,
@@ -2470,6 +2471,9 @@ class StandSession:
         self._goto = ""
         self._goto_answer: GotoAnswer | None = None
         self._last_ended: _Ended | None = None
+        # How the activity that goes ended, set by the one that knows it and whose words are
+        # not a run's (a chain, the recipe): the worker's alone (m5 §44 D2).
+        self._judged_as: Literal["done", "stopped", "failed"] | None = None
         # How the latest autofocus engage ended, under ``_lock`` (#1134), replaced whole, and
         # how many were asked: more asked than answered means one has not ended yet.
         self._engage_answer: EngageAnswer | None = None
@@ -3610,6 +3614,7 @@ class StandSession:
             # The chain's own code raised: a bug of the page's, whose type a developer
             # reads, unlike a tool's exception, which says its line only (D20).
             text = f"{type(exc).__name__}: {_one_line(exc)}"
+            self._judged_as = "failed"
             if turn is not None and (not ended or ended[-1].plugin != turn):
                 ended.append(
                     ChainEnd(turn, "failed", f"{tool_title(turn)} failed: {text}")
@@ -3618,6 +3623,14 @@ class StandSession:
         finally:
             with self._lock:
                 self._chain = ChainStatus(tools, tuple(ended), None, label)
+        how = ended[-1].how if ended else "done"
+        self._judged_as = (
+            "stopped"
+            if stopped_before is not None
+            else "failed"
+            if how == "refused"
+            else how
+        )
         return _chain_outcome(
             tools,
             tuple(ended),
@@ -3693,6 +3706,7 @@ class StandSession:
             self._first_report = self._last_report = None
             self._chain = None
             self._outcome = None
+            self._judged_as = None
             while True:
                 try:
                     self._queue.get_nowait()
@@ -3756,7 +3770,9 @@ class StandSession:
             ended = self._last_ended
             self.journal.ended(
                 told,
-                "failed" if raised else _judged(ended, judged_before, outcome),
+                "failed"
+                if raised
+                else self._judged_as or _judged(ended, judged_before, outcome),
                 outcome,
             )
             if failed is not None:
@@ -5841,7 +5857,7 @@ class StandSession:
                 self._live_worker = None
                 self._live_off = ""
 
-    @journalled("new-plate")
+    @journalled("new-plate", words=BUSY_WORDS)
     def new_run(self, run_doc: Path) -> None:
         """Start the next plate: ``run_doc`` is the session's run document from now on, the stand still held (m5 §30 D10, #858).
 
@@ -7359,6 +7375,7 @@ class StandSession:
         except Exception as exc:
             text = f"{type(exc).__name__}: {_one_line(exc)}"
             log.warning("%s: %s", RUN_THE_RECIPE, text)
+            self._judged_as = "failed"
             self._close_after_a_fault(recipe, at, text)
             self._publish_recipe(recipe, at, text)
             return f"{RUN_THE_RECIPE}: {text}"
@@ -7557,6 +7574,7 @@ class StandSession:
                     how="stopped",
                     text=f"STOP was pressed before {name}",
                 )
+                self._judged_as = "stopped"
                 at.open = False
                 self._publish_recipe(
                     recipe, at, f"stopped before {name}: STOP was pressed"
@@ -7780,6 +7798,7 @@ class StandSession:
                 how="stopped",
                 text=f"STOP was pressed before {drive}",
             )
+            self._judged_as = "stopped"
             at.open = False
             self._publish_recipe(
                 recipe, at, f"stopped before {drive}: STOP was pressed"
@@ -9365,6 +9384,7 @@ class StandSession:
     ) -> str:
         """End the open step ``how`` with ``outcome``, say it on the line, and return the strip's outcome."""
         self._recipe_event(recipe, "ended", at.key, how=how, text=outcome)
+        self._judged_as = "failed" if how == "refused" else how
         at.open = False
         self._publish_recipe(recipe, at, f"stopped: {outcome}")
         return f"{RUN_THE_RECIPE} stopped at {at.title}: {outcome}"
@@ -9373,6 +9393,7 @@ class StandSession:
         self, recipe: Recipe, at: _RecipeAt, timeline: RecipeTimeline | None
     ) -> str:
         """Every step ended ``done`` in this click: the minutes, the operator's actions, the file and the wells it leaves out (ADR-0012)."""
+        self._judged_as = "done"
         summary = None if timeline is None else timeline_summary(timeline)
         minutes = 0.0 if summary is None else (summary.total_minutes or 0.0)
         actions = 0 if summary is None else summary.operator_actions

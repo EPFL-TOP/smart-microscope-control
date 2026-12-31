@@ -39,6 +39,7 @@ __all__ = [
     "FOLDER_NOT_FULL",
     "FOLDER_NOT_WRITABLE",
     "FOLDER_NO_PARENT",
+    "FOLDER_REFUSALS",
     "FOLDER_RESERVED",
     "FOLDER_SAME",
     "FOLDER_SPACE_UNKNOWN",
@@ -140,6 +141,23 @@ FOLDER_SAME: Final = "That is the folder in use."
 #: folder whose check a caller did not keep (a page that was handed the folder, not asked).
 FOLDER_USED_BARE: Final = "This plate's files go to {folder}."
 FOLDER_USED: Final = FOLDER_USED_BARE + " {free} free."
+
+#: What a press on *Use this folder* can be refused with, their placeholders unfilled: the
+#: journal keeps these sentences and none of what was typed (m5 §44 D7).
+FOLDER_REFUSALS: Final = (
+    FOLDER_EMPTY,
+    FOLDER_NOT_FULL,
+    FOLDER_RESERVED,
+    FOLDER_TOO_LONG,
+    FOLDER_NO_PARENT,
+    FOLDER_IS_A_FILE,
+    FOLDER_HOLDS_A_RUN,
+    FOLDER_HOLDS_FILES,
+    FOLDER_NOT_WRITABLE,
+    FOLDER_UNREADABLE,
+    FOLDER_TOO_SMALL,
+    FOLDER_FIXED,
+)
 
 #: What ``{objective}`` says when the estimate has none: the calibration is the objective's.
 _THE_MAP_OBJECTIVE = "the map objective"

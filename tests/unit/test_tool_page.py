@@ -122,6 +122,7 @@ from smc.run.document import (
     RunDocumentError,
     append_recipe_event,
 )
+from smc.run.journal import ActionMade, journal_path, read_journal
 from smc.run.labels import Shown, labels_path, read_labels
 from smc.testing import FakeCore
 from smc.ui import shift_overlay, tool_page
@@ -4003,6 +4004,28 @@ def test_start_a_new_plate_runs_the_recipe_once_when_the_stand_is_held_and_not_h
     stamp(page, "started", "stand")
     view._post_the_question()
     assert runs == [1]
+
+
+def test_a_new_plate_is_one_line_of_the_journal_and_the_question_smc_posts_none(
+    recipe_page: PlatePage, fixed_day: date
+) -> None:
+    page = recipe_page
+    connect(page)
+    finish(page)
+    view = shown(page)
+    old = page.run_doc
+    page.record_actions()
+
+    press_new_plate(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+    assert page.journal._flush(WAIT_S)
+
+    def actions(run_doc: Path) -> list[str]:
+        lines = read_journal(journal_path(run_doc)).lines
+        return [line.action for line in lines if isinstance(line, ActionMade)]
+
+    assert actions(old) == ["new-plate"]
+    assert actions(page.run_doc) == []
 
 
 def test_the_question_posted_at_a_new_plate_counts_as_a_press_of_the_new_document(

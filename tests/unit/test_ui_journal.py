@@ -21,7 +21,9 @@ from smc.run.journal import (
 )
 from smc.ui import journal as module
 from smc.ui.journal import (
+    BUSY_WORDS,
     JOURNAL_NOT_SAVED,
+    WORDS_NOT_KEPT,
     Place,
     SessionJournal,
     journalled,
@@ -30,6 +32,7 @@ from smc.ui.journal import (
     refusal,
     silence,
     started,
+    unrecorded,
 )
 
 PLATE = Place("tool", "plate")
@@ -71,6 +74,17 @@ class _Page:
     @journalled("run")
     def run(self, message: str) -> Any:
         return started()
+
+    @journalled(
+        "typed",
+        words=("{name} holds files", "{name} holds files: type another, {other}."),
+    )
+    def typed(self, message: str) -> str:
+        return refusal(message)
+
+    @journalled("busy", words=BUSY_WORDS)
+    def busy(self, message: str) -> None:
+        raise RuntimeError(message)
 
 
 def _begun(tmp_path: Path) -> SessionJournal:
@@ -326,9 +340,121 @@ def test_no_login_and_no_path_reach_the_file(
     assert len(whys[6]) == 300
     assert whys[6].endswith("...")
     assert lines[-1].what == {
-        "n": "<run folder>/scan/0123/A1.tif",
+        # A Path spells itself with the platform's separator.
+        "n": str(Path("<run folder>/scan/0123/A1.tif")),
         "name": r"~\preset.toml",
     }
+
+
+def test_the_run_folder_below_the_home_folder_is_the_run_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    run = tmp_path / "plates"
+    run.mkdir()
+    journal = SessionJournal()
+    journal.begin(run / "run.json", stand="demo-sample", dry_run=False)
+
+    _Page(journal).says(f"could not write {run}/run.json or {tmp_path}/a.toml")
+
+    (line,) = _actions(_lines(journal, run))
+    assert line.why == "could not write <run folder>/run.json or ~/a.toml"
+
+
+def test_a_file_name_an_os_error_quotes_keeps_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Path(r"C:\Users\Marguerite Yourcenar")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    run = tmp_path / "plates"
+    run.mkdir()
+    journal = SessionJournal()
+    journal.begin(run / "run.json", stand="demo-sample", dry_run=False)
+    page = _Page(journal)
+    # As str() of an OSError writes a Windows file name: every backslash doubled.
+    doubled = str(run).replace("/", "\\").replace("\\", "\\\\")
+
+    page.says(f"[Errno 13] Permission denied: '{doubled}\\\\run.json'")
+    page.says(
+        "[Errno 2] No such file: "
+        "'C:\\\\Users\\\\Marguerite Yourcenar\\\\presets\\\\a.toml'"
+    )
+
+    assert [line.why for line in _actions(_lines(journal, run))] == [
+        r"[Errno 13] Permission denied: '<run folder>\run.json'",
+        r"[Errno 2] No such file: '~\presets\a.toml'",
+    ]
+
+
+def test_a_refusal_that_may_quote_what_was_typed_keeps_the_pages_sentence_only(
+    tmp_path: Path,
+) -> None:
+    journal = _begun(tmp_path)
+    page = _Page(journal)
+
+    page.typed("mcurie holds files")
+    page.typed("mcurie holds files: type another, mcurie-2.")
+    page.typed("no preset named mcurie")
+    assert page.typed("") == ""
+    with pytest.raises(RuntimeError):
+        page.busy("scan is running")
+
+    lines = _actions(_lines(journal, tmp_path))
+    assert [(line.how, line.why) for line in lines] == [
+        ("refused", "... holds files"),
+        # The sentence with the most words of its own, not the first that matches.
+        ("refused", "... holds files: type another, ...."),
+        ("refused", WORDS_NOT_KEPT),
+        ("done", ""),
+        ("refused", "... is running"),
+    ]
+    assert "mcurie" not in journal_path(tmp_path / "run.json").read_text("utf-8")
+
+
+def test_what_the_page_does_by_itself_writes_no_line(tmp_path: Path) -> None:
+    journal = _begun(tmp_path)
+    page = _Page(journal)
+
+    with journal.pressed(PLATE):
+        with unrecorded():
+            page.inner(1)
+        page.inner(2)
+
+    assert [line.what["n"] for line in _actions(_lines(journal, tmp_path))] == [2]
+
+
+def test_a_plate_come_back_to_is_opened_again(tmp_path: Path) -> None:
+    journal = _begun(tmp_path)
+    page = _Page(journal)
+    other = tmp_path / "other"
+    other.mkdir()
+
+    page.inner(1)
+    journal.use(other / "run.json")
+    page.inner(2)
+    journal.use(tmp_path / "run.json")
+    page.inner(3)
+
+    # Without the second ``opened`` a reader gave the other plate's time to this one's screen.
+    assert [line.line for line in _lines(journal, tmp_path)] == [
+        "opened",
+        "action",
+        "opened",
+        "action",
+    ]
+
+
+def test_a_journal_taken_away_is_begun_again(tmp_path: Path) -> None:
+    journal = _begun(tmp_path)
+    page = _Page(journal)
+    path = journal_path(tmp_path / "run.json")
+
+    page.inner(1)
+    assert journal._flush(5.0)
+    path.unlink()
+    page.inner(2)
+
+    assert [line.line for line in _lines(journal, tmp_path)] == ["opened", "action"]
 
 
 def test_a_name_to_keep_that_the_method_lacks_is_refused_at_import() -> None:

@@ -44,6 +44,7 @@ from smc.plugins.slots import (
     WellFit,
 )
 from smc.run import ReadRecord, RunDocument, StageRecord, StageStatus, write_stage
+from smc.run.journal import ActionMade, journal_path, read_journal
 from smc.testing import FakeCore
 from smc.ui.controller import (
     NOT_CONNECTED,
@@ -1368,6 +1369,31 @@ def test_write_offsets_writes_only_the_lines_that_were_shown(
     offsets = Profile.load(stand_file).objectives.offsets[FORTY]
     assert offsets.xy_offset_um == (-37.5, 12.25)
     assert offsets.measured == "2026-11-14, session 3, objective-offsets in run.json"
+
+
+def test_the_journal_says_an_offsets_write_that_was_done_is_no_refusal(
+    make_stand: Callable[[str], Microscope], run_doc: Path, stand_file: Path
+) -> None:
+    page = _plan_page(make_stand, run_doc, held=True)
+    try:
+        page.record_actions()
+        shown = page.offsets_plan("session 3").lines
+        page.write_offsets("session 4", shown)
+        page.write_offsets("session 3", shown)
+        assert page.journal._flush(10.0)
+        lines = read_journal(journal_path(run_doc)).lines
+    finally:
+        page.close()
+
+    # The line the write leaves on the strip is news, not why it was refused.
+    assert [(line.how, line.why) for line in lines if isinstance(line, ActionMade)] == [
+        (
+            "refused",
+            "the offsets or the profile changed since they were shown: look at them "
+            "again (Refresh)",
+        ),
+        ("done", ""),
+    ]
 
 
 def test_write_offsets_refuses_while_a_run_goes(

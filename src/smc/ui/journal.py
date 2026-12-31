@@ -28,6 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from string import Formatter
 from typing import Any, Final, Literal, NamedTuple, TypeVar, cast
 
 from smc import __version__
@@ -47,8 +48,10 @@ from smc.run.journal import (
 )
 
 __all__ = [
+    "BUSY_WORDS",
     "JOURNAL_NOT_SAVED",
     "JOURNAL_TOLD",
+    "WORDS_NOT_KEPT",
     "Place",
     "SessionJournal",
     "Told",
@@ -58,6 +61,7 @@ __all__ = [
     "refusal",
     "silence",
     "started",
+    "unrecorded",
 ]
 
 log = logging.getLogger(__name__)
@@ -68,12 +72,20 @@ JOURNAL_TOLD: Final = (
     "to improve the tool. Deleted after 6 months."
 )
 JOURNAL_NOT_SAVED: Final = "The actions are not recorded: {why}. The work goes on"
+#: Why an action that quotes what was typed was refused, when its sentence is not one the
+#: page says for itself: a folder typed and a preset's file are not kept (D7).
+WORDS_NOT_KEPT: Final = "refused; its words are not kept, they may quote what was typed"
+#: What a press meets whatever it does, when the page is busy or closed.
+BUSY_WORDS: Final = ("{name} is running", "the page is closed")
 
 #: A text of a line is cut here: it says what happened, it is not a log.
 _TEXT_CHARS: Final = 300
 #: Stands for the run folder while the paths are scrubbed: a word, so that what follows it
 #: is read as relative and not as an absolute path of its own.
 _RUN_FOLDER: Final = "SMCRUNFOLDER"
+#: What follows a folder that was replaced, written with doubled backslashes (an ``OSError``
+#: quotes a file name so): ``scrub_text`` would take each pair for a separator of its own.
+_DOUBLED_TAIL: Final = re.compile(rf"(~|{_RUN_FOLDER})((?:\\\\[^\\'\"]+)+)")
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -112,6 +124,8 @@ class _Act:
     utc: datetime
     path: Path
     press: _Press | None
+    #: The sentences a reason is one of, when it may quote what was typed; ``None``: kept.
+    words: Sequence[str] | None = None
     id: str = field(default_factory=new_token)
     reason: str | None = None
     put: bool = False
@@ -182,10 +196,25 @@ def not_a_refusal() -> None:
         act.reason = None
 
 
-def journalled(action: str, *keep: str) -> Callable[[F], F]:
+@contextmanager
+def unrecorded() -> Iterator[None]:
+    """What runs here is the page's own doing and not a press: no line (D2)."""
+    token = _SILENT.set(True)
+    try:
+        yield
+    finally:
+        _SILENT.reset(token)
+
+
+def journalled(
+    action: str, *keep: str, words: Sequence[str] | None = None
+) -> Callable[[F], F]:
     """Mark a method of ``StandSession`` or ``PlatePage`` as the action ``action`` (D2).
 
-    ``keep`` names the arguments the line says (what changed). The line is put when the method
+    ``keep`` names the arguments the line says (what changed). ``words`` is for a method whose
+    refusals quote what the user typed (a folder, a preset): the sentences it can say, their
+    placeholders unfilled, so that the line keeps smc's words and none of what was typed (D7).
+    The line is put when the method
     returns or raises, ``refused`` with the reason when it was, or ``started`` when it started
     an activity (``started()``). Called by another action it writes nothing. The object it is
     marked on holds the journal as ``journal``.
@@ -206,7 +235,7 @@ def journalled(action: str, *keep: str) -> Callable[[F], F]:
             act = (
                 None
                 if journal is None
-                else journal._act(action, signature, keep, (self, *args), kwargs)
+                else journal._act(action, signature, keep, words, (self, *args), kwargs)
             )
             if act is None:
                 return fn(self, *args, **kwargs)
@@ -232,6 +261,26 @@ def _words(exc: BaseException) -> str:
         if str(exc):
             return str(exc)
     return type(exc).__name__
+
+
+def _own_words(reason: str, sentences: Sequence[str]) -> str:
+    """The sentence of ``sentences`` that ``reason`` is, what it quotes left as ``...`` (D7).
+
+    ``WORDS_NOT_KEPT`` for none: only the page's own words can come out, never the reason's.
+    """
+    found = ""
+    longest = 0
+    for sentence in sentences:
+        pattern = words = ""
+        said = 0
+        for literal, placeholder, _, _ in Formatter().parse(sentence):
+            gap = "" if placeholder is None else ".*?"
+            pattern += re.escape(literal) + gap
+            words += literal + ("" if placeholder is None else "...")
+            said += len(literal)
+        if said > longest and re.search(pattern, reason, re.DOTALL):
+            found, longest = words, said
+    return found or WORDS_NOT_KEPT
 
 
 def _now() -> datetime:
@@ -391,6 +440,7 @@ class SessionJournal:
         action: str,
         signature: inspect.Signature,
         keep: Sequence[str],
+        words: Sequence[str] | None,
         args: Sequence[object],
         kwargs: Mapping[str, object],
     ) -> _Act | None:
@@ -409,7 +459,7 @@ class SessionJournal:
                     values[name] = (
                         tuple(value) if isinstance(value, list | tuple) else value
                     )
-        return _Act(self, action, values, _now(), path, _PRESS.get())
+        return _Act(self, action, values, _now(), path, _PRESS.get(), words=words)
 
     def _put_action(
         self, act: _Act, how: Literal["done", "refused", "started"]
@@ -421,6 +471,8 @@ class SessionJournal:
             self._in_force = place
         values = dict(act.values)
         reason = act.reason
+        if reason is not None and act.words is not None:
+            reason = _own_words(reason, act.words)
         folder = act.path.parent
 
         def line() -> ActionMade:
@@ -449,7 +501,9 @@ class SessionJournal:
     def _write(self) -> None:
         """The thread ``smc-ui-journal``: the lines in the order of the calls (D3)."""
         items = self._queue
-        begun: set[Path] = set()
+        # The plate the line before was of: another, or a file that is gone, is begun again,
+        # so that a reader never gives one plate's time to another's (D10, D12).
+        last: Path | None = None
         while True:
             item = items.get()
             if item is None:
@@ -459,9 +513,9 @@ class SessionJournal:
                 continue
             path, utc, line = item
             try:
-                if path not in begun:
+                if path != last or not path.exists():
                     append_lines(path, [dump_line(self._opened(path, utc))])
-                    begun.add(path)
+                    last = path
                 append_lines(path, [dump_line(line())])
             # D4: whatever goes wrong while a line is made or written, the next is tried.
             except Exception as exc:
@@ -503,6 +557,9 @@ class SessionJournal:
         """``text`` with nobody named (D7), on one line, cut at ``_TEXT_CHARS``."""
         for pattern, instead in self._replacements(folder):
             text = pattern.sub(instead, text)
+        text = _DOUBLED_TAIL.sub(
+            lambda found: found[1] + found[2].replace("\\\\", "\\"), text
+        )
         flat = " ".join(scrub_text(text).replace(_RUN_FOLDER, "<run folder>").split())
         if len(flat) <= _TEXT_CHARS:
             return flat

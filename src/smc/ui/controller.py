@@ -211,6 +211,7 @@ from smc.ui.guide import (
     walls_square_wells,
 )
 from smc.ui.journal import (
+    BUSY_WORDS,
     SessionJournal,
     journalled,
     not_a_refusal,
@@ -229,6 +230,7 @@ from smc.ui.plate_drawing import (
 )
 from smc.ui.plate_folder import (
     FOLDER_FIXED,
+    FOLDER_REFUSALS,
     RUN_DOCUMENT_NAME,
     Estimate,
     PlateFolder,
@@ -2301,7 +2303,7 @@ class PlatePage:
         """``StandSession.labels_problem``: why the corrections are not saved as labels, or ``""``."""
         return self._session.labels_problem()
 
-    @journalled("new-plate")
+    @journalled("new-plate", words=BUSY_WORDS)
     def new_plate(self) -> Path:
         """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).
 
@@ -2376,7 +2378,7 @@ class PlatePage:
         self._session.refuse_if_busy()
         return self._check_typed(text)
 
-    @journalled("choose-folder")
+    @journalled("choose-folder", words=(*FOLDER_REFUSALS, *BUSY_WORDS))
     def choose_plate_folder(self, text: str) -> Path:
         """*Use this folder*: the plate in hand is written to ``text``, the wells tapped kept (m5 §33 D5).
 
@@ -3369,7 +3371,7 @@ class PlatePage:
         """The presets of this stand's folders, a broken file with its error (never read by the tick)."""
         return list_presets(self._session.profile)
 
-    @journalled("load-preset")
+    @journalled("load-preset", words=())
     def load_preset(self, source: str) -> LoadedPreset:
         """Apply the preset ``source`` names (a name or a ``.toml`` path) and keep it as the loaded one.
 
@@ -3435,7 +3437,7 @@ class PlatePage:
         with self._lock:
             self._preset = None
 
-    @journalled("save-preset")
+    @journalled("save-preset", words=())
     def save_preset(
         self,
         name: str,
@@ -4864,7 +4866,7 @@ class PlatePage:
             return OFFSETS_TOO_MANY
         return None
 
-    @journalled("measure-offsets", "armed")
+    @journalled("measure-offsets", "armed", words=(OFFSETS_NOTHING_ARMED, *BUSY_WORDS))
     def measure_offsets(self, armed: Sequence[str], calibrations_text: str) -> None:
         """Turn the turret to each objective of the documents and measure the offsets, if they are still the objectives the operator confirmed (m5 §18.2 D4, FM-14).
 
@@ -4974,7 +4976,10 @@ class PlatePage:
             record.finished_utc,
         )
 
-    @journalled("write-offsets")
+    @journalled(
+        "write-offsets",
+        words=(OFFSETS_PLAN_CHANGED, OFFSETS_NO_DOCUMENT, *BUSY_WORDS),
+    )
     def write_offsets(self, session: str, shown: Sequence[str]) -> None:
         """Write the offsets into the profile's file, if they are the lines the operator was shown (m5 §18.2 D7, FM-172).
 

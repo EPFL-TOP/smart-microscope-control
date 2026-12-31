@@ -184,7 +184,7 @@ from smc.ui.image_view import (
     ImageView,
     Overlay,
 )
-from smc.ui.journal import JOURNAL_TOLD, Place
+from smc.ui.journal import JOURNAL_TOLD, Place, unrecorded
 from smc.ui.keys import KeyListener, KeyPress
 from smc.ui.look import (
     ACTION_MAX_PX,
@@ -2507,7 +2507,9 @@ class ToolView:
         self._new_plate_armed_s = None
         self.page.new_plate()
         self.refresh()
-        self._post_the_question()
+        # The question of the new plate is smc's to post: the press was *Start a new plate*.
+        with unrecorded():
+            self._post_the_question()
         self.tick()
 
     def on_use_folder(self) -> None:
@@ -2551,7 +2553,9 @@ class ToolView:
                 folder=found.path, free=human_bytes(found.free_bytes)
             )
             self._say_folder(f"{said} {found.note}" if found.note else said)
-        self._post_the_question()
+        # The press was *Use this folder*: the question of the plate is smc's to post.
+        with unrecorded():
+            self._post_the_question()
         self.tick()
 
     def _say_folder(

@@ -664,7 +664,9 @@ time between two actions, and what the worker does by itself (the recipe's own s
 run document). Nothing run from a console (`smc run`, `smc recipes`) is in it. **Nobody is
 named**: a text of a line has the run folder written `<run folder>`, the home folder `~`
 (the last part of it is a login) and is cut at 300 characters; a folder you type and a preset's
-file are not kept at all.
+file are not kept at all. A refusal that would quote one of them is kept as smc's own sentence
+with that part left as `...`, or, where there is no such sentence, as `refused; its words are
+not kept, they may quote what was typed`.
 
 **Deleting.** Six months is the journal's life; the first line of each file holds the day it is
 due. smc does not delete it yet (#1224): until it does, the person who holds the PC deletes the

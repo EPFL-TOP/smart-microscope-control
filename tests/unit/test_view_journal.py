@@ -10,6 +10,7 @@ import pytest
 
 from smc.hardware import Microscope
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
+from smc.plugins.presets import PresetError
 from smc.run.journal import (
     ActionMade,
     JournalLine,
@@ -19,7 +20,7 @@ from smc.run.journal import (
 )
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
-from smc.ui.journal import JOURNAL_NOT_SAVED, JOURNAL_TOLD
+from smc.ui.journal import JOURNAL_NOT_SAVED, JOURNAL_TOLD, WORDS_NOT_KEPT
 
 pytest.importorskip("panel")
 
@@ -155,6 +156,99 @@ def test_the_bench_says_it_too_and_a_press_of_its_own_is_a_line(
     ]
     screens = [line for line in _lines(page) if isinstance(line, ScreenShown)]
     assert ("bench", "stand") in [(s.page, s.screen) for s in screens]
+
+
+def _actions(page: PlatePage) -> list[ActionMade]:
+    return [line for line in _lines(page) if isinstance(line, ActionMade)]
+
+
+def test_a_folder_typed_and_a_presets_name_are_not_in_the_journal(
+    page: PlatePage, tmp_path: Path
+) -> None:
+    page.record_actions()
+    view = ToolView(page)
+    view.tick()
+
+    for typed in ("Marie Curie/plate", str(tmp_path / "Marie Curie" / "plate")):
+        view.folder_input.value_input = typed
+        view.folder_button.clicks += 1
+    with pytest.raises(PresetError):
+        page.load_preset("marie-curie")
+    assert page.choose_recipe("no-such-recipe") != ""
+
+    first, second, preset, recipe = _actions(page)
+    assert (first.action, first.how, first.why) == (
+        "choose-folder",
+        "refused",
+        # The example of the sentence goes through the same scrubbing as any text.
+        "... is not a full path: type it from the drive, for example plate-1.",
+    )
+    assert (second.how, second.why) == (
+        "refused",
+        "... does not exist. The tool makes one folder, inside a folder that "
+        "exists: check the name....",
+    )
+    assert (preset.action, preset.how, preset.why) == (
+        "load-preset",
+        "refused",
+        WORDS_NOT_KEPT,
+    )
+    assert (recipe.action, recipe.how) == ("choose-recipe", "refused")
+    written = journal_path(page.run_doc).read_text(encoding="utf-8").lower()
+    assert "marie" not in written
+
+
+def test_the_question_smc_posts_after_a_folder_is_chosen_is_no_press(
+    page: PlatePage, tmp_path: Path
+) -> None:
+    page.record_actions()
+    view = ToolView(page)
+    view.tick()
+    view.button.clicks += 1
+    assert page.join(WAIT_S), "the recipe did not reach its question"
+    view.tick()
+    before = page.run_doc
+
+    view.folder_input.value_input = str(tmp_path / "other")
+    view.folder_button.clicks += 1
+    assert page.join(WAIT_S), "the new plate's question was not posted"
+
+    assert page.run_doc != before
+    # The press is in the old plate's journal, and the new one holds no action.
+    assert _actions(page) == []
+    old = read_journal(journal_path(before)).lines
+    assert [line.action for line in old if isinstance(line, ActionMade)] == [
+        "recipe",
+        "choose-folder",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raised", "said"),
+    [
+        (ValueError("no such well"), "no such well"),
+        (KeyError("B2"), "that action failed on the page: KeyError: 'B2'"),
+    ],
+)
+def test_a_handler_that_raises_is_a_refused_press(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    said: str,
+) -> None:
+    def fail(self: ToolView) -> None:
+        raise raised
+
+    monkeypatch.setattr(ToolView, "on_button", fail)
+    page.record_actions()
+    view = ToolView(page)
+    view.tick()
+
+    view.button.clicks += 1
+
+    (press,) = _actions(page)
+    assert (press.action, press.how) == ("press", "refused")
+    assert press.why.startswith(said)
 
 
 def test_a_line_that_cannot_be_written_is_said_once_on_the_tool(

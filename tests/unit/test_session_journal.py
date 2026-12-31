@@ -22,7 +22,7 @@ from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
-from smc.recipes import Ask, Connect, Recipe, Step
+from smc.recipes import Ask, Connect, Recipe, Run, Step
 from smc.run.files import append_lines
 from smc.run.journal import (
     ActionEnded,
@@ -251,14 +251,97 @@ def test_an_activity_that_judges_nothing_ends_with_its_words(
     session: StandSession,
 ) -> None:
     session.record_actions()
+    # A tool's run before it: what it came to is not the jog's.
+    session.run("steady", [])
+    _ended(session)
     session.jog_z(5.0)
     outcome = _ended(session)
 
-    (jog,) = _actions(session)
+    _run, jog = _actions(session)
     assert (jog.action, jog.how, jog.what) == ("jog-z", "started", {"dz_um": 5.0})
     end = _ends(session)[jog.id]
     assert end.how is None
     assert end.text == outcome
+
+
+def _stop_the_slow_tool_once_it_runs(session: StandSession) -> None:
+    assert _Stub.started.wait(WAIT_S)
+    session.stop()
+    _Stub.release.set()
+
+
+@pytest.mark.parametrize("slow", ["done", "fail", "wait"])
+def test_a_chain_says_how_it_ended(session: StandSession, slow: str) -> None:
+    session.record_actions()
+    _Stub.behaviour["slow"] = slow
+    session.run_chain(["steady", "slow"], {})
+    if slow == "wait":
+        _stop_the_slow_tool_once_it_runs(session)
+    _ended(session)
+
+    (chain,) = [a for a in _actions(session) if a.action == "run-chain"]
+    how = {"done": "done", "fail": "failed", "wait": "stopped"}[slow]
+    assert _ends(session)[chain.id].how == how
+
+
+WORKING = Recipe(
+    name="journal-working",
+    version=1,
+    title="A recipe that runs a tool",
+    steps=(Step("work", lambda f: "The work", (Run("slow"),), lambda f: None),),
+)
+UNMET = Recipe(
+    name="journal-unmet",
+    version=1,
+    title="A recipe whose check refuses",
+    steps=(Step("work", lambda f: "The work", (Run("steady"),), lambda f: "not yet"),),
+)
+
+
+@pytest.mark.parametrize(
+    ("recipe", "slow", "how"),
+    [
+        (WORKING, "done", "done"),
+        (WORKING, "fail", "failed"),
+        (WORKING, "wait", "stopped"),
+        (UNMET, "done", "failed"),
+    ],
+)
+def test_a_recipe_says_how_it_ended(
+    session: StandSession, recipe: Recipe, slow: str, how: str
+) -> None:
+    session.record_actions()
+    _Stub.behaviour["slow"] = slow
+    session.run_recipe(recipe)
+    if slow == "wait":
+        _stop_the_slow_tool_once_it_runs(session)
+    _ended(session)
+
+    (pressed,) = [a for a in _actions(session) if a.action == "recipe"]
+    assert _ends(session)[pressed.id].how == how
+
+
+def test_a_refusal_a_method_returns_is_why_it_was_refused(
+    session: StandSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session.record_actions()
+    returned = [
+        session.accept_cells(frame_number=1),
+        # Off every field, then past the cap of the ticked marks.
+        session.place_mark("A1", 0.0, 0.0),
+        session.remove_mark("M9"),
+        session.tick_mark("M9", True),
+    ]
+    monkeypatch.setattr("smc.ui.session.MAX_MARKS", 0)
+    returned.append(session.place_mark("A1", 0.0, 0.0))
+    _Stub.behaviour["slow"] = "wait"
+    session.run("slow", [])
+    assert _Stub.started.wait(WAIT_S)
+    returned.append(session.remove_mark("M9"))
+
+    assert all(returned)
+    said = [a for a in _actions(session) if a.action != "run"]
+    assert [(a.how, a.why) for a in said] == [("refused", text) for text in returned]
 
 
 def test_a_refused_action_says_why(session: StandSession) -> None:
@@ -538,6 +621,31 @@ def test_close_writes_what_is_queued_and_records_no_more(
     assert held.journal.on is False
     assert [line.action for line in lines if isinstance(line, ActionMade)] == ["jog-z"]
     assert read_journal(journal_path(run_doc)).lines == lines
+
+
+def test_close_during_a_run_writes_the_stop_and_how_the_run_ended(
+    fake_microscope: Microscope, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = StandSession(fake_microscope, run_doc, entry_points=_entry_points())
+    held.record_actions()
+    _Stub.behaviour["slow"] = "wait"
+    held.run("slow", [])
+    assert _Stub.started.wait(WAIT_S)
+    send = fake_microscope.stop
+
+    def stop_then_let_go() -> None:
+        send()
+        _Stub.release.set()
+
+    monkeypatch.setattr(fake_microscope, "stop", stop_then_let_go)
+    held.close()
+
+    assert held.journal.on is False, "the close left the journal open"
+    lines = read_journal(journal_path(run_doc)).lines
+    pressed, stopped = [line for line in lines if isinstance(line, ActionMade)]
+    assert (pressed.action, stopped.action, stopped.page) == ("run", "stop", None)
+    (ended,) = [line for line in lines if isinstance(line, ActionEnded)]
+    assert (ended.of, ended.how) == (pressed.id, "stopped")
 
 
 # --- every action of the pages -----------------------------------------------------------------
