@@ -84,7 +84,11 @@ serve = ["torch>=2.2", "torchvision>=0.17", "imaging-server-kit==0.0.12"]
 zeiss = ["pythonnet>=3.0; sys_platform == 'win32'"]
 # The plate page (m3 §15, ADR-0006): Panel on Bokeh; imported only by `smc.ui.plate_page`.
 # 1.9 is the oldest measured (Python 3.10); a floor below what CI resolves proves nothing.
-ui = ["panel>=1.9,<2"]
+# Panel renders Markdown with markdown-it-py and linkify-it-py, and asks for both with no bound.
+# markdown-it-py bounds linkify-it-py in its own `linkify` extra, so the extra is asked for here:
+# without it pip took linkify-it-py 3.0.0 on its release day and no Markdown pane rendered
+# (#1245). No `<3` of ours: it would stay behind the day markdown-it-py moves to 3.x.
+ui = ["panel>=1.9,<2", "markdown-it-py[linkify]"]
 
 [project.scripts]
 smc = "smc.cli:main"

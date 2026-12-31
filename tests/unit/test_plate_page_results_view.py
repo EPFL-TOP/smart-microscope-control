@@ -1404,9 +1404,14 @@ def test_the_chain_line_and_the_rows_change_in_the_same_tick(
     view.chain_text.param.watch(
         lambda event: events.append(f"line:{event.new}"), "object"
     )
+    # The click ends with a tick of its own. `cells` is held until that one is over: ended before
+    # it, `cells` had its row redrawn there, and the tick below had nothing left to redraw (#1245).
+    _Stub.behaviour["cells"] = "wait"
     _click(view.run_all_button)
-    assert _Stub.started["density"].wait(BOUND_S)
+    assert _Stub.started["cells"].wait(BOUND_S)
     events.clear()
+    _Stub.release["cells"].set()
+    assert _Stub.started["density"].wait(BOUND_S)
     try:
         view.tick()
         row = next(i for i, e in enumerate(events) if e.startswith("row:Done "))
