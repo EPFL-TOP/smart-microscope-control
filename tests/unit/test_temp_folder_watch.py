@@ -1,4 +1,4 @@
-"""Every run says what its temporary folder's disk had free and what it left in it (#1211).
+"""The suite's temporary folder: a passed test's is deleted, and every run says what was free and what is left (#1211).
 
 The runs here are inner pytest runs on a folder of their own, with ``temp_folder_watch`` loaded by
 their conftest as ``tests/conftest.py`` loads it, and a disk whose free space the test gives: no
@@ -17,6 +17,7 @@ import pytest
 import temp_folder_watch
 
 TESTS = Path(__file__).resolve().parents[1]
+PYPROJECT = TESTS.parent / "pyproject.toml"
 
 #: Every number of the line: free when the tests began, at the lowest, left at the end.
 LINE = re.compile(
@@ -62,6 +63,38 @@ def _said(result: pytest.RunResult) -> list[tuple[float, float, float]]:
         (float(m["first"]), float(m["lowest"]), float(m["left"]))
         for m in LINE.finditer(result.stdout.str())
     ]
+
+
+def test_a_passed_tests_folder_is_deleted_at_its_end_and_a_failed_ones_is_kept(
+    pytester: pytest.Pytester,
+) -> None:
+    # Under this repository's own pyproject.toml: the setting is what keeps a run from
+    # filling a runner's disk, and a failed test's files are what a developer reads.
+    pytester.makepyfile(
+        test_inner="""
+        def test_passes(tmp_path):
+            (tmp_path / "frame.tif").write_bytes(b"0" * 1000)
+
+        def test_fails(tmp_path):
+            (tmp_path / "frame.tif").write_bytes(b"0" * 1000)
+            assert False
+        """
+    )
+    base = pytester.path / "base"
+
+    result = pytester.runpytest_inprocess(
+        "-c",
+        str(PYPROJECT),
+        f"--rootdir={pytester.path}",
+        f"--basetemp={base}",
+        "-p",
+        "no:cacheprovider",
+        str(pytester.path / "test_inner.py"),
+    )
+
+    result.assert_outcomes(passed=1, failed=1)
+    assert (base / "test_fails0" / "frame.tif").is_file()
+    assert not (base / "test_passes0").exists()
 
 
 def test_the_run_says_what_was_free_the_lowest_and_what_is_left(
