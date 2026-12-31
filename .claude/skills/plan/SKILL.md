@@ -56,7 +56,7 @@ the plan, do what it unlocks (labels, dependents), and end the session.
    - **a need of the other track**: it becomes an issue for that track, labelled
      for it, named on **Depends on**, and never an edit of this plan. `docs/design/`
      and the ADRs stay the owner's.
-5. **Look up what the plan names, before it is posted.** Two greps, and the plan
+5. **Look up what the plan names, before it is posted.** Three lookups, and the plan
    carries what each found:
    - every **new name** the plan fixes (a constant, a function, a class, a module, a
      test function or file): `grep -rn "<name>" src tests scripts`. No hit, and the
@@ -69,6 +69,15 @@ the plan, do what it unlocks (labels, dependents), and end the session.
      The tests outside the plan's modules that the grep finds go into *Files*, with
      what each pins: #1046's plan missed three that only the whole suite showed, and
      #989's before it (FM-338).
+   - every **item that joins a set** (a module of a package, a `/ui-check` state, an
+     entry point, a profile, a stand, a skill): a test or a skill often holds **a
+     literal list or a count that pins the set**, and the new item breaks it.
+     `grep -rn "<a member already in the set>" tests .claude/skills` finds the list,
+     and `grep -rnw "<the set's size now>" tests .claude/skills` the count. The files
+     that hold one go into *Files*, and the answer under *Decided here*: `sets looked
+     up: <set>: pinned by <files> | no pin`. #1169 added a `/ui-check` state and missed
+     the count in the `/develop` skill, which a test pins; #1185 added a module and
+     missed the module list of `tests/unit/test_plate_page_offsets.py`.
 6. Post the plan as a comment, exactly in this format:
 
    ```markdown
@@ -104,6 +113,7 @@ the plan, do what it unlocks (labels, dependents), and end the session.
 
    ### Decided here (do not re-decide)
    - names looked up: <new name>: no hit | extends <where>   ← step 5
+   - sets looked up: <set it joins>: pinned by <files> | no pin   ← step 5
    - defaults, names, edge-case behaviour the executor might otherwise guess
 
    ### Risks / watch for

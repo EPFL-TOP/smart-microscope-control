@@ -9285,6 +9285,13 @@ class StandSession:
             # kept rather than one that may be a dry run's (m5 §40 D2). Before the line is
             # published, which makes each tab read the store again.
             self._keep_recipe_times(recipe, timeline, doc)
+        elif not self._dry_run:
+            # A dry run keeps no time whatever its document says: it has its own reason.
+            log.warning(
+                "%s: the time each step took was not kept: the run document cannot be read: %s",
+                RUN_THE_RECIPE,
+                _flat(unreadable),
+            )
         return self._recipe_end(
             recipe,
             at,
@@ -9298,13 +9305,20 @@ class StandSession:
         """Keep smc's seconds per step of this finished run for the next one's *time left* (m5 §40 D2).
 
         Never on a dry run, nor for a document that holds a dry run's record: a dry run takes
-        no frame, and its times would tell the next run it is nearly done. What it raises is
-        one log line and nothing else: the time left is a comfort, not a result, so it never
-        changes how the recipe ended (FM-98).
+        no frame, and its times would tell the next run it is nearly done. A record that stops a
+        run on a stand from being kept is said in one log line, else the tool's *time left not
+        known yet* has nothing to say why. What it raises is one log line and nothing else: the
+        time left is a comfort, not a result, so it never changes how the recipe ended (FM-98).
         """
         if self._dry_run or timeline is None or not timeline.events:
             return
-        if any(record.dry_run for record in doc.stages.values()):
+        dry = sorted(key for key, record in doc.stages.items() if record.dry_run)
+        if dry:
+            log.warning(
+                "%s: the time each step took was not kept: the run document holds a dry run's record (%s)",
+                RUN_THE_RECIPE,
+                _flat(", ".join(dry)),
+            )
             return
         try:
             seconds = smc_seconds(timeline)

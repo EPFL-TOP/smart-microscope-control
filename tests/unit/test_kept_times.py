@@ -78,6 +78,34 @@ def test_a_file_cut_short_is_refused_with_its_reason(tmp_path: Path) -> None:
     assert refused.value.reason.startswith("not JSON")
 
 
+def test_a_number_past_the_digit_limit_is_refused_with_its_reason(
+    tmp_path: Path,
+) -> None:
+    # ``json.loads`` raises a plain ``ValueError``, not a ``JSONDecodeError``, over 4300 digits.
+    path = keep_times(times(), root=tmp_path)
+    path.write_bytes(b'{"wells": ' + b"1" * 5000 + b"}")
+
+    with pytest.raises(KeptError) as refused:
+        read(tmp_path)
+
+    assert refused.value.reason.startswith(
+        "not JSON that can be read (Exceeds the limit (4300 digits)"
+    )
+    assert "\n" not in refused.value.reason
+    # The interpreter's advice to a programmer is no line of the tool's.
+    assert "set_int_max_str_digits" not in refused.value.reason
+
+
+def test_a_file_nested_past_the_recursion_limit_is_refused(tmp_path: Path) -> None:
+    path = keep_times(times(), root=tmp_path)
+    path.write_bytes(b"[" * 200_000)
+
+    with pytest.raises(KeptError) as refused:
+        read(tmp_path)
+
+    assert refused.value.reason.startswith("not JSON")
+
+
 def test_a_file_that_is_not_utf_8_is_refused_with_its_reason(tmp_path: Path) -> None:
     path = keep_times(times(), root=tmp_path)
     path.write_bytes(b"\xff\xfe{}")

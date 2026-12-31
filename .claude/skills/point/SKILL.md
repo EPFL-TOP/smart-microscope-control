@@ -134,26 +134,63 @@ track*.
      step done here, or one line of **For you**: nothing is left for the
      owner to remember from a lane note.
 
+   **A Point the lead can follow** (the owner could not follow the Points of
+   2026-11-18 and 2026-12-27, #1235):
+   - **Short.** At most 75 lines as a screen shows them: a line longer than 160
+     characters counts as the lines it takes, blank lines count. `lane.py
+     --check` warns beyond it. No history and no explanations unless the lead
+     asks.
+   - **Where we are comes first**, under the heading: at most five lines of
+     facts, one a line: what is merged, what is open, what is red, what the
+     owner's lane still holds. No paragraph, nothing of how it came to be.
+   - **A lane's title** names its subject in a few words (six at most); the
+     issues are on its steps, none in the title, and no list of files.
+   - **The owner's lane** (`with you`, `/adr`, `/idea`, `/hardware-session`):
+     each step is one line that says how long it takes, what to type or open,
+     `result:` where the result is written and `waits:` the step that waits for
+     it (`nothing` when none does): `S3.1 with you, 1 h: <type or open>;
+     result: <where>; waits: <step>`. A step that is done is not listed: read
+     the issue or the comment it ends on before you write it.
+   - **A shell command** in a step is written as this session ran it: the folder
+     it runs from, its interpreter (`.venv/bin/python`, on Windows
+     `.venv\Scripts\python`, never a bare `python` that the lead's shell may not
+     have) and its arguments. One that was not run
+     is not written (a server: started, its page asked once, stopped). A session
+     command (`/plan 402`) is typed in a fresh session, with its model; a step
+     at a stand or in a browser says what to open.
+   - **For you** is one line an item: the decision asked, the answer proposed,
+     the issue. Two issues are two lines.
+
    ```markdown
+   ## Point (design session, <date>) — <where the day goes, in one line>
+
+   **Where we are**
+   - Merged since the last Point: #397, #399.
+   - Open: #403, CI green, not reviewed.
+   - `main` is green.
+   - Yours still to do: S3.1 to S3.3.
+
    **Today**
    0. Only when the CI stops the merges: main is red (run <url>), #N `CI nightly red` is open, or the nightly run <url> failed with no issue: revert or `/develop <n>` for the fix, before any merge.
-   Run each lane with `/lane S1`, `/lane S2`, `/lane S3` (Sonnet), each in a fresh session; a lane stops where you are needed and says so on this issue.
+   Run each lane with `/lane S1`, `/lane S2` (Sonnet), each in a fresh session; a lane stops where you are needed and says so on this issue. S3 is yours.
 
-   **S1 — the plate definitions (#400), then the scan plan (#21)**
+   **S1 — the plates**
    S1.1 `/plan 400` (Opus) → merge its design PR
    S1.2 `/develop 400` (the plan's model) → `/review <pr>` (Sonnet) → merge
    S1.3 `/plan 21` (Sonnet) → merge its design PR → `/develop 21` → `/review` (Opus: moves-hardware) → merge
 
-   **S2 — the profile (#401)**
+   **S2 — the profile**
    S2.1 `/feature 401` (Sonnet) → `/review <pr>` (Sonnet) → merge
 
-   **S3 — the decision (#402), then the stand**
-   S3.1 `/plan 402` (Opus), **with you**: its design PR ends with the decision; read it and merge it
-   S3.2 after S1.2 and S2.1: `/hardware-session nikon-ti2 before` (Opus)
-   S3.3 tomorrow at the stand: `/hardware-session nikon-ti2 during` (Opus); back: `... after`, then `/point`
+   **S3 — yours: decide, visit, walk**
+   S3.1 with you, 1 h: type `/plan 402` (Opus) in a fresh session; result: its design PR, which you merge; waits: nothing
+   S3.2 after S1.2 and S2.1: with you, 30 min: type `/hardware-session nikon-ti2 before` (Opus) in a fresh session; result: the checklist on #198; waits: S3.3
+   S3.3 with you, 1 h: in a terminal at the repository, `.venv/bin/python scripts/dev/walk_stand.py demo-sample-rough`, then open the address it prints; result: a line a screen on #1204; waits: nothing
 
    **End of the day**: `/point`.
    **For you** — decisions and hardware that today's steps do not wait for
+   - Approve #404 (a crossing; its lead merges)? Proposed: yes. #400
+   - The day of the first visit? Proposed: the week of <date>. #1054
    **Waiting** — #26, on #25
    **Asks to the other track** — #26 (awaited by #25)
    **Process** — the develop skill now asks for …
@@ -197,8 +234,6 @@ track*.
    write each of them from its **first unfinished segment**: `/develop n` for an issue
    whose plan is posted, never a finished `/plan n`; the step is `lane.py <S>`'s
    first line that is not `done`.
-
-   No history and no explanations unless the owner asks.
 
 ## Never
 

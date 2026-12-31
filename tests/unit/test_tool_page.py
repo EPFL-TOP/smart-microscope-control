@@ -12002,6 +12002,23 @@ def test_the_rail_is_in_the_header_after_the_chip_and_is_no_text_pane(
     assert not isinstance(view.rail, TextPane)
 
 
+def test_the_header_row_is_the_one_with_the_chip_and_the_rail(
+    page: PlatePage,
+) -> None:
+    # #1179: `/ui-check` reads this row's height by its class on every tool state.
+    view = shown(page)
+
+    named = [
+        row
+        for row in view.layout.objects
+        if tool_page.HEADER_ROW_NAME in row.css_classes
+    ]
+
+    assert len(named) == 1
+    assert view.mode_chip in named[0].objects
+    assert view.rail in named[0].objects
+
+
 def primary_buttons(view: ToolView) -> list[tuple[str, int | None]]:
     """The ``(label, max width)`` of each primary button the operator sees: those with no hidden ancestor, as a browser draws them."""
 
@@ -12816,9 +12833,11 @@ def test_the_rail_draws_the_time_left_from_the_kept_run(
     def ago(seconds: float) -> datetime:
         return now - timedelta(seconds=seconds)
 
+    # The step's work is an action that goes for 120 s: only what an action does counts over
+    # more than a moment (m5 §40 D1, rule 5).
     stamp(page, "started", "focus-map", utc=ago(3720))
-    stamp(page, "started", "focus-map", "goto-well", utc=ago(3700))
-    stamp(page, "ended", "focus-map", "goto-well", how="done", utc=ago(3650))
+    stamp(page, "started", "focus-map", "goto-well", utc=ago(3720))
+    stamp(page, "ended", "focus-map", "goto-well", how="done", utc=ago(3600))
     stamp(
         page,
         "asked",
@@ -12845,6 +12864,7 @@ def test_the_rail_draws_the_time_left_from_the_kept_run(
         plate="24-well",
         wells=["B2", "B3"],
     )
+    stamp(page, "started", "focus-map", "lock", utc=ago(60))
     _with_line(
         page, monkeypatch, running=RUN_THE_RECIPE, recipe=_line(4, "The focus plane")
     )
@@ -12863,6 +12883,7 @@ def test_the_rail_says_more_than_once_the_step_outlasts_the_last_run(
     now = datetime.now(timezone.utc)
     reach(page, "map")
     stamp(page, "started", "map", utc=now - timedelta(seconds=200))
+    stamp(page, "started", "map", "map", utc=now - timedelta(seconds=200))
     _with_line(
         page,
         monkeypatch,
