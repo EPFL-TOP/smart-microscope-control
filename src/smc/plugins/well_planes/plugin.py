@@ -79,9 +79,11 @@ from smc.plugins.cell_focus.algorithm import (
     Peak,
     ScoreName,
     find_peak,
+    not_bracketed,
     plan_planes,
     score_frame,
     sweep_size_problem,
+    too_few_landed,
 )
 from smc.plugins.cell_focus.loop import (
     AutofocusStillOn,
@@ -113,17 +115,14 @@ from smc.plugins.slots import (
     why_words,
 )
 from smc.plugins.well_planes.algorithm import (
-    LEFT_OUT_NEAR_PEAK,
     MAX_CORRECTIONS,
     PLANE_TOLERANCE_UM,
     SAME_OFFSET_NATIVE,
     asked_for_peak,
     correction_steps,
     edge_side,
-    left_out_near_peak,
     next_correction,
     source_of,
-    too_few_landed,
 )
 from smc.run.document import RunDocumentError
 from smc.run.files import AtomicWriteError, resolve_in_run, write_atomically
@@ -871,14 +870,7 @@ def _measure(
         ended = too_few_landed(len(landed_z), len(planes))
         if ended is None:
             peak = find_peak(landed_z, landed_scores)
-            if peak.outcome == "peak" and peak.z_um is not None:
-                near = left_out_near_peak(landed_z, left_out, peak.best_index)
-                if len(near) > LEFT_OUT_NEAR_PEAK:
-                    targets = ", ".join(f"{t:.2f}" for t in near)
-                    ended = (
-                        f"{len(near)} planes next to the peak at {peak.z_um:.2f} µm did "
-                        f"not land ({targets} µm): the peak is not bracketed"
-                    )
+            ended = not_bracketed(landed_z, left_out, peak)
         if ended is None and peak is not None:
             # D80: the sweep's own frame of its best plane, in every outcome; no move and
             # no snap for the picture, whose miss lost a found peak on 2026-12-15.
