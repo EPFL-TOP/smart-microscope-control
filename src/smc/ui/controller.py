@@ -210,6 +210,13 @@ from smc.ui.guide import (
     walls_centres_problem,
     walls_square_wells,
 )
+from smc.ui.journal import (
+    SessionJournal,
+    journalled,
+    not_a_refusal,
+    noted,
+    refusal,
+)
 from smc.ui.marks import GOTO_MARK_DURING_LIVE, mark_near
 from smc.ui.plate_drawing import (
     MAP_CELLS_UP_TO,
@@ -1810,6 +1817,15 @@ class PlatePage:
         return self._session.run_doc
 
     @property
+    def journal(self) -> SessionJournal:
+        """The journal of the actions made on this page (``StandSession.journal``, m5 §44)."""
+        return self._session.journal
+
+    def record_actions(self) -> None:
+        """Keep the actions in the run's journal from now on (``StandSession.record_actions``)."""
+        self._session.record_actions()
+
+    @property
     def connected(self) -> bool:
         """Whether the session holds a stand: what *Connect* and *Disconnect* read."""
         return self._session.connected
@@ -2030,6 +2046,7 @@ class PlatePage:
             return self._recipe
         return recipe_named(timeline.recipe)
 
+    @journalled("choose-recipe", "name")
     def choose_recipe(self, name: str) -> str:
         """Make ``name`` the recipe this page's tool runs from now on; ``""`` when chosen, else the reason it was refused (timelapse D34).
 
@@ -2042,14 +2059,14 @@ class PlatePage:
         """
         found = recipe_named(name)
         if found is None:
-            return RECIPE_CHOICE_UNKNOWN.format(name=name)
+            return refusal(RECIPE_CHOICE_UNKNOWN.format(name=name))
         try:
             self._session.refuse_if_busy()
         except RuntimeError as exc:
-            return str(exc)
+            return refusal(str(exc))
         doc, unreadable = self._session.document()
         if unreadable is not None:
-            return f"run document: {unreadable}"
+            return refusal(f"run document: {unreadable}")
         if doc.recipe is not None:
             followed = recipe_named(doc.recipe.recipe)
             title = (
@@ -2057,7 +2074,7 @@ class PlatePage:
                 if followed is None
                 else followed.title
             )
-            return RECIPE_CHOICE_FOLLOWS.format(title=title)
+            return refusal(RECIPE_CHOICE_FOLLOWS.format(title=title))
         self._recipe = found
         return ""
 
@@ -2255,6 +2272,7 @@ class PlatePage:
         """Leave the review: no mark is current any more, and nothing moves (timelapse §4.6 D66)."""
         self._last_visit = None
 
+    @journalled("visit-mark", "name")
     def visit_mark(self, name: str) -> None:
         """Take the stage to the mark ``name`` and make it the current one: what Next, Previous, a card's *Go to* and Drive's tap do (timelapse D52, D53).
 
@@ -2283,6 +2301,7 @@ class PlatePage:
         """``StandSession.labels_problem``: why the corrections are not saved as labels, or ``""``."""
         return self._session.labels_problem()
 
+    @journalled("new-plate")
     def new_plate(self) -> Path:
         """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).
 
@@ -2357,6 +2376,7 @@ class PlatePage:
         self._session.refuse_if_busy()
         return self._check_typed(text)
 
+    @journalled("choose-folder")
     def choose_plate_folder(self, text: str) -> Path:
         """*Use this folder*: the plate in hand is written to ``text``, the wells tapped kept (m5 §33 D5).
 
@@ -2509,6 +2529,7 @@ class PlatePage:
         """
         return self._plate_chosen
 
+    @journalled("choose-plate", "name")
     def choose_plate(self, name: str) -> None:
         """Change the plate; the selection, the captures and ``current`` belong to the old one.
 
@@ -2637,6 +2658,7 @@ class PlatePage:
             return registered[1]
         return self._orientation
 
+    @journalled("choose-orientation", "orientation")
     def choose_orientation(self, orientation: PlateOrientation) -> None:
         """Say which way the plate lies (m5 §16 D4).
 
@@ -2716,6 +2738,7 @@ class PlatePage:
             return usual_orientation(holder.back, holder.right)
         return registered.orientation
 
+    @journalled("wells")
     def select_text(self, text: str) -> None:
         """Replace the selection by the wells ``text`` names (``A1:D6``, ``C*``, ``all``).
 
@@ -2733,7 +2756,9 @@ class PlatePage:
         else:
             self.selection = parse_wells(self._plate, text)
         self._drop_unselected_current()
+        noted(chosen=len(self.selection))
 
+    @journalled("wells", "well")
     def toggle(self, well: str) -> None:
         """Add ``well`` to the selection, or remove it; removing the well that is ``current`` drops it.
 
@@ -2749,6 +2774,7 @@ class PlatePage:
                 self._drop_unselected_current()
         else:
             self.selection = (*self.selection, name)
+        noted(chosen=len(self.selection))
 
     def _drop_unselected_current(self) -> None:
         """``current`` is dropped when the selection no longer holds it (m5 §11.1).
@@ -2792,6 +2818,7 @@ class PlatePage:
                 self.current = well
         return well
 
+    @journalled("wells")
     def restore_selection(self, selection: Sequence[str], current: str | None) -> None:
         """Give back a selection and its ``current`` as they were (m5 §24.5 D10): a double-click's undo of its first click.
 
@@ -2805,6 +2832,7 @@ class PlatePage:
         names = tuple(self._on_plate(well) for well in selection)
         self.selection = names
         self.current = current if current in names else None
+        noted(chosen=len(self.selection))
 
     def field_frame(self, well: str, name: str, index: int) -> FieldFrame:
         """The frame of a scanned field the map drew, read from the run folder with its cells' boxes (m5 §24.5 D11).
@@ -2882,6 +2910,7 @@ class PlatePage:
             mine, result.classes
         ), f"{count} cell{'' if count == 1 else 's'}"
 
+    @journalled("go-to", "well", "side")
     def goto(self, well: str, side: str = "centre") -> None:
         """Run ``goto-well`` for ``well``: through the registered plate, or to the holder's estimate.
 
@@ -3041,6 +3070,7 @@ class PlatePage:
 
     # --- captures --------------------------------------------------------------
 
+    @journalled("capture-centre", "well")
     def capture_centre(self, well: str) -> WellRef:
         """Record the stage position as the centre of ``well``; a second capture replaces the first.
 
@@ -3112,6 +3142,7 @@ class PlatePage:
         held = self._capture_objectives
         return {ref.well: held[ref.well] for ref in self.refs if ref.well in held}
 
+    @journalled("capture-wall", "well", "side")
     def capture_wall(self, well: str, side: str) -> WallTouch:
         """Record the stage position as a point of ``well``'s wall at ``side`` of the image.
 
@@ -3158,6 +3189,7 @@ class PlatePage:
         self.walls = (*kept, touch)
         return touch
 
+    @journalled("forget", "well")
     def forget(self, well: str | None = None) -> None:
         """Drop the captures of ``well`` (its centre and its walls), or all of them."""
         if well is None:
@@ -3337,6 +3369,7 @@ class PlatePage:
         """The presets of this stand's folders, a broken file with its error (never read by the tick)."""
         return list_presets(self._session.profile)
 
+    @journalled("load-preset")
     def load_preset(self, source: str) -> LoadedPreset:
         """Apply the preset ``source`` names (a name or a ``.toml`` path) and keep it as the loaded one.
 
@@ -3396,11 +3429,13 @@ class PlatePage:
             self._preset = loaded
         return loaded
 
+    @journalled("forget-preset")
     def forget_preset(self) -> None:
         """No preset is loaded: a run records none, and the next step suggests none."""
         with self._lock:
             self._preset = None
 
+    @journalled("save-preset")
     def save_preset(
         self,
         name: str,
@@ -4395,6 +4430,7 @@ class PlatePage:
 
     # --- the camera calibration of each objective (m5 §18.6, #501) ---------------------
 
+    @journalled("calibrate", "expected")
     def calibrate_objective(self, expected: str, pairs: Sequence[str] = ()) -> None:
         """Run ``camera-calibration`` at the objective in place into the document of its turret position, if it is the one the button named (m5 §18.6 D12, D13).
 
@@ -4463,6 +4499,7 @@ class PlatePage:
             return label
         return self._session.calibrate_position_target(now, labels)
 
+    @journalled("calibrate", "expected")
     def calibrate_camera(self, expected: str, pairs: Sequence[str] = ()) -> None:
         """The Stand screen's *Calibrate the camera*: into the objective's own document when the plate was registered under another objective, into the run document otherwise (m5 §18.6 D19).
 
@@ -4827,6 +4864,7 @@ class PlatePage:
             return OFFSETS_TOO_MANY
         return None
 
+    @journalled("measure-offsets", "armed")
     def measure_offsets(self, armed: Sequence[str], calibrations_text: str) -> None:
         """Turn the turret to each objective of the documents and measure the offsets, if they are still the objectives the operator confirmed (m5 §18.2 D4, FM-14).
 
@@ -4936,6 +4974,7 @@ class PlatePage:
             record.finished_utc,
         )
 
+    @journalled("write-offsets")
     def write_offsets(self, session: str, shown: Sequence[str]) -> None:
         """Write the offsets into the profile's file, if they are the lines the operator was shown (m5 §18.2 D7, FM-172).
 
@@ -4972,6 +5011,8 @@ class PlatePage:
             if finished is not None:
                 self._offsets_written = (finished, plan.source)
         self._session.say(f"Offsets written into {plan.source.name}")
+        # The journal reads a line said as a refusal; this one is the news it was done.
+        not_a_refusal()
 
     def _registration_step(self, why: list[str]) -> tuple[list[str], str | None]:
         """The pairs of ``plate-registration`` and what it waits for, with a line of ``why`` for them.

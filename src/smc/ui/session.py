@@ -216,6 +216,7 @@ from smc.run.files import (
     retry_on_permission_error,
     write_atomically,
 )
+from smc.run.journal import only_a_journal
 from smc.run.labels import LabelBook, LabelFrame, LabelLine, Shown
 from smc.ui.field_cells import (
     CHOSEN_AGAIN,
@@ -290,6 +291,14 @@ from smc.ui.guide import (
     turret_position,
     usual_orientation,
 )
+from smc.ui.journal import (
+    SessionJournal,
+    Told,
+    journalled,
+    silence,
+    started,
+)
+from smc.ui.journal import refusal as journal_refusal
 from smc.ui.labels import (
     FIELDS_CHECKED_FOLDER,
     LABELS_NOT_SAVED,
@@ -416,6 +425,9 @@ _STRIP_ASSUMED_CHARS = ASSUMED_LINE_CHARS
 
 #: How long ``close`` waits for a stopped run to end, in seconds.
 _CLOSE_WAIT_S = 10.0
+
+#: How long ``close`` waits for the journal's queued lines, in seconds (m5 §44 D3).
+_JOURNAL_CLOSE_WAIT_S = 1.0
 
 #: How long a Disconnect or ``release()`` waits for the reads in flight before it
 #: unloads, in seconds: as long as a slow device read, and a hung one is not waited
@@ -623,12 +635,14 @@ class _Handed(NamedTuple):
     ``run`` returns the outcome text and never raises an ``Exception``. ``switch_off``
     is ``True`` for the two switch-offs, ``light off`` and ``autofocus disengage``:
     the one kind of action that is still run when live ends, because the facade
-    never refuses it, also halted, and it sends no move (#295).
+    never refuses it, also halted, and it sends no move (#295). ``told`` is the
+    journal's line of the press, ``None`` when nothing is recorded (m5 §44 D2).
     """
 
     name: str
     run: Callable[[], str]
     switch_off: bool
+    told: Told | None = None
 
 
 class _Prepared(NamedTuple):
@@ -685,6 +699,19 @@ class _Ended(NamedTuple):
     stopped_by_stop: bool = False
     detail: str = ""
     assumed: tuple[str, ...] = ()
+
+
+def _judged(
+    ended: _Ended | None, before: _Ended | None, outcome: str
+) -> Literal["done", "stopped", "failed"] | None:
+    """How the activity whose outcome is ``outcome`` ended, for the journal (m5 §44 D2).
+
+    ``None`` for one that judges nothing (a drive, Live, Connect, a recipe's ask): no run
+    ended during it (``ended`` is the run before, ``before``), or its words are not the run's.
+    """
+    if ended is None or ended is before or not outcome.startswith(ended.outcome):
+        return None
+    return "stopped" if ended.stopped_by_stop else ended.status
 
 
 class _LatestShown:
@@ -2514,6 +2541,15 @@ class StandSession:
         self._stop_note: str | None = None
         self.close_lines = ()
         self.close_ended = True
+        # The actions of the pages, beside the run document (m5 §44): off until
+        # ``record_actions``, so that a test or a notebook writes none (D9).
+        self.journal = SessionJournal()
+
+    def record_actions(self) -> None:
+        """Keep the actions of the pages in the run's journal from now on; ``smc ui`` calls it, once (m5 §44 D9)."""
+        self.journal.begin(
+            self.run_doc, stand=self._profile.microscope.name, dry_run=self._dry_run
+        )
 
     @property
     def profile(self) -> Profile:
@@ -2814,6 +2850,7 @@ class StandSession:
         """
         return self._run_doc.absolute()
 
+    @journalled("run", "plugin", "params", "resume", "afresh")
     def run(
         self,
         plugin: str,
@@ -3284,6 +3321,7 @@ class StandSession:
                 return None
             return _objective_in_place(microscope, log_failure=log_failure)
 
+    @journalled("run-chain", "plugins", "label")
     def run_chain(
         self,
         plugins: Sequence[str],
@@ -3666,7 +3704,8 @@ class StandSession:
             # alive after the page is closed.
             worker = threading.Thread(
                 target=self._work,
-                args=(name, body, event),
+                # The press's line is put here, before the worker can end it (m5 §44 D2).
+                args=(name, body, event, started()),
                 name=f"smc-ui-{name}",
                 daemon=True,
             )
@@ -3679,11 +3718,20 @@ class StandSession:
         name: str,
         body: Callable[[threading.Event], str],
         event: threading.Event,
+        told: Told | None = None,
     ) -> None:
-        """The worker's body: the activity, and its outcome as text before anything else ends."""
+        """The worker's body: the activity, and its outcome as text before anything else ends.
+
+        The worker writes no action of its own to the journal (``silence``): it writes the
+        end of the press that started it, ``told``, once ``_lock`` is released.
+        """
+        silence()
+        judged_before = self._last_ended
         outcome = f"{name}: ended without an outcome"
+        raised = True
         try:
             outcome = body(event)
+            raised = False
         finally:
             with self._lock:
                 if event.is_set() and self._current_run is not None:
@@ -3705,6 +3753,12 @@ class StandSession:
                 # After the activity's own writes (a run's record is on disk by now),
                 # so a session that sees the count change reads them.
                 self._ended += 1
+            ended = self._last_ended
+            self.journal.ended(
+                told,
+                "failed" if raised else _judged(ended, judged_before, outcome),
+                outcome,
+            )
             if failed is not None:
                 log.warning("%s", failed)
             # A field of the editor is one key: a walk of a hundred keys would be a hundred
@@ -4154,6 +4208,7 @@ class StandSession:
             raise RuntimeError(NOT_CONNECTED)
         return microscope
 
+    @journalled("connect")
     def connect(self) -> None:
         """Open the profile's stand on the worker, as the activity ``connect``.
 
@@ -4223,6 +4278,7 @@ class StandSession:
             outcome += ", and halted: STOP was pressed while it connected"
         return outcome
 
+    @journalled("disconnect")
     def disconnect(self) -> None:
         """Release the stand on the worker, as the activity ``disconnect``, for another program.
 
@@ -4375,6 +4431,7 @@ class StandSession:
         self.close_lines = (*self.close_lines, line)
         self.close_ended = ended
 
+    @journalled("snap")
     def snap(self) -> None:
         """Snap one frame on the worker and keep it as ``frame()``; what it did is the ``outcome``.
 
@@ -4394,6 +4451,7 @@ class StandSession:
             return
         self._start_activity("snap", self._snap)
 
+    @journalled("live", "on")
     def live(self, on: bool) -> None:
         """Start a live view, or end the one this page started; at most ten frames a second.
 
@@ -4523,6 +4581,8 @@ class StandSession:
             return outcome
         if ran is not None:
             return f"{outcome}; {ran}"
+        # The press is answered in the journal too: a drop is how it ended.
+        self.journal.ended(waiting.told, "stopped", f"{waiting.name} was not run")
         return f"{outcome}; {waiting.name} was not run"
 
     def _run_handed(self, handed: _Handed) -> str:
@@ -4543,6 +4603,7 @@ class StandSession:
         with self._lock:
             self._drive_running = None
             self._outcome = done
+        self.journal.ended(handed.told, None, done)
         log.info("%s", done)
         return done
 
@@ -4740,6 +4801,7 @@ class StandSession:
             return _DeviceFault(text) if type(exc) is HardwareError else text
         return taken
 
+    @journalled("jog-xy", "dx_um", "dy_um")
     def jog_xy(
         self,
         dx_um: float,
@@ -4841,6 +4903,7 @@ class StandSession:
             f"{switched}: engage it again here; {jogged.text}", reached=jogged.reached
         )
 
+    @journalled("jog-z", "dz_um")
     def jog_z(self, dz_um: float) -> None:
         """``smc z jog dz``; the layer's interlock suspends and relocks a locked autofocus (FM-12).
 
@@ -4849,6 +4912,7 @@ class StandSession:
         """
         self._drive("z jog", ZStage, lambda: drive.jog_z(self._stand(), dz_um))
 
+    @journalled("objective", "label")
     def objective(
         self, label: str, *, confirm: bool, page: PageHooks = NO_PAGE
     ) -> None:
@@ -4900,6 +4964,7 @@ class StandSession:
             done.reached,
         )
 
+    @journalled("autofocus", "on")
     def autofocus(self, on: bool) -> None:
         """``smc autofocus engage`` or ``disengage``; switching off runs while halted.
 
@@ -4947,6 +5012,7 @@ class StandSession:
                 return None
             return drive.ONE_SHOT_AUTOFOCUS
 
+    @journalled("light", "on")
     def light(self, on: bool) -> None:
         """``smc light on`` or ``off``; on is held back by ``light_lacks()``, off never is.
 
@@ -4997,6 +5063,7 @@ class StandSession:
         self._labels_failure_logged = False
         return labels
 
+    @journalled("condenser", "label")
     def condenser(self, label: str) -> None:
         """``smc condenser set label``: the condenser's turret turns to ``label`` (m5 §31 D2, m2 §14.8).
 
@@ -5200,7 +5267,7 @@ class StandSession:
                     # Refused, never queued: a queue would move the stage after the
                     # operator stopped clicking.
                     raise RuntimeError(f"{self._drive_waiting.name} is waiting")
-                self._drive_waiting = _Handed(name, outcome, switch_off)
+                self._drive_waiting = _Handed(name, outcome, switch_off, started())
             return None
         self._start_activity(name, lambda event: outcome())
         return None
@@ -5214,6 +5281,7 @@ class StandSession:
             return f"{name}: {type(exc).__name__}: {_one_line(exc)}"
         return f"{name}: {result.text}"
 
+    @journalled("stop")
     def stop(self) -> None:
         """Ask the run to stop, then stop the stand; say what the stop did, never "stopped" by default.
 
@@ -5282,6 +5350,7 @@ class StandSession:
         self._stop_note = note
         log.info("stop: %s", note)
 
+    @journalled("resume")
     def resume(self) -> None:
         """Clear the halt; refused while a run is going.
 
@@ -5669,6 +5738,7 @@ class StandSession:
         current = self._current_run
         if current is None:
             self._close_cells()
+            self.journal.close(_JOURNAL_CLOSE_WAIT_S)
             return
         plugin = current[0]
         self.stop()
@@ -5701,6 +5771,8 @@ class StandSession:
             lines = tuple(line for line in (note, outcome) if line)
         self.close_lines = lines
         self.close_ended = ended
+        # Last, after the stop's line and the activity's end are queued (m5 §44 D3).
+        self.journal.close(_JOURNAL_CLOSE_WAIT_S)
 
     def refuse_if_moving(self) -> None:
         """Refuse a capture while the stage is about to move or moves (m5 §6.3, #295).
@@ -5747,6 +5819,7 @@ class StandSession:
         """Make ``outcome`` the strip's line: a refusal said before any thread starts, as every tab reads it (FM-151)."""
         with self._lock:
             self._outcome = outcome
+        journal_refusal(outcome)
 
     def clear_outcome(self) -> None:
         """Forget the last activity's outcome, when no activity goes (m5 §8.8.3).
@@ -5768,6 +5841,7 @@ class StandSession:
                 self._live_worker = None
                 self._live_off = ""
 
+    @journalled("new-plate")
     def new_run(self, run_doc: Path) -> None:
         """Start the next plate: ``run_doc`` is the session's run document from now on, the stand still held (m5 §30 D10, #858).
 
@@ -5812,7 +5886,8 @@ class StandSession:
                     "or a folder that is there"
                 )
             parent.mkdir(exist_ok=True)
-            if any(parent.iterdir()):
+            # A journal alone is no plate's files (m5 §44 D11).
+            if not only_a_journal(path.name for path in parent.iterdir()):
                 raise ValueError(
                     f"{parent} holds files already: a new plate never starts in a folder "
                     "that is in use"
@@ -5828,6 +5903,8 @@ class StandSession:
             if self._current_run is not None:
                 raise RuntimeError(f"{self._current_run[0]} is running")
             self._run_doc = run_doc
+            # The next plate has its own journal; the press that made it is in the old one.
+            self.journal.use(run_doc)
             self._progress = None
             while True:
                 try:
@@ -5870,6 +5947,7 @@ class StandSession:
             proposer.close()
         log.info("new plate: the run document is now %s", run_doc)
 
+    @journalled("recipe")
     def run_recipe(
         self,
         recipe: Recipe = PLATE_TO_NIS,
@@ -5903,6 +5981,7 @@ class StandSession:
             page,
         )
 
+    @journalled("focus-again")
     def focus_first_again(
         self, *, page: PageHooks = NO_PAGE, preset: LoadedPreset | None = None
     ) -> None:
@@ -5943,6 +6022,7 @@ class StandSession:
             return
         self.run_recipe(recipe, preset=preset, page=page, again=True)
 
+    @journalled("choose-again", "wall_margin_um", "drop_edits")
     def choose_again(
         self,
         wall_margin_um: float,
@@ -6065,6 +6145,7 @@ class StandSession:
             return None, listed
         return listed, None
 
+    @journalled("visit-field", "name")
     def visit_field(
         self, name: str, *, page: PageHooks = NO_PAGE, asked_s: float | None = None
     ) -> None:
@@ -6100,6 +6181,7 @@ class StandSession:
             page,
         )
 
+    @journalled("visit-point", "well", "x_um", "y_um")
     def visit_point(
         self, well: str, x_um: float, y_um: float, *, page: PageHooks = NO_PAGE
     ) -> None:
@@ -6134,6 +6216,7 @@ class StandSession:
             page,
         )
 
+    @journalled("move-field", "name", "dx_um", "dy_um")
     def recentre_field(
         self,
         name: str,
@@ -6202,6 +6285,7 @@ class StandSession:
             page,
         )
 
+    @journalled("delete-field", "name")
     def delete_field(self, name: str, *, page: PageHooks = NO_PAGE) -> None:
         """Delete the field ``name`` and visit the one that followed it, the one before for the last (D6).
 
@@ -6255,6 +6339,7 @@ class StandSession:
             page,
         )
 
+    @journalled("add-field")
     def add_field_here(self, *, page: PageHooks = NO_PAGE) -> None:
         """Add a field where the stage is: its position less the shift, in the well that holds it (D6).
 
@@ -6283,6 +6368,7 @@ class StandSession:
             page,
         )
 
+    @journalled("undo-field")
     def undo_field_edit(self, *, page: PageHooks = NO_PAGE) -> None:
         """Undo the last edit, then visit the field it names, or its ``after``, or none (D6).
 
@@ -6291,6 +6377,7 @@ class StandSession:
         """
         self._field_undo_redo(undo=True, page=page)
 
+    @journalled("redo-field")
     def redo_field_edit(self, *, page: PageHooks = NO_PAGE) -> None:
         """Make the last edit undone again, then visit the field it names, or its ``after``, or none (D6).
 
@@ -6299,6 +6386,7 @@ class StandSession:
         """
         self._field_undo_redo(undo=False, page=page)
 
+    @journalled("retake-field")
     def retake_field(self, *, page: PageHooks = NO_PAGE) -> None:
         """Take the frame again where the stage is, after the operator focused with the stand's knob (D11).
 
@@ -6722,6 +6810,7 @@ class StandSession:
             return None
         return FieldCells(proposal=proposal, check=picture.check, before=picture.before)
 
+    @journalled("click-cell", "row", "col")
     def click_cell(self, row: float, col: float, *, frame_number: int) -> str:
         """Give the cell at the frame's pixel ``(row, col)`` its next class, or add one there (D4); ``""`` when written, else why not.
 
@@ -6741,8 +6830,9 @@ class StandSession:
                 | {"changes": (*check.changes, clicked), "accepted_utc": None}
             )
 
-        return self._judge(frame_number, change)
+        return journal_refusal(self._judge(frame_number, change))
 
+    @journalled("accept-cells")
     def accept_cells(self, *, frame_number: int) -> str:
         """Every class of the frame as shown is right, a frame with no cell included (D5); ``""`` when written, else why not."""
 
@@ -6751,7 +6841,7 @@ class StandSession:
                 dict(check) | {"accepted_utc": datetime.now(timezone.utc)}
             )
 
-        return self._judge(frame_number, change)
+        return journal_refusal(self._judge(frame_number, change))
 
     def _cells_frame(self, frame: Frame, name: str | None, listed: ReadRecord) -> None:
         """Give the visit's frame to the model, after the visit is kept (D1); on the worker.
@@ -8393,6 +8483,7 @@ class StandSession:
                 self._marks_read = (path, stamp, kept)
         return kept
 
+    @journalled("place-mark", "well", "x_um", "y_um")
     def place_mark(self, well: str, x_um: float, y_um: float) -> str:
         """Mark the object at the stage point of ``well``'s mosaic; the line: what was marked, or why not (timelapse D23, D24, D26).
 
@@ -8406,7 +8497,7 @@ class StandSession:
 
         def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
             if sum(mark.ticked for mark in doc.marks) >= MAX_MARKS:
-                return TOO_MANY_MARKS.format(n=MAX_MARKS)
+                return journal_refusal(TOO_MANY_MARKS.format(n=MAX_MARKS))
             field = self._field_under(doc, well, x_um, y_um)
             mark = new_mark(
                 well,
@@ -8417,7 +8508,7 @@ class StandSession:
                 given=doc.marks_given,
             )
             if mark is None:
-                return NO_FRAME_HERE
+                return journal_refusal(NO_FRAME_HERE)
             return (
                 (*doc.marks, mark),
                 f"{mark.name} marked at ({mark.x_um:.0f}, {mark.y_um:.0f}) µm, "
@@ -8426,6 +8517,7 @@ class StandSession:
 
         return self._write_marks(change)
 
+    @journalled("remove-mark", "name")
     def remove_mark(self, name: str) -> str:
         """Remove the mark ``name``; the line: what was removed, or why not (timelapse D3, D26).
 
@@ -8436,11 +8528,12 @@ class StandSession:
         def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
             kept = tuple(m for m in doc.marks if m.name != name)
             if len(kept) == len(doc.marks):
-                return f"{name} is not a mark of this plate"
+                return journal_refusal(f"{name} is not a mark of this plate")
             return kept, f"{name} removed"
 
         return self._write_marks(change)
 
+    @journalled("tick-mark", "name", "ticked")
     def tick_mark(self, name: str, ticked: bool) -> str:
         """Tick or untick the mark ``name``: the time-lapse images the ticked ones; the line (timelapse D48, D53).
 
@@ -8455,11 +8548,11 @@ class StandSession:
         def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
             mark = next((m for m in doc.marks if m.name == name), None)
             if mark is None:
-                return f"{name} is not a mark of this plate"
+                return journal_refusal(f"{name} is not a mark of this plate")
             if mark.ticked == ticked:
                 return line
             if ticked and sum(m.ticked for m in doc.marks) >= MAX_MARKS:
-                return TOO_MANY_MARKS.format(n=MAX_MARKS)
+                return journal_refusal(TOO_MANY_MARKS.format(n=MAX_MARKS))
             return (
                 tuple(
                     m.model_copy(update={"ticked": ticked}) if m is mark else m
@@ -8562,6 +8655,7 @@ class StandSession:
                 written.marks,
             )
 
+    @journalled("goto-point", "x_um", "y_um", "z_um")
     def goto_point(
         self, x_um: float, y_um: float, z_um: float | None
     ) -> threading.Event:
@@ -8644,11 +8738,13 @@ class StandSession:
         with self._lock:
             current = self._current_run
             if current is not None and current[1] is not self._live_event:
-                return f"{current[0]} is running: mark when it ends"
+                return journal_refusal(f"{current[0]} is running: mark when it ends")
             path = self._run_doc
             doc, unreadable = self.document()
             if unreadable is not None:
-                return f"the marks were not changed: run document: {unreadable}"
+                return journal_refusal(
+                    f"the marks were not changed: run document: {unreadable}"
+                )
             changed = change(doc)
             if isinstance(changed, str):
                 return changed
@@ -8657,7 +8753,9 @@ class StandSession:
                 written = write_marks(path, marks)
             except RunDocumentError as exc:
                 # The text, never the error (FM-98).
-                return f"the marks were not changed: {' '.join(exc.reason.split())}"
+                return journal_refusal(
+                    f"the marks were not changed: {' '.join(exc.reason.split())}"
+                )
             self._remember_marks(path, written)
             self._save_labels(lambda: self._mark_lines(path, doc, written.marks))
         log.info("%s", line)
@@ -9566,6 +9664,7 @@ class StandSession:
         """
         return self._run_doc.parent / CALIBRATIONS_FOLDER
 
+    @journalled("calibrate", "expected", "pairs")
     def calibrate_into(
         self,
         path: Path,
