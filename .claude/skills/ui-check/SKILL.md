@@ -77,6 +77,15 @@ STOP, a turn that reads 500 and a first lock that does not come. A fourth, `--st
 and the second about two and a half (2026-12-27). Where a state's row below names `demo-zeiss`,
 `demo-zeiss-rough` does the same, except where the row says otherwise.
 
+**A person looks at a rough stand** (or at its plain demo) with `python scripts/dev/walk_stand.py
+<stand>` (in a worktree `.venv/bin/python`), never with `smc ui -p <stand>` alone: nothing is kept
+there, and the first recipe ends at `calibrate-map` with *no camera calibration is kept* (#1215).
+The command prepares the stand by the same functions as this script (the profile copy and the kept
+calibrations, without the step times made up for the pictures), in a new folder under
+`local/walks/`, checks first that the interpreter registers what `pyproject.toml` declares, prints
+the address and that folder, and serves until Ctrl-C. The port is a free one unless `--port N`
+says otherwise, so a walk runs beside a check.
+
 | Stand | Reached | Named `not reached` |
 |---|---|---|
 | `demo-sample` (the default: the Ti2-E's shape, an autofocus that engages and holds, one light source, a 96-well plate) | 48 of 51 (measured 2026-12-30, exit 3, 0 server error lines, 0 browser errors) | `tool-lacks`: this stand lacks nothing a recipe needs, so no card is drawn and the state says `demo-sample lacks nothing the recipe needs` (`NOTHING_LACKS`, #868); `tool-lock-refused`: its first lock comes, so there is no refused lock to photograph (`LOCK_COMES`, #1169); and `tool-lapse-plate`: its Z is absolute, so the plate's card asks for no turn (`Z_IS_SET`, #1233) |

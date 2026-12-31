@@ -9047,6 +9047,36 @@ def test_the_dark_seed_is_one_run_of_its_script_and_a_failure_names_its_words(
     stand.run_dark_seed(tmp_path / "scratch.json")
 
 
+def test_the_dark_seed_without_times_says_so_to_its_script(
+    snap, monkeypatch, tmp_path
+) -> None:
+    seen: list[list[str]] = []
+
+    def passes(command: list[str], **kwargs: Any) -> Any:
+        seen.append(command)
+        return SimpleNamespace(failure=lambda: None)
+
+    monkeypatch.setattr(snap, "run_step", passes)
+    stand = snap.Stand(
+        "py", Path("p.toml"), tmp_path / "run.json", tmp_path / "chain.log", {}
+    )
+
+    snap.keep_tool_calibrations(
+        stand, tmp_path / "scratch.json", dark=True, times=False
+    )
+
+    assert seen == [
+        [
+            "py",
+            str(snap.DARK_SCRIPT),
+            "seed",
+            "p.toml",
+            str(tmp_path / "scratch.json"),
+            "--no-times",
+        ]
+    ]
+
+
 @pytest.mark.parametrize("state", ["tool-closed-short", "tool-focus-short"])
 def test_a_short_tool_state_that_fails_leaves_the_next_one_at_the_runs_height(
     snap, monkeypatch, tmp_path, state: str
