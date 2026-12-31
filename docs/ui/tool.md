@@ -904,7 +904,8 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
   press something nothing uses that place or that registration: *Go to* on the bench is refused. Press
   *Start a new plate* and show the well again. If the well was the right one, look for a bubble or liquid
   at the walls of that row or column, then press *Try again*: the walls are measured again from the same
-  place and nothing is asked again.
+  place and nothing is asked again. If you press STOP during that measure, or it fails, the place stays
+  unused, and *Go to* refused, until a registration ends: press *Resume*, then *Try again*.
 - **Disconnect, a restart of smc or a power-on loses the place.** The screen then says `The plate's place is
   not known any more`, and its one button is *Start a new plate*, which keeps the recipe. smc cannot
   tell a power-on from a reconnection, so it asks after both. The bench refuses in the same way a tool
@@ -914,7 +915,8 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
   - anything made from it (the fields, a scan): register the plate again, then run again each tool
     after it, up to the one named; or start a new plate here;
   - an object marked before it: register the plate again, scan it again and mark the object again, or
-    start a new plate here. The old marks stay in the list after a new scan, and stay refused;
+    start a new plate here. The old marks stay in the list after a new scan, and stay refused, by
+    *Go to* and by a time-lapse given the place of one of them;
   - a time-lapse from before the connection, continued or started again at the same places: start a new
     plate here, or register the plate again and choose its places again. Places you type from a note
     carry no date, and smc cannot judge them;

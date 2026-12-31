@@ -531,6 +531,48 @@ def test_a_stop_in_the_registration_measures_again_and_keeps_the_place(
     assert asked.count("ask find-plate") == 1
 
 
+def test_a_stop_after_try_again_leaves_the_place_judged_wrong_unused(
+    make_rough_page: MakePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # timelapse §4.5.5 D89: B2 under the objective, A2 named, refused, *Try again* and a STOP
+    # during the walls. The place was left in use, and *Go to* B2 drove one row off.
+    real = walls_plugin.measure_well
+    pressed: dict[str, PlatePage] = {}
+
+    def stop_at_the_first_well(*args: Any, **kwargs: Any) -> Any:
+        page = pressed.pop("page", None)
+        if page is not None:
+            page.stop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(walls_plugin, "measure_well", stop_at_the_first_well)
+    page, opened = make_rough_page(Profile.load(ROUGH))
+    _to_the_focus(page, opened, "A2,B3")
+    assert "smc found no well of row D" in _click(page)
+    pressed["page"] = page
+
+    outcome = _click(page)
+
+    assert "The plate registered at" in outcome, outcome
+    assert "page" not in pressed  # the STOP was pressed, once
+    stopped = RunDocument.load(page.run_doc).stages["plate-walls"]
+    assert stopped.status is StageStatus.stopped
+    page.resume()
+    assert opened[-1].plate_centre_um is None
+    where = _where(opened[-1])
+    with pytest.raises(ValueError, match=f"^{re.escape(GOTO_UNPLACED_RESTARTS)}$"):
+        page.goto("B2")
+    assert _where(opened[-1]) == where
+
+    # The next press measures from it again, and asks for no well.
+    assert "smc found no well of row D" in _click(page)
+    again = RunDocument.load(page.run_doc).stages["plate-walls"]
+    assert again.attempt != stopped.attempt
+    assert opened[-1].plate_centre_um is None
+    asked = [e.action for e in _events(page) if e.kind == "asked"]
+    assert asked.count("ask find-plate") == 1
+
+
 # --- (2) the XY entry removed: the walk reaches the marks and only a click that needs Z is refused
 
 
