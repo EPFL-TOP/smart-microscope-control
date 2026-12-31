@@ -134,9 +134,10 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     names = [f.name for f in fields(RecipeFacts)]
     # m5 §28.12.3: version 5's two facts with defaults follow them; m3 §34 D9: version 6's
     # three after those; m5 §28.13 D86: the autofocus's continuous way, after its lock;
-    # m3 §35 D9: the stand's layout; timelapse §4.5 D57: whether its XY restarts, last;
+    # m3 §35 D9: the stand's layout; timelapse §4.5 D57: whether its XY restarts;
+    # timelapse §4.9 D84: whether the frame of its Z is in doubt, last;
     # m5 §28.13.5: a lock held at the offset's floor, after the autofocus's continuous way.
-    assert names[-11:] == [
+    assert names[-12:] == [
         "autofocus_locked",
         "autofocus_can_engage",
         "autofocus_at_floor",
@@ -148,11 +149,13 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
         "measure_objective_shift",
         "mirrored",
         "xy_restarts",
+        "z_in_doubt",
     ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
     # A stand that does not say, or a recipe built before it, places the estimate as useq does.
     assert defaults["mirrored"] is False
     assert defaults["xy_restarts"] is False
+    assert defaults["z_in_doubt"] is False
     assert defaults["autofocus_locked"] is False
     assert defaults["autofocus_can_engage"] is False
     assert defaults["autofocus_at_floor"] is False
@@ -220,7 +223,9 @@ def test_a_recipe_declares_no_need_and_a_step_skips_nothing_until_told() -> None
     # plate's place until told (timelapse D73): each is the last field of its day.
     assert RECIPE.needs == ()
     assert all(step.skip_when is None for step in RECIPE.steps)
-    assert [f.name for f in fields(Recipe)][-1] == "needs"
+    # timelapse §4.9 D83: what a recipe that sends Z asks before the plate goes on.
+    assert RECIPE.z_first is None
+    assert [f.name for f in fields(Recipe)][-2:] == ["needs", "z_first"]
     assert all(step.misplaced is None for step in RECIPE.steps)
     assert [f.name for f in fields(Step)][-2:] == ["skip_when", "misplaced"]
 

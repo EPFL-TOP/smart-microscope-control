@@ -250,8 +250,10 @@ power-on. The profile says it (`[holder] xy_restarts_at_power_on = true`,
 
 1. Switch the stand on. **With nothing on the stage**, turn the objective turret
    once from the touch screen, to the 5x and back: Z is in the absolute frame from
-   then on (#968).
-2. Start smc, or start it again if it was running: it reads Z's frame when it
+   then on (#968). Forgotten, the tool's plate card says it first (*Before the plate goes
+   on, turn the objective once*), and the time-lapse does not start without it (#1233).
+2. Start smc, or start it again if it was running (Ctrl+C in its window, then the
+   double-click; closing the browser's tab does not stop it): it reads Z's frame when it
    connects. Open the tool, choose *From the plate to a tracked time-lapse* and
    press *Connect the stand*.
 3. Put the plate on, choose it in the list, click the wells, and press *The plate
@@ -398,7 +400,13 @@ stand (list at the end).
     so, except to a mark at the Z the drive reads, which goes in XY only. To try
     once after a power-on with no turn: a click on a mark right after the scan
     goes in XY, and the same after `smc z jog 20` is refused. That a drive at
-    rest reads within 0.5 µm of the Z the scan read is assumed.
+    rest reads within 0.5 µm of the Z the scan read is assumed. To read on the
+    tool (#1233, seen on `demo-zeiss-rough` only): connected **before** the turn,
+    the plate card begins with *Before the plate goes on, turn the objective
+    once*, and *Chosen: go on* is refused at the marks with nothing started;
+    **after** the turn and a new smc, the card is the plate's own and the
+    time-lapse starts. While Z is in doubt the page reads the frame at every
+    tick: note whether the page feels slower then.
   - The unit of `GetMeasurementOrigin` where MTB offers only the overload with no
     argument (m4 §15.4): after a turn and a new process, the display in `smc z
     get` matches the touch screen. The frame itself does not depend on it.

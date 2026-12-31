@@ -189,6 +189,17 @@ changes for you. Whether one focus is sharp enough across two wells of the plate
 not yet known (it is on the list for the next visit, `docs/hardware/zeiss-observer7.md`). A click
 on a mark with **Drive** armed goes to it there as on any stand.
 
+**Before the stand's first objective turn** (the Zeiss after it was switched on, timelapse §4.9,
+#1233) smc cannot set the height, so no stack can be taken. The plate screen's card then begins with
+*Before the plate goes on, turn the objective once*: turn to another objective and back on the
+stand's touch screen with nothing on the stage, then close smc and start it again: **Ctrl+C** in its
+window, or `nssm restart smc-ui` for the service ([how to stop it](service.md#the-double-click-beside-the-service));
+closing the browser's tab stops nothing, and a second double-click only opens the same page again. The
+card is as usual after that. It still names the turn the press confirms. You may go on without the turn, to scan the wells and choose the objects, but
+*Chosen: go on* is then refused on the line under the header (`the time-lapse cannot start: smc
+cannot set the stand's height until the objective is turned once ...`), nothing is started, and the
+objects stay chosen. A dry run ends before the time-lapse and says none of this.
+
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
 halted.`) until it is pressed. A press that was waiting for Live to end, or for the lock you
@@ -841,7 +852,11 @@ link served from `/run-files/`, the **root companion** `ome-tiff.companion.ome` 
 (*Time-lapse companion (for Fiji)*): opening it in Fiji with Bio-Formats shows every position
 as one series, **from the plate's folder** (`Written to <folder>`, then `timelapse/<token>/`): the
 browser saves the link as a download, and a copy in the Downloads folder cannot find the images,
-which the companion names relative to its own folder. A time-lapse that was stopped continues from its checkpoint when you press *Try
+which the companion names relative to its own folder. When some visits took no image, one of the
+lines says how many and why (`2 of 6 visits had a problem, the first at time point 2, B2_1: ...`). A
+time-lapse that could take **no image at all** never reaches this screen: the recipe ends on the
+*Ended* screen, titled *No image was taken*, with the reason or, before the objective's first turn,
+what to do (timelapse §4.9, #1233). A time-lapse that was stopped continues from its checkpoint when you press *Try
 again* (the first time points are never taken again: a camera calibration the plate already holds
 is skipped and does not put that checkpoint out of date); a time-lapse written before this recipe
 is run again by its step, never claimed as done. A smc older than this version refuses a profile with
@@ -1109,13 +1124,17 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   noise and its recipe ends after the focus map; it reads the done screen's `Written to <folder>`
   whole). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo). A third
-  server, not in dry run, serves the time-lapse recipe: `tool-lapse-focus` (its focus question as
+  server, not in dry run, serves the time-lapse recipe: `tool-lapse-plate` (timelapse §4.9, #1233:
+  the plate's card asking for the objective's turn, at 1280 x 620, on `demo-zeiss-rough` only, whose Z
+  is in doubt), `tool-lapse-focus` (its focus question as
   it opens) and `tool-lapse-going` (its scan going), then `tool-marks` (walked to its marks screen
   with a mark clicked in each of B2 and B3), `tool-marks-620` (the same screen loaded at
   1280 x 620), `tool-mark-visited` (a card ticked in each well and *Next* pressed),
   `tool-mark-keys` (with a card's checkbox focused: `N`, `K` and `D`, each waited for on the status
-  line) and `tool-mark-driven` (timelapse §4.3 D44, #1067; §4.6 D72): `Escape`, *Drive* and a click
-  on B2's mark, which sends the stage there, and the line the page says when the drive ended. On
+  line), `tool-mark-driven` (timelapse §4.3 D44, #1067; §4.6 D72): `Escape`, *Drive* and a click
+  on B2's mark, which sends the stage there, and the line the page says when the drive ended, and
+  last `tool-lapse-end` (§4.9, #1233): *Chosen: go on*, then the done screen of the time-lapse or, on
+  `demo-zeiss-rough`, the refusal's line at the marks. On
   the plain demo every state that goes on from a press is
   named not reached (`the recipe is refused before its first step on this stand (#868)`,
   or no sample to register from): the page has no button to go on with. On `demo-zeiss` the

@@ -55,6 +55,7 @@ from smc.recipes.plate_to_timelapse import (
     EYE_STEPS,
     FOCUS_NOT_AT_THE_MAP,
     MAP_EYE_AGAIN,
+    NO_IMAGE_TAKEN,
     NO_MAP_OBJECTIVE,
     NO_TICK,
     NOT_AT_THE_MAP,
@@ -66,11 +67,14 @@ from smc.recipes.plate_to_timelapse import (
     SKIP_EYE,
     SKIP_FIND,
     SKIP_LOCK,
+    Z_BEFORE_THE_PLATE,
+    Z_NOT_SET,
     edges_missed,
     place_is_lost,
     plate_centre_shown,
     question_well,
     timelapse_companion,
+    timelapse_ended_title,
     timelapse_notes,
 )
 from smc.recipes.shape import MARKS_ASK
@@ -188,7 +192,7 @@ def _calibration(objective: str | None) -> dict[str, Any]:
 
 
 def _lapse(
-    folder: str = "timelapse/abc123", assumed: tuple[str, ...] = ()
+    folder: str = "timelapse/abc123", assumed: tuple[str, ...] = (), **fields: Any
 ) -> dict[str, Any]:
     return TimelapseResult(
         folder=folder,
@@ -204,6 +208,7 @@ def _lapse(
         pixel_size_um=1.0,
         calibration_objective=TEN_X,
         assumed=assumed,
+        **fields,
     ).model_dump(mode="json")
 
 
@@ -1455,3 +1460,153 @@ def test_the_missed_edge_names_the_well_of_the_question() -> None:
     refused = ask.refuse_when(replace(facts, objective=FORTY_X))
     assert "B2" in refused
     assert "C3" not in refused
+
+
+# --- a time-lapse that cannot take an image says so (timelapse §4.9, #1233) -------------------
+
+#: What the plugin's run says when no position's Z can be sent, as the session words it.
+UNREACHABLE = (
+    "Time-lapse failed: timelapse: no image was taken: B2_1: Z target 5000.0 µm is outside "
+    "the soft limits: nothing moved"
+)
+
+
+def _timelapse_words(facts: RecipeFacts, words: str) -> str:
+    run = _step("timelapse").actions[1]
+    assert isinstance(run, Run)
+    assert run.failed_words is not None
+    return run.failed_words(facts, words)
+
+
+def test_the_marks_answer_is_refused_while_z_is_in_doubt_and_not_in_a_dry_run() -> None:
+    (ask,) = _step("marks").actions
+    assert isinstance(ask, Ask)
+    assert ask.refuse_when is not None
+
+    assert ask.refuse_when(_facts(z_in_doubt=True)) == Z_NOT_SET
+    assert ask.refuse_when(_facts(z_in_doubt=False)) is None
+    assert ask.refuse_when(_facts(z_in_doubt=True, dry_run=True)) is None
+
+
+def test_the_timelapse_step_refuses_in_doubt_before_its_calibration() -> None:
+    # A document whose marks were answered before the stand was switched on again: the first
+    # action of the step says it, so that no calibration is taken for nothing, and before the
+    # objective in place, which a turn on the touch screen may have left elsewhere.
+    document = _document(marks=(_mark("B2", 1, 10.0, 20.0, 30.0),))
+    refusal = f"{NO_IMAGE_TAKEN}: {Z_NOT_SET}"
+    doubt = _facts(document=document, z_in_doubt=True, objective=FORTY_X)
+
+    assert _calibration_run().pairs(doubt) == refusal
+    # The calibration may be skipped (the document holds one): the plugin says it too.
+    assert _pairs(doubt) == refusal
+    dry = replace(doubt, dry_run=True)
+    assert _calibration_run().pairs(dry) == ("from_kept=true",)
+    assert isinstance(_pairs(dry), tuple)
+
+
+def test_a_timelapse_that_imaged_nothing_ends_in_the_recipes_words() -> None:
+    # In doubt: what to do, never the layer's refusal of one move.
+    assert _timelapse_words(_facts(z_in_doubt=True), UNREACHABLE) == (
+        f"No image was taken: {Z_NOT_SET}"
+    )
+    # For another reason: the plugin's.
+    assert _timelapse_words(_facts(), UNREACHABLE) == (
+        "No image was taken: B2_1: Z target 5000.0 µm is outside the soft limits: "
+        "nothing moved"
+    )
+    assert _timelapse_words(
+        _facts(),
+        "Time-lapse failed: timelapse: no image was taken at time point 1: B2_1: the "
+        "camera did not answer",
+    ) == ("No image was taken: at time point 1: B2_1: the camera did not answer")
+    # A failure that is not about the images keeps its own words, in doubt or not.
+    full = "Time-lapse failed: timelapse: a stack could not be written (OSError: full)"
+    assert _timelapse_words(_facts(), full) == full
+    assert _timelapse_words(_facts(z_in_doubt=True), full) == full
+
+
+def test_the_recipes_z_words_name_no_class_no_command_and_no_profile_key() -> None:
+    parts = PLATE_TO_TIMELAPSE.z_first
+    assert parts is Z_BEFORE_THE_PLATE
+    card = parts.format()
+    for words in (card.headline, *card.steps, card.why, Z_NOT_SET, NO_IMAGE_TAKEN):
+        assert words.isascii(), words
+        assert page_words(words) == words
+        for foreign in ("Error", "smc z", "smc run", "[safety]", "visits.jsonl", "_um"):
+            assert foreign not in words, (foreign, words)
+    # The stored text is cut in its middle past the cap (FM-205): the refusal stays whole.
+    assert len(f"Camera calibration: {NO_IMAGE_TAKEN}: {Z_NOT_SET}") < RECIPE_TEXT_CHARS
+
+
+def test_the_first_question_still_names_every_turn_in_doubt() -> None:
+    # FM-14: the advice is the card's (D83), so the question the answer confirms is unchanged.
+    ask = _step("plate-on").actions[0]
+    assert isinstance(ask, Ask)
+
+    assert ask.text(_facts(z_in_doubt=True)) == ask.text(_facts())
+    assert TEN_X in ask.text(_facts(z_in_doubt=True))
+    first = next(
+        action
+        for step in PLATE_TO_TIMELAPSE.steps
+        for action in step.actions
+        if isinstance(action, Ask)
+    )
+    assert first is ask
+
+
+def _ended(how: str, text: str, *more: RecipeEvent) -> RunDocument:
+    started = RecipeEvent(utc=T0, kind="started", step="timelapse")
+    ended = RecipeEvent(utc=T0, kind="ended", step="timelapse", how=how, text=text)  # type: ignore[arg-type]
+    return _document().model_copy(
+        update={
+            "recipe": RecipeTimeline(
+                recipe=PLATE_TO_TIMELAPSE.name,
+                version=PLATE_TO_TIMELAPSE.version,
+                events=(started, ended, *more),
+            )
+        }
+    )
+
+
+def test_the_end_of_a_timelapse_with_no_image_is_read_from_the_steps_last_words() -> (
+    None
+):
+    none_taken = f"{NO_IMAGE_TAKEN}: {Z_NOT_SET}"
+    assert timelapse_ended_title(_ended("failed", none_taken)) == "No image was taken"
+    # A press refused in doubt: the worker puts the tool's title before the pairs' words.
+    refused = f"Camera calibration: {none_taken}"
+    assert timelapse_ended_title(_ended("refused", refused)) == "No image was taken"
+    # An end for another reason, a step begun again, one that ended done, and no timeline.
+    assert (
+        timelapse_ended_title(_ended("failed", "a stack could not be written")) is None
+    )
+    again = RecipeEvent(utc=T0, kind="started", step="timelapse")
+    assert timelapse_ended_title(_ended("failed", none_taken, again)) is None
+    assert timelapse_ended_title(_ended("done", none_taken)) is None
+    assert timelapse_ended_title(_document()) is None
+
+
+def test_the_done_screens_line_of_the_failed_visits_is_said_from_the_results_fields() -> (
+    None
+):
+    # D88: the record's own line names a class and a file; the others are as they were.
+    line = (
+        "2 of 6 visits had a problem, the first at t0001 B2_1: SafetyRefusedError: too "
+        "high (each on its line of visits.jsonl)"
+    )
+    fields: dict[str, Any] = {
+        "assumed": ("the autofocus was switched off", line, "the light stayed on"),
+        "visits": 6,
+        "visits_failed": 2,
+        "first_failure": (1, "B2_1", "too high"),
+    }
+
+    assert timelapse_notes(_document(_record("timelapse", _lapse(**fields)))) == (
+        "The time-lapse is in timelapse/abc123",
+        "the autofocus was switched off",
+        "2 of 6 visits had a problem, the first at time point 2, B2_1: too high",
+        "the light stayed on",
+    )
+    # A record of an older smc has no such fields: its line is said as it is.
+    old = _record("timelapse", _lapse(assumed=(line,)))
+    assert timelapse_notes(_document(old))[1:] == (line,)

@@ -144,6 +144,10 @@ class RecipeFacts:
     #: ``[holder] xy_restarts_at_power_on``: no centre in a file is used on this stand, and
     #: ``holder_centre_um`` is the place found on this connection (timelapse §4.5 D56, D57).
     xy_restarts: bool = False
+    #: The focus drive says that the frame of its Z is in doubt (``Microscope.z_frame()``, read
+    #: with these facts): no absolute Z is sent then, so no stack can be taken (timelapse §4.9
+    #: D84). ``False`` with no stand and on a stand that declares no frame.
+    z_in_doubt: bool = False
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
@@ -372,6 +376,11 @@ class Recipe:
     ``needs`` (m5 §35 D2) is what the recipe needs of a stand, of the ``Need``
     constants of ``smc.recipes.needs``; the page says what a stand lacks of it before the first
     step. A recipe that declares none (a third party's) is judged as before.
+
+    ``z_first`` (timelapse §4.9 D83) is what the operator does before the plate goes on while
+    the frame of Z is in doubt, on a recipe that will send Z: the plate screen's card says it
+    first, from the stand as read now and never from the stored question. ``None``: the card
+    says nothing of it.
     """
 
     name: str
@@ -380,6 +389,7 @@ class Recipe:
     steps: tuple[Step, ...]
     dry_run_ends_after: str | None = None
     needs: tuple[Need, ...] = ()
+    z_first: AskTemplate | None = None
 
 
 @dataclass(frozen=True, slots=True)
