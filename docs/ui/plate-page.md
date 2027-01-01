@@ -1253,7 +1253,8 @@ again* (after *Resume*) measures afresh.
 well the map took no frame in, whose map frames were all taken with the autofocus not locked, where
 no object was found, or where the selector kept no field among its objects. When only some of its
 frames were taken unlocked, the line adds how many were not read (`; 3 of its 4 <the 10x> frames
-were not read: the autofocus was not locked on them`). The other wells' list is written, the
+were not read: the autofocus was not locked on them`, or `; 1 of its 4 <the 10x> frames was not
+read: the autofocus was not locked on it`). The other wells' list is written, the
 strip's last line ends `; left out of the list: B3: no object was found on its <the 10x> frames,
 so it is not in the list; check on the bench ...`, and the tool's done screen says the same, one
 line per well. *The fields* with no usable record of the objects is refused (`the objects found
@@ -1261,11 +1262,15 @@ on this plate cannot be read: start a new plate, and an expert looks at the cell
 bench`), and so is a profile with no `scan_objective`. A plate on which the cells stage found **no
 object** is refused before `route` runs (`no object was found on the <the 10x> frames of B2 and B3,
 so no <the 40x> field can be chosen: start a new plate, after checking on the bench that the wells
-hold cells and that the map is in focus`), and one where objects were found and the selector kept
-no field in any well ends with `no <the 40x> field was chosen on this plate (7 objects on the ...
-frames of B2 and B3): start a new plate, and an expert chooses the fields from this plate's run
-document on the bench; route said: ...` (version 9, D74): *Try again* would read the same
-records, so none of these says to press it.
+hold cells and that the map is in focus`, then `; 3 of the plate's 8 <the 10x> frames were not
+read: the autofocus was not locked on them` when some were taken unlocked), and one where objects
+were found and the selector kept no field in any well ends with `no <the 40x> field was chosen on
+this plate (7 objects on the ... frames of B2 and B3): start a new plate, and an expert chooses the
+fields from this plate's run document on the bench; route said: ...` (version 9, D74): *Try
+again* would read the same records, so none of these says to press it. The wells they name are the
+ones the cells stage counted. A `route` that failed for any other reason (not "no field") keeps
+the plate and its map: its words, then `the map is kept: on this tool, ask an expert to look at
+this on the bench, then press Try again` (m5 §30.14.7).
 
 **When *The focus map at <the 10x>* fails at its lock** (`autofocus engage: lock the autofocus on
 the cells in B2 at <the 10x> by hand, then press Try again; the stand said: the autofocus
@@ -1300,8 +1305,10 @@ scans nothing.
 **A failure names its next action** in the tool's own words (`Run the recipe stopped at The
 camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells; on this
 tool, ask an expert to do that on the bench, then press Try again`, the step's words for the three
-checks of a kept calibration, m5 §30.14 D72; the action's own line in the timeline keeps the
-plugin's words alone): do what it says, then press *Try again*. It goes on **from that step**, never asks again
+checks of a kept calibration when the check itself refused, m5 §30.14 D72, D112; the action's own
+line in the timeline keeps the plugin's words alone; a halted stand, which says press *Resume*, a
+folder that cannot be made, a camera's fault or a record of another objective keep their own words
+in both lines): do what it says, then press *Try again*. It goes on **from that step**, never asks again
 what was answered, never runs again a tool the step already ran to a usable result (but the map's
 scan and the registration objective's calibration, when the step's own check refused what they
 made, run again), and

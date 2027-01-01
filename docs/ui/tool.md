@@ -844,10 +844,15 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    A **check of a kept calibration that fails** (no calibration kept at that objective, or the
    field has no cells to read) ends on the *Ended* screen with the reason, then `on this tool, ask
    an expert to do that on the bench, then press Try again`: an expert runs it there, and *Try
-   again* checks again on the field where the stage stands. A plate on which **no object was
-   found**, or on which no scan-objective field was chosen, says the wells and to **start a new
-   plate** (after an expert checks on the bench that the wells hold cells and that the map is in
-   focus): *Try again* would read the same records.
+   again* checks again on the field where the stage stands. That advice follows only what the
+   check itself refused. A halted stand says to press *Resume*, and a calibration folder that
+   cannot be made, a camera's fault or a record of another objective than the one in place keep
+   their own words (m5 §30.14 D112). A plate on which **no object was found**, or on which the
+   selector chose no scan-objective field, says the wells and to **start a new plate** (after an
+   expert checks on the bench that the wells hold cells and that the map is in focus): *Try
+   again* would read the same records. Any other failure of the choice of the fields keeps the
+   plate and its map: it ends with the reason, then `the map is kept: on this tool, ask an expert
+   to look at this on the bench, then press Try again` (D113).
 4. **In NIS-Elements.** Load the list (copy its full path from the done screen with *Copy* and
    paste it into the open dialog), focus at the scan objective in the first well and switch
    the Perfect Focus on, then start the acquisition: the list carries no Z and no autofocus offset
@@ -893,8 +898,9 @@ Under the time, one line for each thing the list does not carry, which the opera
   bench that the well holds cells and that the map is in focus), or objects were found but the
   selector kept no field among them (`B3: 12 objects were found ..., but low-mag-survey kept no
   ... field there`). When only some of the well's frames were taken unlocked, the line adds how
-  many (`...; 3 of its 4 ... frames were not read: the autofocus was not locked on them`): what
-  was found, or not, is of the others. The other wells' list is written in every case.
+  many (`...; 3 of its 4 ... frames were not read: the autofocus was not locked on them`, or `...;
+  1 of its 4 ... frames was not read: the autofocus was not locked on it` for one): what was
+  found, or not, is of the others. The other wells' list is written in every case.
 - **The shift was not measured** (`The list is not corrected for the shift between ...`): in
   NIS-Elements the cells may lie off the centre of their fields.
 - **No Z** (`The list carries no Z and no autofocus offset ...`): focus at the scan objective and
@@ -926,14 +932,20 @@ back.
 
 A plate with nothing to list never reaches this screen: the recipe ends on the *Ended* screen
 with the wells named (up to six, then `and 2 more`) and what to do, never *press Try again*, which
-would read the same records. `no object was found on the ... frames of B2 and B3, so no ... field
-can be chosen: start a new plate, after checking on the bench that the wells hold cells and that
-the map is in focus` is said when the cells stage counted no object in any well;
-`no ... field was chosen on this plate (7 objects on the ... frames of B2 and B3): start a new
-plate, and an expert chooses the fields from this plate's run document on the bench; route said:
-...` when it counted some and the selector kept none; and `the objects found on this plate cannot
-be read: start a new plate, and an expert looks at the cells record on the bench` when the record
-cannot be read at all.
+would read the same records. The wells named are the ones whose frames the cells stage counted
+(the wells clicked, when its record counts none or cannot be read). `no object was found on the
+... frames of B2 and B3, so no ... field can be chosen: start a new plate, after checking on the
+bench that the wells hold cells and that the map is in focus` is said when the cells stage counted
+no object in any well, followed by `; 3 of the plate's 8 ... frames were not read: the autofocus
+was not locked on them` (`1 of the plate's 8 ... frames was not read: ... on it` for one) when some
+of the map's frames were taken unlocked; `no ... field was chosen on this plate (7 objects on the
+... frames of B2 and B3): start a new plate, and an expert chooses the fields from this plate's
+run document on the bench; route said: ...` when it counted some and the selector kept none; and
+`the objects found on this plate cannot be read: start a new plate, and an expert looks at the
+cells record on the bench` when the record cannot be read at all. A choice of the fields that
+failed for any other reason (a calibration or a pixel size that cannot be read, a selector that
+raises) is not the plate's: it ends with the reason, then `the map is kept: on this tool, ask an
+expert to look at this on the bench, then press Try again`, and the plate stays.
 
 ## At a stand that forgets where the plate is
 
