@@ -48,6 +48,7 @@ __all__ = [
     "RecipeEnd",
     "RecipeFacts",
     "Run",
+    "RunFailure",
     "Step",
     "StepTime",
     "TimelineSummary",
@@ -77,6 +78,11 @@ CHOICE_ASK: Final = "choice"
 
 ObjectiveRole = Literal["register", "map", "scan"]
 RecipeEnd = Literal["done", "failed", "stopped", "refused"]
+#: What kind of failure ended a run whose words ``Run.failed_words`` writes (m5 §30.14 D111):
+#: ``plugin-refusal``, the plugin's own, whose sentence ends with what to do; ``no-field``,
+#: ``route`` found no stop at all (``NoFieldError``). Everything else is ``None``, which says
+#: nothing of the cause: unknown beats guessed.
+RunFailure: TypeAlias = Literal["plugin-refusal", "no-field"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +154,11 @@ class RecipeFacts:
     #: with these facts): no absolute Z is sent then, so no stack can be taken (timelapse §4.9
     #: D84). ``False`` with no stand and on a stand that declares no frame.
     z_in_doubt: bool = False
+    #: What kind of failure ended the run that ``Run.failed_words`` words (m5 §30.14 D111):
+    #: the session sets it on the facts it reads after a run that ended ``failed``, from the
+    #: exception that ended **that** run, and never from an earlier press's. ``None`` for any
+    #: other facts, and for a failure of another kind (a stand's fault, a record not written).
+    run_failure: RunFailure | None = None
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
@@ -306,7 +317,10 @@ class Run:
     The action's own ``ended`` event keeps the plugin's words, so the timeline still holds what
     the plugin said; only the step's ``ended`` event and the strip carry the recipe's. It is not
     applied to a run that ended ``stopped`` or ``refused``, nor to one that ended asking
-    (``asks``): those say what they say. ``None`` keeps the plugin's words for both.
+    (``asks``): those say what they say. ``None`` keeps the plugin's words for both. The hook
+    is given the sentence and never reads it: what ended the run is ``facts.run_failure``
+    (D111), which is why a halt, a folder that cannot be made and the plugin's own refusal are
+    worded apart.
 
     ``proposes_marks`` (timelapse §4.4 D47): the run's result is a list of objects that the
     session writes as the document's marks, unticked, when it ends ``done`` in a real run

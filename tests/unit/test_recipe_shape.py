@@ -135,9 +135,10 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     # m5 §28.12.3: version 5's two facts with defaults follow them; m3 §34 D9: version 6's
     # three after those; m5 §28.13 D86: the autofocus's continuous way, after its lock;
     # m3 §35 D9: the stand's layout; timelapse §4.5 D57: whether its XY restarts;
-    # timelapse §4.9 D84: whether the frame of its Z is in doubt, last;
-    # m5 §28.13.5: a lock held at the offset's floor, after the autofocus's continuous way.
-    assert names[-12:] == [
+    # timelapse §4.9 D84: whether the frame of its Z is in doubt;
+    # m5 §28.13.5: a lock held at the offset's floor, after the autofocus's continuous way;
+    # m5 §30.14 D111: what kind of failure ended the run a hook words, last.
+    assert names[-13:] == [
         "autofocus_locked",
         "autofocus_can_engage",
         "autofocus_at_floor",
@@ -150,8 +151,11 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
         "mirrored",
         "xy_restarts",
         "z_in_doubt",
+        "run_failure",
     ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
+    # Facts read for anything but a failed run say nothing of a failure.
+    assert defaults["run_failure"] is None
     # A stand that does not say, or a recipe built before it, places the estimate as useq does.
     assert defaults["mirrored"] is False
     assert defaults["xy_restarts"] is False

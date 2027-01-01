@@ -87,6 +87,7 @@ from smc.hardware.profile import Profile, SafetySection
 from smc.hardware.roles import Role
 from smc.hardware.safety import Safety
 from smc.plugins import (
+    NoFieldError,
     ParamsError,
     PluginEntry,
     PluginError,
@@ -161,6 +162,7 @@ from smc.recipes import (
     RecipeEnd,
     RecipeFacts,
     Run,
+    RunFailure,
     Step,
     Turn,
     action_name,
@@ -692,7 +694,9 @@ class _Ended(NamedTuple):
     one line of a ``stopped`` or ``failed`` end **without the tool's title**, for the
     Plate row that a *Go to* was sent from (m5 §17.12 D20). ``assumed`` are the card's
     ``assumed`` lines of a record that ended ``done``, ``()`` for any other end: a chain
-    copies them into its ``ChainEnd`` (m5 §17.12.11 D32).
+    copies them into its ``ChainEnd`` (m5 §17.12.11 D32). ``failure`` is the kind of the
+    exception that ended a ``failed`` run, for a recipe's words (m5 §30.14 D111): ``None``
+    for any other end.
     """
 
     outcome: str
@@ -700,6 +704,22 @@ class _Ended(NamedTuple):
     stopped_by_stop: bool = False
     detail: str = ""
     assumed: tuple[str, ...] = ()
+    failure: RunFailure | None = None
+
+
+def _run_failure(error: BaseException) -> RunFailure | None:
+    """What kind of failure ``error`` is, for the facts a recipe's words read (m5 §30.14 D111).
+
+    ``NoFieldError`` first, since it is a ``PluginRunError`` too. Anything that is no refusal of
+    the plugin's own (a halt, a camera or turret exception, an error in the code, a record
+    that could not be written) says nothing: unknown beats guessed. Only the type is read, so
+    nothing of the exception is kept (FM-98).
+    """
+    if isinstance(error, NoFieldError):
+        return "no-field"
+    if isinstance(error, PluginRunError):
+        return "plugin-refusal"
+    return None
 
 
 def _judged(
@@ -4212,7 +4232,12 @@ class StandSession:
                 stopped_by_stop=True,
                 detail="Stopped by STOP.",
             )
-        return _Ended(f"{title} failed: {line}", "failed", detail=line)
+        return _Ended(
+            f"{title} failed: {line}",
+            "failed",
+            detail=line,
+            failure=_run_failure(error),
+        )
 
     def lacks(self, capability: type) -> str | None:
         """Why the stand cannot offer ``capability``, or ``None``: the one text of a disabled control.
@@ -7706,9 +7731,15 @@ class StandSession:
             pressed = redo and isinstance(action, Run)
             run_extra = extra if pressed else ()
             redo, extra = False, ()
+            before = self._last_ended
             how, outcome = self._recipe_action(
                 step, action, facts, timeline, loaded, event, extra=run_extra
             )
+            # The kind of failure of *this* action's run, for the recipe's words (m5 §30.14
+            # D111): an action that ran nothing (a folder not made) leaves the end of an earlier
+            # press in ``_last_ended``, which is not its own.
+            last = self._last_ended
+            failure = None if last is None or last is before else last.failure
             outcome = f"{head}{outcome}"
             timeline = self._recipe_event(
                 recipe, "ended", step.key, name, how=how, text=outcome
@@ -7745,7 +7776,7 @@ class StandSession:
                 # recipe's words (m5 §30.14 D72); the action's own event, written above, keeps
                 # the plugin's.
                 if how == "failed" and isinstance(action, Run):
-                    outcome = self._failed_run_words(action, outcome)
+                    outcome = self._failed_run_words(action, outcome, failure)
                 return self._recipe_stopped(recipe, at, how, outcome)
 
     def _withdraw_the_plate(self, doc: RunDocument, why: str) -> None:
@@ -7882,13 +7913,16 @@ class StandSession:
                 recipe.needs, drive.recipe_stand_side(self._profile, microscope)
             )
 
-    def _failed_run_words(self, action: Run, words: str) -> str:
+    def _failed_run_words(
+        self, action: Run, words: str, failure: RunFailure | None
+    ) -> str:
         """The step's words for a ``Run`` that ended ``failed``: the recipe's ``failed_words`` on facts read after the run, else the plugin's (m5 §30.14 D72).
 
         The facts are read again because the run wrote its record: the words may depend on
-        what it left (the objects a route chose among, FM-125). A document that cannot be read
-        any more, or a hook that raises, leaves the plugin's words: the step must still end,
-        and what the plugin said is true (FM-98).
+        what it left (the objects a route chose among, FM-125). They carry ``failure``, the
+        kind of what ended this run (D111), so that the hook need not read the sentence. A
+        document that cannot be read any more, or a hook that raises, leaves the plugin's
+        words: the step must still end, and what the plugin said is true (FM-98).
         """
         if action.failed_words is None:
             return words
@@ -7896,7 +7930,7 @@ class StandSession:
         if isinstance(again, str):
             return words
         try:
-            return action.failed_words(again, words)
+            return action.failed_words(replace(again, run_failure=failure), words)
         except Exception:
             log.exception("failed_words of %s", action.plugin)
             return words
