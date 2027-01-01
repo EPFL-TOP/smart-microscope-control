@@ -57,7 +57,8 @@
   the time left from the stand's last finished run, and the operator's turn heard, fixed by #1143's plan (§40, 2026-12-24);
   the cell model's classes on the editor's 40x frame, a proposal the user corrects, fixed by #1075's plan (§41, 2026-12-24);
   the user's corrections saved as labels beside the run document, fixed by #1076's plan (§42, 2026-12-27);
-  the journal of the actions, fixed by #1077's plan (§44, 2026-12-31).
+  the journal of the actions, fixed by #1077's plan (§44, 2026-12-31); the second newcomer's walk, on the rough stands, and the
+  seven fixes built first, fixed by #1204's plan (§45, 2027-01-01).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -11969,6 +11970,7 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
   handler reads the state again on the server before it acts (FM-169). A closed stand in the middle of the
   recipe (a restart) is opened by `page.connect()` and answers nothing; no screen draws an activity's
   outcome, so the view says how a Connect that failed ended on the warning line, line for line (#1177).
+  *Amended by §45 D5 (#1204): while the stand is being opened the screen is `going`.*
 - **D6. The tool ends Live for the operator.** A press on `focus` while Live goes calls `page.live(False)`,
   shows `Ending Live, then going on`, and the view runs the recipe at the first tick at which
   `status().running` is `None`, once (a second press while it waits does nothing more). *Amended by #1090
@@ -12263,6 +12265,7 @@ stage's `Velocity` at 100000 as `tests/test_tool_demo.py` has it, unless said.
   page's first selected well; with none, the whole plate. During a scan's fields this is the field's well
   (30.8.1); during the scan's check of the plate and the registration's walls it is the well they image, which
   is what the stand does. The whole plate shows the cross with its label (`over B3`): which well that is.
+  *Amended by §45 D6 (#1204): at `find-plate` the zoom frames the first well clicked.*
 - **D19. No axes on the tool's maps.** `PlateMap(..., axes_visible=False)` hides both axes and both grids;
   the bench's default `True` keeps its own. The tool's three maps pass it. The image already shows none.
 - **D20. The focus by eye (#885).** The tool's `ImageView` offers *Enlarge* (`enlargeable=True`); the Z row
@@ -14218,6 +14221,7 @@ showed a counter and a still stage.
   the bench link) and the done screen's column get D98's stopped and done border and tint, nothing else changes in them:
   the words are the recipe's, the button is *Try again* or none. A `halted` stand on any other screen is the chip's
   `smc stopped` and nothing more: the strip says `HALTED` and the *Resume* button is where it is.
+  *Amended by §45 D4 (#1204): on the ended screen, a card says to press Resume, then Try again.*
 - **D106. The focus hint is said where the Z buttons are the way to focus.** `FOCUS_HINT` is drawn at `focus-map`,
   `focus-scan` and the version 6 question of a left-out well (the questions whose card says to focus with Live and the Z
   buttons), and not at a `well-plane <well>` question, where the autofocus is locked and the card says to turn the knob
@@ -17107,6 +17111,7 @@ All on `main` `c10a5f5`, in the worktree's `.venv` (Panel 1.12.0, Bokeh 3.10.2),
      When the stand lacks nothing for another recipe (`StandSession.recipe_lacks`) and nothing is stamped, `instead` is that
      recipe's title, and the card's closing step reads `Choose "<instead>" in the Recipe list`. The card still has no button.
      The red outcome line of the refused press is not drawn while the lacks card is drawn: the card says the same.
+     *Amended by §45 D1 (#1204): the tool opens on the recipe that can run, when the profile lets exactly one.*
   6. **F11, no repository path in an operator's line.** `BAND_IN_USE_MEASURED` becomes `In use: {band:g} um, measured on the
      Ti2-E's 10x frames of 2026-11-24`.
   7. **F12, the strip in the operator's face.** `plate_page.status_line(status, *, position: bool = True)`. With `position=False`
@@ -17154,7 +17159,8 @@ None)` keeps `str(exc)` as the line. `plate_page.status_line` gains `position`. 
   No evidence image at a question (#1145).
 - No new colour, no font, no Panel theme or template, and no change of the bench.
 - No change of a question's words (D101): only the editor's own card is new.
-- No auto-choice of a recipe: the lacks card names the recipe to choose, and the operator chooses it.
+- No auto-choice of a recipe: the lacks card names the recipe to choose, and the operator chooses it. *Amended by §45 D1
+  (#1204): the first choice, when the page is made, is the one recipe that can run.*
 
 **Not verified (for the owner, at the rehearsal of #1071)**: the owner walks both recipes on the rough stands and signs each
 screen off or names what is wrong (#1072's seventh criterion); and the rail and the strip read on the stand's own browser at
@@ -18007,3 +18013,182 @@ def journal_wanted(
 - No mouse, key, zoom, scroll or idle time, and no name.
 - No collector (#1052), and no page of what was said (#639).
 - A tool run from a console (`smc run`) is not in the journal.
+
+## 45. The second newcomer's walk: the two rough stands, and the seven fixes built first (#1204)
+
+Fixed by #1204's plan (design session, 2027-01-01). The first walk (§38) read photographs of the two clean demo stands. This one
+was made on the two rough stands, each recipe from its first screen as far as the stand lets it go, pressing what a newcomer
+would press, STOP and a wrong well included. It found 29 things. Seven of them stop or mislead a newcomer and can be built now
+(D1 to D7). The others are issues, or the owner decides (§45.2). **Merging this section decides it.** Read first D1 (the recipe the
+Zeiss opens on, which changes §38 D3.5) and D4 (the card after a STOP).
+
+### 45.1 The walk, and what was measured (2027-01-01, planning #1204)
+
+On `main` `7e07511c`, macOS, Python 3.13, Panel 1.12.0, Bokeh 3.10.2, Chromium through Playwright 1.66.1. Each stand was served by
+`scripts/dev/walk_stand.py <stand>` and its page driven by a script, one press at a time, with a photograph and the page's texts
+after each, at 1280 x 620 and 1280 x 800. It was not a person: the times below are a lower bound for somebody who reads.
+
+- **`plate-to-nis` on `demo-sample-rough`, two wells, to the saved list: 7.0 min**, 5 questions answered (`recipe_times.py`).
+  The operator's part is about 3.1 min, smc's about 2.2 min, and getting over two failures 1.7 min (a STOP 0.2, the 40x focus of F17
+  1.5). That is 3.5 min a well, against ADR-0012's 20.
+- **`plate-to-timelapse` on `demo-zeiss-rough`** has no end: the frame of Z is in doubt there, so *Chosen: go on* is refused by design
+  (timelapse §4.9). With the wrong well shown first, 1.3 min went to the refused registration. The second plate took 2.4 min
+  to the marks screen, of which the operator 1.4 and a STOP 0.3.
+- **`/ui-check`**: `demo-sample-rough` 49 of 51 states, `demo-zeiss-rough` 29 of 51, 0 server error lines and 0 browser errors on
+  both. Every page is 1280 px wide in its 1280 px window.
+- **D1 to D7 were tried on a prototype that is not committed.** `ruff` and `mypy` pass. 3839 tests of the tool, the recipes and the plate
+  page ran: three fail because of it, each of which pins words or a state that D5 or D6 changes (§45.5). The Zeiss was walked again on it, and
+  `/ui-check --stand demo-zeiss-rough` read 29 of 51 again, with no fact that went from `yes` to `no`.
+
+What was read and found clear: the request cards, the focus screen, the time left on a second plate (`about 3 min left (last run: 2
+wells)`), the 40x editor, the shift's view, the place-lost screen, and STOP itself, answered in 0.3 to 0.6 s.
+
+### 45.2 The findings
+
+The stand is `T` for `demo-sample-rough` (the Ti2-E's) or `Z` for `demo-zeiss-rough`. A name in code type is the `/ui-check` state that
+shows the finding. *Walk* means that no state shows it, and the walk's own photographs did. They are not committed:
+`walk_stand.py` and the presses named make them again.
+
+| # | Screen | What a newcomer reads, and what is wrong | Seen in | What is done |
+|---|---|---|---|---|
+| F1 | First screen (Z) | `From the plate to the NIS list cannot run on this stand`. The tool opens on the one recipe that this stand cannot run. The real Zeiss's profile does the same | `tool-lacks` | **Fixed here**, D1 |
+| F2 | Any question whose answer was refused (T, Z) | The rail falls from `Step 14 of 15: The objects to image` to `Step 1 of 15`, and stays there through a lock, a disconnect and a reconnection | `tool-lapse-end` on Z | **Fixed here**, D2 |
+| F3 | The wells' scan after STOP, *Resume*, *Try again* (Z) | In red: `the well view failed: RecursionError (see the server's log)` | Walk; new state `tool-halted` | **Fixed here**, D3 |
+| F4 | The ended screen after a STOP (T, Z) | `This step did not finish.` over a disabled *Try again*. The way on, *Resume*, is only in a parenthesis of a technical paragraph | Walk; `tool-halted` | **Fixed here**, D4 |
+| F5 | The same (Z) | 25 of 328 fields were taken, then *Try again* says `0 of 328`. Nothing says that a scan keeps whole wells only | Walk; `tool-halted` | **Fixed here**, D4 |
+| F6 | *Connect the stand* in the middle of a recipe (Z) | 60 s of `smc is waiting for you`, `Connect the stand to begin`, with a disabled button, while the stand is being opened | Walk | **Fixed here**, D5 |
+| F7 | A failed *Connect* (Z) | Eleven red lines, a core error and a PowerShell script, push the page down by 206 px | Walk | #1269 |
+| F8 | The registration refused after a wrong well (Z) | The question to ask oneself comes last (`...; the well you brought under the objective must be B2`), and the way out, *Start a new plate*, is not in the words. *Try again* fails the same way | Walk | **Fixed here**, D6 |
+| F9 | *Bring B2 under the objective*, second plate (Z) | The large map shows B1, the well of the last plate's place | Walk | **Fixed here**, D6 |
+| F10 | The marks (Z, T) | The mosaic's title says `click a field to open its frame`, and the card says that a click adds an object | `tool-marks` | **Fixed here**, D7 |
+| F11 | The marks (Z) | A click on a circle removes the object and its tick, with no way back. *Drive* goes off after one drive, so the next click meant as a drive removed one | Walk | **The owner decides**, #1271 |
+| F12 | The marks (Z) | Object, mark, circle and card are one thing. `K keep` stands for a tick, and a click answers with coordinates | `tool-mark-keys` | #1269 |
+| F13 | The focus questions (T, Z) | `Find the cells with Live and the Z buttons`, on a field with no cell, with no way to move on the page | Walk | **The owner decides**, #1271 |
+| F14 | The focus question (T) | `autofocus did not lock; it is off` names no next press | `tool-lock-refused` | #1269 |
+| F15 | The focus question (T) | A lock that came is said only in the small grey strip | Walk | #1269 |
+| F16 | *In focus: go on* with Live on (T, Z) | Nothing changes for 1.9 s (T) and 2.6 s (Z): a newcomer presses again | Walk | #1270 |
+| F17 | The 40x focus (T) | A few µm off, the camera's check fails with `its peaks stand 1.0 and 1.0 times the next`, and *ask an expert*. *Try again* fails the same way, and the screen has no Live and no Z buttons. Only the bench gets out | Walk | #1268, **p1** |
+| F18 | The plane's and the 40x's questions (T) | The frame smc judged is not shown | `tool-ask-plane`, `tool-well-mosaic` | #1145 |
+| F19 | The scan going (T, Z) | `no scale bar: pixel size unknown`, where Live has a bar at the same objective | `tool-going-scan` | #1269 |
+| F20 | Every frame (T, Z) | `1200x1200 uint16, exposure 10 ms, min 2849, max 3155` | `tool-going-scan` | #1269 |
+| F21 | The plate screen at 620 px (T, Z) | Rows F to H of the 96 wells, and C and D of the 24 with the six-step card, are under the fold of the map to click | `tool-lapse-plate` on Z | **The owner decides**, #1271 |
+| F22 | The choice, the editor, the done screen (T) | They start on B3, before B2 | `tool-choice` | #1269 |
+| F23 | The editor at 620 px (T) | An overlap line of two lines pushes the arrows' step out of the window | Walk | #1221 |
+| F24 | The done screen (T) | Nothing says what the list holds, nor how to load it in NIS-Elements | Walk | #1269 |
+| F25 | Every going screen (T, Z) | `plate-walls…`, `scan…`, `cells…` | `tool-going-scan` | #1269 |
+| F26 | Every screen (T, Z) | The strip's sentence on a refused STOP takes three of its lines | every `tool-*` state | #1269 |
+| F27 | The plate screen's card (Z) | `Close smc and start it again`, with no word of how | `tool-lapse-plate` | #1269 |
+| F28 | The first focus question of the second plate (T) | *Lock the autofocus* is refused in about 640 characters, with a class name: the offset is the stand's own again. The tool has no way on | Walk | #839 |
+| F29 | The plate screen of a second plate (Z) | The stage's cross is drawn from the place of the plate just left | Walk | #1269 |
+
+The two notes on #1204 are in the table: the recipe the Zeiss opens on is F1, and the 40x focus is F17. What the owner's own walk
+with a person finds comes as a comment on #1204. It is not waited for.
+
+### 45.3 Decisions
+
+- **D1. The tool opens on the recipe that can run, when exactly one can.** When the profile's `[recipe] default` names no recipe, the
+  page's first choice is the one recipe of `RECIPES` for which `StandSession.recipe_lacks` is empty **when the page is made**, if
+  there is exactly one. With none, or with more than one, it is the first of `RECIPES`, as today. A `default` in the profile still wins,
+  also over what the stand lacks: an expert wrote it. The *Recipe* list still offers both, and choosing the other one draws the
+  lacks card as today. Nothing is chosen again later: a lack that only the open stand shows (`demo-zeiss`'s autofocus) is said by the
+  card after *Connect*, as before. Computed from the profiles: `zeiss-observer7` and `demo-zeiss-rough` open on *From the plate to a
+  tracked time-lapse*, and every other profile opens as today. *Amends §38 D3.5 and §38.5, and timelapse §4.2 D34.*
+- **D2. A refused answer keeps the rail where the recipe stands.** `_publish_recipe` writes step 1 and no title for an outcome that comes
+  before the worker has set its step, which is every refusal of a press. The line now carries, in this order: the worker's own step;
+  else the step the run document stands at (`next_position`, kept in the new `_RecipeAt.stands`); else the last line's, when it is
+  of the same recipe; else the first. The title is the worker's, else the last line's when it is of the same recipe and the same step,
+  else empty (a process started again in the middle of a recipe: `Step 14 of 15`). `RecipeLine.text` does not change: the
+  refusal is still said without `Step k of n`. *This is item 7 of #1260.*
+- **D3. An empty select is written and never triggered.** `_set_options` triggers `options` only where Param would take the new value for
+  no change: the same pairs as before, and at least one. Measured with the select in a Bokeh document: today empty to empty and two
+  wells to none both end in `RecursionError`, and with this rule neither does, while a new order of the same wells still reaches
+  the browser (FM-384).
+- **D4. After a STOP, the ended screen says what to press.** While the stand is halted, the `ended` screen with a button draws a request
+  card above it, by `_StatePanel.show_card`:
+  - headline: `STOP was pressed`;
+  - step: `Press Resume (top right)`;
+  - closing step: `Press "Try again"`, from the state's own label (FM-155);
+  - why: `Why: Try again does this step again. A scan keeps the wells it finished, and takes again the one it was in.`
+
+  The line `This step did not finish.` is not drawn with the card. After *Resume* the card goes, the line comes back, and the button is
+  enabled, as today. The chip stays `smc stopped`. The lacks' and the lost place's screens do not change. A halt at a question (the
+  screens `focus`, `marks`, `choice`) does not either: its card is the question. *Amends §30.15 D105.*
+- **D5. A stand that is being opened reads as work.** `tool_state` is `going` while the activity is `connect`, as it is for `Run the
+  recipe`, so the chip says `smc is working` and no button is drawn. The working panel's headline is `Connecting to the stand…`, and its
+  words are the time since this view first saw the activity. They are not the time since the timeline's last stamp, which is a
+  question's here (the prototype read `0:29 so far` one second after the press). When it ends, the screen is the question's again. A
+  failure is said as today (§30.2 D5). The screens' widgets are hidden for that time, as during any step. *Amends §30.2 D5.*
+- **D6. A wrong well: the question first, and the map on the well asked for.** `SHOWN_WELL` becomes `is the well you brought under the
+  objective {well}? If not, press Start a new plate and show it again; if it is: {words}`, which opens as `EDGE_MISSED` does. At
+  `find-plate` the zoom frames the first well clicked, whatever well the stage was last seen in. *Amends timelapse §4.5 D59
+  and §30.8 D18.*
+- **D7. The mosaic's title on the marks screen says what a click does there**: `click to add an object, click a circle to remove it`, in
+  place of `click a field to open its frame`. The going and focus screens keep theirs. The picture is drawn again when the screen
+  changes, because its title does.
+
+### 45.4 Interface
+
+```python
+# smc/ui/controller.py
+def _first_recipe(
+    default: str | None, can_run: Sequence[Recipe] = ()
+) -> tuple[Recipe, str]: ...
+
+
+# smc/ui/session.py
+@dataclass(slots=True)
+class _RecipeAt:
+    step: int | None = None
+    #: The step the run document stands at, before the worker sets ``step`` (D2).
+    stands: int | None = None
+    ...
+
+
+# smc/ui/tool.py
+CONNECT_ACTIVITY: Final = "connect"
+CONNECTING: Final = "Connecting to the stand\N{HORIZONTAL ELLIPSIS}"
+HALTED_HEADLINE: Final = "STOP was pressed"
+HALTED_STEP: Final = "Press Resume (top right)"
+HALTED_WHY: Final = (
+    "Try again does this step again. A scan keeps the wells it finished, and takes again "
+    "the one it was in."
+)
+
+
+def halted_card(state: ToolState) -> RequestCard: ...
+
+
+# smc/ui/tool_page.py
+MOSAIC_MARK_HINT = "click to add an object, click a circle to remove it"
+
+
+def _mosaic_title(picture: WellPicture, *, marks: bool = False) -> str: ...
+```
+
+`ToolView` gains `_connecting_since: datetime | None` (D5) and `_mosaic_marking: bool` (D7). `_mosaic_drawn` keeps its four parts, which two
+tests read. `StandSession`, `PlatePage`, the recipes' steps and their versions, and every file a run writes are unchanged.
+
+### 45.5 Tests and `/ui-check`
+
+- **Three tests change**, and only these on the prototype: `test_another_activity_disables_the_button_with_its_name` (its `connect` case is
+  D5's), `test_a_failed_registration_names_the_well_to_check_only_where_xy_restarts` and
+  `test_the_missed_edge_names_the_well_of_the_question` (D6's words).
+- **`/ui-check` gains one state, `tool-halted`** (D3, D4), in `TOOL_LAPSE_STATES` between `tool-lapse-going` and `tool-marks`, so that all four
+  stands with a sample reach it: STOP during the wells' scan, the ended screen with its card photographed, then *Resume* and *Try
+  again*, and the walk goes on. It reads `halted card:` (the card's lines), and after the photograph `after try again:` (the chip, the
+  scan's count) and `warning line:`, which must be empty. `tool-marks` goes on from it. There are then 52 states.
+- **Seen in the states there are**: on `demo-zeiss-rough`, `tool-closed` reads `rail: From the plate to a tracked time-lapse: 15 steps` (D1).
+  `tool-lacks` is still reached there, because `tool-recipe` chooses the first recipe again before it. `tool-lapse-end` reads `rail: Step
+  14 of 15: The objects to image` (D2), and `tool-marks` has the new title (D7).
+- **D5 and D6 have no state.** A connection lasts 0.4 s on these stands, and the Zeiss's hung login comes at the second one and lasts
+  60 s. A wrong well costs a second registration. Both are proved by tests, and photographed once with `walk_stand.py` for the PR.
+
+### 45.6 What this does not do
+
+- It does not build the findings marked with an issue or with the owner's decision.
+- It does not ask for the 40x focus again (#1268), and it does not change what a second plate's lock needs (#839).
+- It changes no question's words, no recipe's steps, nothing of the bench.
+
+**Not verified**: nothing at a stand. A person's times and what a person does not understand: the owner's walk (#1072's last
+criterion, #1042's fifth), whose findings come on #1204. What keeps the first *Connect* of a fresh process silent for 8.3 s
+(#1270) was not looked up.
