@@ -394,6 +394,22 @@ def test_a_plugins_own_refusal_of_the_calibration_gets_the_bench_advice(
     assert step.text == CHECK_ON_THE_BENCH.format(words=action.text)
 
 
+def test_the_same_refusal_pressed_again_still_gets_the_bench_advice(
+    session: StandSession, tmp_path: Path
+) -> None:
+    # Two identical refusals end in equal ``_Ended`` tuples: only their identity says that the
+    # second press ran something, so a comparison by value would drop the advice.
+    CalibrationProbe.raises = (PluginRunError, ("camera-calibration", PLUGIN_SAYS))
+    recipe = _calibration_recipe()
+    _run(session, tmp_path, recipe)
+
+    second = _run(session, tmp_path, recipe)
+
+    action = _latest(second, action="camera-calibration")
+    step = _latest(second, action=None)
+    assert step.text == CHECK_ON_THE_BENCH.format(words=action.text)
+
+
 def test_a_halted_stand_keeps_the_words_that_say_resume(
     session: StandSession, tmp_path: Path
 ) -> None:

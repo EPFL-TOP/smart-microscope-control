@@ -814,10 +814,11 @@ def test_an_empty_plate_adds_nothing_of_a_scan_record_that_cannot_be_read() -> N
 
 def test_an_empty_plate_names_the_wells_the_cells_record_counts() -> None:
     # D114: B4 was clicked but no record counts it, so the line does not say it holds nothing.
+    # The wells come in the record's order (B3 first here), not sorted.
     clicked = ("B2", "B3", "B4")
-    counted = _empty_plate()
+    counted = _counted_document({"B3": {"x": 0, "y": 0}, "B2": {"x": 0, "y": 0}})
     assert fields_pairs(_facts(wells=clicked, document=counted)) == (
-        NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells="B2 and B3")
+        NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells="B3 and B2")
     )
     # A record that counts no well names the clicked ones.
     assert fields_pairs(_facts(wells=clicked, document=_counted_document({}))) == (
