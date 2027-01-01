@@ -140,20 +140,25 @@ def test_the_colibri_starts_on_an_led_and_lights_for_a_snap(
 def test_demo_zeiss_has_the_zeiss_cfgs_channels(
     demo_zeiss_microscope: Microscope,
 ) -> None:
-    # timelapse §4.10 D93: the Zeiss's two presets, their keys in their order, with FakeMTB's
-    # labels as the values. The synthetic plate reads no channel: both show the same picture.
-    zeiss: dict[str, list[tuple[str, str]]] = {}
+    # timelapse §4.10 D93: the Zeiss's two presets, their keys in their order, with the same
+    # values for what lights them (the shutter, the Colibri's LED and its intensity) and
+    # FakeMTB's labels for the turrets. The synthetic plate reads no channel: both show the
+    # same picture.
+    zeiss: dict[str, list[tuple[str, str, str]]] = {}
     for line in ZEISS_CFG.read_text(encoding="utf-8").splitlines():
         if line.startswith("#py ConfigGroup,Channel,"):
-            _, _, preset, device, prop, _ = line.split(",")
-            zeiss.setdefault(preset, []).append((device, prop))
+            _, _, preset, device, prop, value = line.split(",")
+            zeiss.setdefault(preset, []).append((device, prop, value))
     assert list(zeiss) == ["BF", "GFP"]
     channels = demo_zeiss_microscope.require(Channels)
 
     assert channels.names() == list(zeiss)
-    for name, keys in zeiss.items():
+    for name, wanted in zeiss.items():
         settings = channels.preset(name).settings
-        assert [(device, prop) for device, prop, _ in settings] == keys, name
+        assert [s[:2] for s in settings] == [w[:2] for w in wanted], name
+        assert [s for s in settings if s[0] in ("Core", "Colibri")] == [
+            w for w in wanted if w[0] in ("Core", "Colibri")
+        ], name
     # The stand opens on none of them, and reads back what is selected.
     assert channels.current() is None
     for name in ("GFP", "BF"):
