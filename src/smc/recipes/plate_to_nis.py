@@ -106,6 +106,12 @@ or where no field was chosen, names its wells and says to start a new plate (``N
 and how many of its frames were not read when only some were (``NO_FRAME``,
 ``UNLOCKED_SHARE``). A timeline of version 8 is another recipe's.
 
+Since #1024 (m5 §30.14.7) the words of the end depend on what failed (``RecipeFacts.run_failure``,
+words only, so no step and no version changes): the bench advice follows only the plugin's own
+refusal of the check, ``fields`` says to start a new plate only when ``route`` chose no field and
+otherwise keeps the plate (``ROUTE_ON_THE_BENCH``), and an empty plate names the wells that were
+counted and the frames not read.
+
 **Version 10** (#926, m5 §30.13) maps each well clicked at its own plane. Version 9 mapped every
 well under the lock the operator took in the first one, at one autofocus offset: at the Ti2-E
 the cells of two wells of one plate lay up to 13.6 µm apart under one offset, against a depth
@@ -229,7 +235,10 @@ __all__ = [
     "OFFSET_NOT_MEASURED",
     "PLANES_MISSING",
     "PLATE_TO_NIS",
+    "PLATE_UNLOCKED_SHARE",
+    "PLATE_UNLOCKED_SHARE_ONE",
     "REFOCUS_PAIRS",
+    "ROUTE_ON_THE_BENCH",
     "SELECTOR",
     "SHIFT_AGAIN",
     "SHIFT_NOT_ON_TEXTURE",
@@ -239,6 +248,7 @@ __all__ = [
     "SKIP_PLANES",
     "SKIP_SHIFT",
     "UNLOCKED_SHARE",
+    "UNLOCKED_SHARE_ONE",
     "WALL_MARGIN_UM",
     "WELLS_NAMED",
     "Z_MOVED_UNLOCKED",
@@ -374,11 +384,18 @@ PLANES_MISSING: Final = "the wells' planes were not measured: press Try again"
 SKIP_PLANES: Final = (
     "a dry run measures nothing, so the wells are mapped at {first}'s offset"
 )
-#: What a failed check of a kept calibration adds for the tool's operator (m5 §30.14 D72): the
-#: plugin's sentences end with what an expert does on the bench, and the tool has one button on
-#: its ended screen. ``{words}`` are the plugin's, kept whole.
+#: What a failed check of a kept calibration adds for the tool's operator, after the plugin's
+#: own refusal only (m5 §30.14 D72, D112): the plugin's sentences end with what an expert does
+#: on the bench, and the tool has one button on its ended screen. ``{words}`` are the plugin's,
+#: kept whole.
 CHECK_ON_THE_BENCH = (
     "{words}; on this tool, ask an expert to do that on the bench, then press Try again"
+)
+#: What a ``route`` that failed for any cause but a plate with no field adds (m5 §30.14 D113):
+#: its records are the plate's, which holds, so the map is kept and the bench is where to look.
+ROUTE_ON_THE_BENCH: Final = (
+    "{words}; the map is kept: on this tool, ask an expert to look at this on the bench, "
+    "then press Try again"
 )
 #: What the next click does after the ``map`` step's check refused (m5 §28.10 D22): the step
 #: restarts at its ``GoTo``, locks again in the first well clicked and, its scan flagged
@@ -444,14 +461,24 @@ NO_OBJECTS_FOUND: Final = (
 #: Why ``fields`` does not run: the cells stage read the map and found no object in any well (m5
 #: §30.14 D74). Nothing on the tool changes that, and *Try again* would run the same check on
 #: the same records, so the words say to start a new plate and what to check on the bench.
-#: ``{wells}`` is ``wells_named``.
+#: ``{wells}`` is ``wells_named`` of the wells the record counts; the share of the frames not
+#: read follows, when any was not (D114).
 NO_OBJECT_ON_PLATE: Final = (
     "no object was found on the {map} frames of {wells}, so no {scan} field can be chosen: "
     "start a new plate, after checking on the bench that the wells hold cells and that the "
     "map is in focus"
 )
+#: The share an empty plate's line adds (D114, FM-154): ``{k}`` of the ``scan`` record's ``{n}``
+#: frames, ``k > 0``; the singular for one.
+PLATE_UNLOCKED_SHARE: Final = (
+    "{k} of the plate's {n} {map} frames were not read: the autofocus was not locked on "
+    "them"
+)
+PLATE_UNLOCKED_SHARE_ONE: Final = (
+    "1 of the plate's {n} {map} frames was not read: the autofocus was not locked on it"
+)
 #: The ``fields`` step's words when ``route`` found objects but kept no field anywhere (m5
-#: §30.14 D74): what to do first (m5 §28.8 D13), route's own sentence last, whatever it is.
+#: §30.14 D74, D113): what to do first (m5 §28.8 D13), route's own sentence last, whatever it is.
 NO_FIELD_ON_PLATE: Final = (
     "no {scan} field was chosen on this plate ({n} objects on the {map} frames of "
     "{wells}): start a new plate, and an expert chooses the fields from this plate's run "
@@ -482,6 +509,10 @@ NO_FIELD: Final = (
 #: others. ``{k}`` of the well's ``{n}`` frames.
 UNLOCKED_SHARE: Final = (
     "{k} of its {n} {map} frames were not read: the autofocus was not locked on them"
+)
+#: The same for one frame (D114).
+UNLOCKED_SHARE_ONE: Final = (
+    "1 of its {n} {map} frames was not read: the autofocus was not locked on it"
 )
 #: What the run's end says of the list as a whole (D57): the shift not added, and no Z (D56).
 OFFSET_NOT_MEASURED: Final = (
@@ -957,13 +988,20 @@ def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
 
 
 def _check_failed(facts: RecipeFacts, words: str) -> str:
-    """The step's words when the check of a kept calibration failed: the plugin's, then what to do on the tool (m5 §30.14 D72).
+    """The step's words when the check of a kept calibration failed: after the plugin's own refusal, its words and what to do on the tool (m5 §30.14 D72, D112).
 
     Every refusal of ``from_kept`` ends with what an expert does on the bench (m3 §30.5), and
     the check runs where the stage stands: an expert who moves it to a field with cells, or
     measures the calibration there, lets *Try again* pass. A full stop that ends the plugin's
     sentence is dropped, so that the ``;`` that follows is not preceded by one.
+
+    Any other failure keeps its words as they are (``facts.run_failure`` is not
+    ``plugin-refusal``): a halt says *press Resume*, the tool's own button, and "that" would
+    point at nothing; a folder that cannot be made, a camera's exception or a record of another
+    objective say their own.
     """
+    if facts.run_failure != "plugin-refusal":
+        return words
     return CHECK_ON_THE_BENCH.format(words=words.rstrip().removesuffix("."))
 
 
@@ -1097,9 +1135,12 @@ def fields_pairs(
     if _objects_counted(found) == 0:
         # Nothing for ``route`` to choose among: its own refusal would end with *Try again*,
         # which runs it on the same record (m5 §30.14 D74). *Choose again* refuses the same.
-        return NO_OBJECT_ON_PLATE.format(
-            map=_map(facts), scan=_scan(facts), wells=wells_named(facts.wells)
+        refused = NO_OBJECT_ON_PLATE.format(
+            map=_map(facts),
+            scan=_scan(facts),
+            wells=wells_named(_wells_counted(found, facts)),
         )
+        return refused + _frames_not_read(facts)
     return (
         f"selector={SELECTOR}",
         f"objective={facts.scan_objective}",
@@ -1113,22 +1154,53 @@ def _objects_counted(found: CellsResult) -> int:
     return sum(n for counts in found.counts.values() for n in counts.values())
 
 
-def _fields_failed(facts: RecipeFacts, words: str) -> str:
-    """The ``fields`` step's words when ``route`` ended ``failed``: what to do first, route's sentence last (m5 §30.14 D74, §28.8 D13).
+def _wells_counted(found: CellsResult | None, facts: RecipeFacts) -> tuple[str, ...]:
+    """The wells a line about a plate with nothing to list names: those the ``cells`` record counts, in its order (m5 §30.14 D114).
 
-    ``route`` ends ``failed`` after objects were found chiefly when the selector kept no field
-    in any well (a plate with no object never gets here: ``fields_pairs`` refuses it). Nothing
-    on the tool changes that and *Try again* runs ``route`` on the same records, so the words
-    say to start a new plate, whatever route's own sentence is. The count is read from the
-    ``cells`` record as data (FM-125): one that cannot be read counts ``0`` and the line still
-    says what to do.
+    The wells clicked only when the record counts none or cannot be read: a well clicked
+    whose frames no record counts was not read, so saying it holds nothing would be a guess.
     """
+    counted = () if found is None else tuple(found.counts)
+    return counted or facts.wells
+
+
+def _frames_not_read(facts: RecipeFacts) -> str:
+    """What the empty plate's line adds for the map's frames that were not read (m5 §30.14 D114, FM-154).
+
+    The cells stage skips an ``unlocked`` frame, so "no object was found" is of the others: the
+    operator who lost the lock must not be sent to look for missing cells. ``""`` when every
+    frame was read, or when the ``scan`` record cannot be read (FM-125): it adds nothing.
+    """
+    scan = _result_of(facts.document, "scan", ScanResult)
+    if scan is None:
+        return ""
+    k = sum(1 for frame in scan.frames if frame.focus == "unlocked")
+    if k == 0:
+        return ""
+    share = PLATE_UNLOCKED_SHARE_ONE if k == 1 else PLATE_UNLOCKED_SHARE
+    return "; " + share.format(k=k, n=len(scan.frames), map=_map(facts))
+
+
+def _fields_failed(facts: RecipeFacts, words: str) -> str:
+    """The ``fields`` step's words when ``route`` ended ``failed`` (m5 §30.14 D74, D113, §28.8 D13).
+
+    When ``route`` chose no field (``facts.run_failure`` is ``no-field``), what to do comes
+    first and route's sentence last: nothing on the tool changes it and *Try again* runs
+    ``route`` on the same records, so the words say to start a new plate (a plate with no object
+    never gets here: ``fields_pairs`` refuses it). Any other failure is the profile's, the
+    records' or the code's: ``route`` moves nothing and reads records the plate already has, so
+    the plate and its map are good and only the bench can change the outcome
+    (``ROUTE_ON_THE_BENCH``). The count is read from the ``cells`` record as data (FM-125): one
+    that cannot be read counts ``0`` and the line still says what to do.
+    """
+    if facts.run_failure != "no-field":
+        return ROUTE_ON_THE_BENCH.format(words=words.rstrip().removesuffix("."))
     found = _result_of(facts.document, "cells", CellsResult)
     return NO_FIELD_ON_PLATE.format(
         scan=_scan(facts),
         map=_map(facts),
         n=0 if found is None else _objects_counted(found),
-        wells=wells_named(facts.wells),
+        wells=wells_named(_wells_counted(found, facts)),
         words=words,
     )
 
@@ -1200,7 +1272,8 @@ def wells_left_out(
         else:
             note = NO_FIELD.format(well=well, n=count, **names)
         if 0 < k < n:
-            note += "; " + UNLOCKED_SHARE.format(k=k, n=n, **names)
+            share = UNLOCKED_SHARE_ONE if k == 1 else UNLOCKED_SHARE
+            note += "; " + share.format(k=k, n=n, **names)
         notes.append(note)
     return tuple(notes)
 

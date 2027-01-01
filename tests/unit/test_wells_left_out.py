@@ -21,6 +21,7 @@ from smc.recipes.plate_to_nis import (
     OFFSET_NOT_MEASURED,
     SELECTOR,
     UNLOCKED_SHARE,
+    UNLOCKED_SHARE_ONE,
     done_notes,
     wells_left_out,
 )
@@ -119,6 +120,10 @@ def test_the_texts_are_d57s_word_for_word() -> None:
     )
     assert UNLOCKED_SHARE == (
         "{k} of its {n} {map} frames were not read: the autofocus was not locked on them"
+    )
+    # m5 §30.14 D114: one frame reads in the singular.
+    assert UNLOCKED_SHARE_ONE == (
+        "1 of its {n} {map} frames was not read: the autofocus was not locked on it"
     )
     assert NOT_LOCKED == (
         "{well}: the autofocus was not locked on its {map} frames, so its objects were not "
@@ -457,10 +462,9 @@ def test_the_share_names_one_frame_and_all_but_one(tmp_path: Path, which: str) -
         unlocked_count=k,
     )
     (note,) = wells_left_out(document, **NAMES)
+    share = UNLOCKED_SHARE_ONE if k == 1 else UNLOCKED_SHARE
     assert note == (
-        NO_OBJECT.format(well="A2", map=TEN)
-        + "; "
-        + UNLOCKED_SHARE.format(k=k, n=n, map=TEN)
+        NO_OBJECT.format(well="A2", map=TEN) + "; " + share.format(k=k, n=n, map=TEN)
     )
 
 

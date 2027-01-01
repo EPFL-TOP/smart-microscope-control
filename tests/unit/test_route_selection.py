@@ -38,7 +38,7 @@ from select_fields_seed import (
 )
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
-from smc.plugins import PluginRunError, Progress, run_plugin
+from smc.plugins import NoFieldError, PluginRunError, Progress, run_plugin
 from smc.plugins.geometry import Matrix2
 from smc.plugins.nis_export.format import decode
 from smc.plugins.nis_export.plugin import NisExportParams, NisExportPlugin
@@ -953,6 +953,30 @@ def test_no_stop_at_all_is_the_old_refusal_for_most_cells_and_a_selector_refusal
         "the cells stage found no doublet cell: there is nothing to route; "
         "choose other labels, or check the scan and the cells"
     )
+
+
+def test_no_stop_at_all_raises_no_field_error_and_another_refusal_does_not(
+    tmp_path: Path, offline: Microscope
+) -> None:
+    # m5 §30.14 D111: the operator's tool says *start a new plate* for a route with no stop, and
+    # only then: it reads the type, never the sentence, so each of the three sentences must come
+    # from a ``NoFieldError`` and no other refusal may.
+    _seed(tmp_path, [cell_at("A1", 0.0, 0.0, "single")], wells=("A1",))
+    SCRIPT["select"] = lambda data: []
+    SCRIPT["order"] = lambda choices, data: []
+    no_stop: tuple[dict[str, Any], ...] = (
+        {"labels": ["doublet"]},
+        {"min_cells": 5},
+        {"selector": "scripted", "orderer": "scripted-order"},
+    )
+    for params in no_stop:
+        with pytest.raises(NoFieldError):
+            _run(offline, tmp_path, **params)
+        stored = RunDocument.load(tmp_path / "run.json").stages["route"]
+        assert (stored.error or "").startswith("NoFieldError: route: "), params
+    with pytest.raises(PluginRunError) as raised:
+        _run(offline, tmp_path, labels=["ghost"])
+    assert type(raised.value) is PluginRunError
 
 
 # --------------------------------------------------------------- nis-export

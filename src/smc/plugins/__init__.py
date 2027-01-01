@@ -17,6 +17,7 @@ from smc.plugins.api import (
     StopRequested,
 )
 from smc.plugins.errors import (
+    NoFieldError,
     ParamsError,
     PluginError,
     PluginLoadError,
@@ -41,6 +42,7 @@ __all__ = [
     "GROUP",
     "NAME_PATTERN",
     "LoadFailure",
+    "NoFieldError",
     "ParamsError",
     "Plugin",
     "PluginEntry",

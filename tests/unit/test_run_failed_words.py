@@ -1,28 +1,32 @@
-"""A recipe's ``Run`` with ``failed_words`` ends its step in the recipe's words (m5 §30.14 D72).
+"""A recipe's ``Run`` with ``failed_words`` ends its step in the recipe's words (m5 §30.14 D72, D111-D113).
 
-Through the session, as *Run the recipe* runs it. A stand-in registered as ``cells`` ends the
-way the test says (it raises ``PluginRunError``, or it asks for STOP and stops on a move); the
-recipe has one step whose ``Run`` carries the hook. The plugin's sentences are written for the
-bench and the tool's operator has one button, so the step's ``ended`` event and the strip say
-what to do there, while the action's own ``ended`` event keeps the plugin's words.
+Through the session, as *Run the recipe* runs it. Stand-ins registered as ``cells`` and
+``camera-calibration`` end the way the test says (they raise, or ask for STOP and stop on a
+move); the recipe has one step whose ``Run`` carries the hook. The plugin's sentences are
+written for the bench and the tool's operator has one button, so the step's ``ended`` event and
+the strip say what to do there, while the action's own ``ended`` event keeps the plugin's words.
+The words depend on the cause of the failure, so each cause has a test with the recipe's own hook.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import shutil
+from collections.abc import Callable, Iterator
 from importlib.metadata import EntryPoint
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 
 import pytest
 
 from smc.hardware import Microscope
-from smc.hardware.errors import MotionStoppedError
+from smc.hardware.errors import MicroscopeHaltedError, MotionStoppedError
 from smc.hardware.profile import Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
-from smc.plugins.errors import PluginRunError
+from smc.plugins.errors import NoFieldError, PluginRunError
 from smc.plugins.registry import GROUP
-from smc.recipes import AskFor, Recipe, RecipeFacts, Run, Step
+from smc.plugins.slots import CameraCalibration
+from smc.recipes import PLATE_TO_NIS, AskFor, Recipe, RecipeFacts, Run, Step
+from smc.recipes.plate_to_nis import CHECK_ON_THE_BENCH, ROUTE_ON_THE_BENCH
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.testing import FakeCore
 from smc.ui.session import StandSession
@@ -43,6 +47,11 @@ class ProbeResult(PluginResult):
     pass
 
 
+#: An error a stand-in raises, as its class and arguments, so that each run raises a fresh one
+#: (a kept instance would keep the stand-in's frames, FM-98).
+Raised = tuple[type[BaseException], tuple[Any, ...]]
+
+
 class Probe:
     """A stand-in for a stage that fails, or is stopped on a move, as ``mode`` says."""
 
@@ -55,6 +64,8 @@ class Probe:
     summary = "A test stand-in that fails."
     #: ``fail`` or ``stop``: the test sets it before the recipe runs.
     mode: ClassVar[str] = "fail"
+    #: What ``fail`` raises; the plugin's own refusal when the test sets nothing.
+    raises: ClassVar[Raised | None] = None
     #: The session whose STOP the ``stop`` mode presses, set by the fixture.
     held: ClassVar[StandSession | None] = None
 
@@ -63,7 +74,41 @@ class Probe:
             assert self.held is not None
             self.held.stop()
             raise MotionStoppedError("xy_stage XY")
-        raise PluginRunError("cells", PLUGIN_SAYS)
+        kind, args = self.raises or (PluginRunError, ("cells", PLUGIN_SAYS))
+        raise kind(*args)
+
+
+class CalibrationProbe:
+    """A stand-in for ``camera-calibration``: it raises ``raises``, or returns a calibration of ``objective``."""
+
+    name = provides = "camera-calibration"
+    Params = ProbeParams
+    Result = CameraCalibration
+    requires: tuple[type, ...] = ()
+    reads: tuple[str, ...] = ()
+    reads_optional: tuple[str, ...] = ()
+    summary = "A test stand-in for the camera calibration."
+    raises: ClassVar[Raised | None] = None
+    objective: ClassVar[str | None] = None
+
+    def run(
+        self, microscope: Any, params: ProbeParams, ctx: RunContext
+    ) -> CameraCalibration:
+        if self.raises is not None:
+            kind, args = self.raises
+            raise kind(*args)
+        return CameraCalibration(
+            objective=self.objective,
+            image_shape_px=(384, 512),
+            matrix_um_per_px=((0.5, 0.0), (0.0, -0.5)),
+            pixel_size_um=0.5,
+            rotation_deg=0.0,
+            mirrored=True,
+            residual_um=0.01,
+            response=0.97,
+            return_error_um=None,
+            step_um=48.0,
+        )
 
 
 class Hook:
@@ -115,15 +160,70 @@ def session(tmp_path: Path) -> Iterator[StandSession]:
     held = StandSession(
         stand,
         tmp_path / "run.json",
-        entry_points=[EntryPoint(name="cells", value=f"{__name__}:Probe", group=GROUP)],
+        entry_points=[
+            EntryPoint(name="cells", value=f"{__name__}:Probe", group=GROUP),
+            EntryPoint(
+                name="camera-calibration",
+                value=f"{__name__}:CalibrationProbe",
+                group=GROUP,
+            ),
+        ],
     )
     Probe.mode = "fail"
+    Probe.raises = None
     Probe.held = held
+    CalibrationProbe.raises = None
+    CalibrationProbe.objective = None
     try:
         yield held
     finally:
         Probe.held = None
+        Probe.raises = None
+        CalibrationProbe.raises = None
         held.close()
+
+
+def _recipes_words(step_key: str) -> Callable[[RecipeFacts, str], str]:
+    """The hook of ``plate-to-nis``'s own step ``step_key``: what the stand's words are."""
+    (step,) = (s for s in PLATE_TO_NIS.steps if s.key == step_key)
+    (run,) = (a for a in step.actions if isinstance(a, Run))
+    assert run.failed_words is not None
+    return run.failed_words
+
+
+def _one_run(
+    plugin: str, step_key: str, into: Literal["run-doc", "objective-doc"] = "run-doc"
+) -> Recipe:
+    """A recipe of one step that runs ``plugin`` with the words of ``plate-to-nis``'s ``step_key``."""
+    return Recipe(
+        name="failed-words",
+        version=1,
+        title="The failed words",
+        steps=(
+            Step(
+                "check",
+                lambda f: "The check",
+                (Run(plugin, into=into, failed_words=_recipes_words(step_key)),),
+                lambda f: None,
+            ),
+        ),
+    )
+
+
+def _calibration_recipe(
+    into: Literal["run-doc", "objective-doc"] = "run-doc",
+) -> Recipe:
+    return _one_run("camera-calibration", "calibrate-scan", into)
+
+
+def _route_recipe() -> Recipe:
+    # ``fields`` runs ``route``; the ``cells`` stand-in wears its words.
+    return _one_run("cells", "fields")
+
+
+def _latest(events: list[RecipeEvent], *, action: str | None) -> RecipeEvent:
+    """The latest ``ended`` event of ``action`` (``None``: the step's own)."""
+    return [e for e in events if e.kind == "ended" and e.action == action][-1]
 
 
 def _run(session: StandSession, tmp_path: Path, recipe: Recipe) -> list[RecipeEvent]:
@@ -273,3 +373,151 @@ def test_a_hook_that_is_given_no_facts_keeps_the_plugins_words(
     step = _ended(events, action=None)
     assert hook.calls == []
     assert step.text == action.text
+
+
+# -------------------------------------- one test per cause, with the recipe's own hooks
+# m5 §30.14 D111-D113 (#1024): the words depend on what ended the run, read from the facts'
+# ``run_failure``, never from the sentence.
+
+
+def test_a_plugins_own_refusal_of_the_calibration_gets_the_bench_advice(
+    session: StandSession, tmp_path: Path
+) -> None:
+    CalibrationProbe.raises = (PluginRunError, ("camera-calibration", PLUGIN_SAYS))
+
+    events = _run(session, tmp_path, _calibration_recipe())
+
+    action = _ended(events, action="camera-calibration")
+    step = _ended(events, action=None)
+    assert step.how == "failed"
+    assert PLUGIN_SAYS in action.text
+    assert step.text == CHECK_ON_THE_BENCH.format(words=action.text)
+
+
+def test_the_same_refusal_pressed_again_still_gets_the_bench_advice(
+    session: StandSession, tmp_path: Path
+) -> None:
+    # Two identical refusals end in equal ``_Ended`` tuples: only their identity says that the
+    # second press ran something, so a comparison by value would drop the advice.
+    CalibrationProbe.raises = (PluginRunError, ("camera-calibration", PLUGIN_SAYS))
+    recipe = _calibration_recipe()
+    _run(session, tmp_path, recipe)
+
+    second = _run(session, tmp_path, recipe)
+
+    action = _latest(second, action="camera-calibration")
+    step = _latest(second, action=None)
+    assert step.text == CHECK_ON_THE_BENCH.format(words=action.text)
+
+
+def test_a_halted_stand_keeps_the_words_that_say_resume(
+    session: StandSession, tmp_path: Path
+) -> None:
+    # "ask an expert to do that on the bench" points at nothing after a halt: the operator
+    # has a Resume button.
+    CalibrationProbe.raises = (MicroscopeHaltedError, ())
+
+    events = _run(session, tmp_path, _calibration_recipe())
+
+    action = _ended(events, action="camera-calibration")
+    step = _ended(events, action=None)
+    assert step.text == action.text
+    assert "press Resume" in step.text
+    assert "expert" not in step.text
+
+
+def test_a_camera_fault_keeps_its_own_words(
+    session: StandSession, tmp_path: Path
+) -> None:
+    CalibrationProbe.raises = (RuntimeError, ("the camera gave no frame",))
+
+    events = _run(session, tmp_path, _calibration_recipe())
+
+    action = _ended(events, action="camera-calibration")
+    step = _ended(events, action=None)
+    assert step.text == action.text
+    assert "the camera gave no frame" in step.text
+    assert "expert" not in step.text
+
+
+def test_a_folder_that_cannot_be_made_keeps_its_words_after_an_earlier_refusal(
+    session: StandSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The failed run of the first press stays in the session: an action that runs nothing (the
+    # folder is not made) must not take its kind, and so the advice of an earlier press.
+    CalibrationProbe.raises = (PluginRunError, ("camera-calibration", PLUGIN_SAYS))
+    recipe = _calibration_recipe("objective-doc")
+    first = _run(session, tmp_path, recipe)
+    assert "ask an expert" in _latest(first, action=None).text
+    folder = session.calibrations_folder
+    shutil.rmtree(folder)
+    made = Path.mkdir
+
+    def refuse(self: Path, *args: Any, **kwargs: Any) -> None:
+        # A folder the account may not make (a read-only share), and no other.
+        if self == folder:
+            raise PermissionError(13, "Permission denied", str(self))
+        made(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+
+    second = _run(session, tmp_path, recipe)
+
+    action = _latest(second, action="camera-calibration")
+    step = _latest(second, action=None)
+    assert "could not make" in action.text
+    assert step.text == action.text
+    assert "expert" not in step.text
+
+
+def test_a_record_of_another_objective_keeps_its_words(
+    session: StandSession, tmp_path: Path
+) -> None:
+    CalibrationProbe.objective = "not the objective in place"
+
+    events = _run(session, tmp_path, _calibration_recipe("objective-doc"))
+
+    action = _ended(events, action="camera-calibration")
+    step = _ended(events, action=None)
+    assert action.how == "failed"
+    assert "not the objective in place" in action.text
+    assert step.text == action.text
+    assert "expert to do that" not in step.text
+
+
+def test_no_field_chosen_says_start_a_new_plate(
+    session: StandSession, tmp_path: Path
+) -> None:
+    Probe.raises = (NoFieldError, ("route", PLUGIN_SAYS))
+
+    events = _run(session, tmp_path, _route_recipe())
+
+    action = _ended(events, action="cells")
+    step = _ended(events, action=None)
+    assert step.how == "failed"
+    assert step.text.startswith("no ")
+    assert "start a new plate" in step.text
+    assert step.text.endswith(f"route said: {action.text}")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [(PluginRunError, ("route", PLUGIN_SAYS)), (RuntimeError, (PLUGIN_SAYS,))],
+    ids=["refusal", "code"],
+)
+def test_a_route_that_failed_for_another_cause_keeps_the_plate(
+    session: StandSession, tmp_path: Path, error: Raised
+) -> None:
+    # A calibration that cannot be read, a selector that raises, a bug in the code: the map is
+    # good, and only the bench can change the outcome.
+    Probe.raises = error
+
+    events = _run(session, tmp_path, _route_recipe())
+
+    action = _ended(events, action="cells")
+    step = _ended(events, action=None)
+    assert step.text == ROUTE_ON_THE_BENCH.format(words=action.text)
+    assert step.text.endswith(
+        "ask an expert to look at this on the bench, then press Try again"
+    )
+    assert "new plate" not in step.text
