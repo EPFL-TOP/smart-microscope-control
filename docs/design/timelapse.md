@@ -681,7 +681,8 @@ def choose_recipe(self, name: str) -> str: ...
   offered. `choose_recipe` is refused once the document has a timeline (`This plate's run document follows
   <title>: start a new plate to choose another`) and while the recipe runs. A new plate (m5 §30 D10) keeps the
   page's choice, as it keeps the plate. A timeline whose recipe `recipe_named` does not know ends on the `ended`
-  screen with no button and its name.
+  screen with no button and its name. *Amended by m5 §45 D1 (#1204): with no `default`, the page starts on the one
+  recipe the stand can run, when there is exactly one.*
 - **D34a. The seam is #990's.** #990 adds `PlatePage.recipe() -> Recipe`, which returns the page's `_recipe`
   (`PLATE_TO_NIS` until #861), makes `PlatePage.run_recipe()` run it, and turns `tool_page.py`'s three
   `PLATE_TO_NIS` (its import, `_state_of`, the first step's key) into `page.recipe()`, so that its tests run the
@@ -1134,7 +1135,9 @@ Fixed by `/plan 1153` (2026-12-23). **Merging this section is the owner's choice
   (so that *Try again* measures) and `failed_words` that add `the well you brought under the objective must be
   {well}` to the plugin's; on every other stand the check and the words are today's. Accepted: a bubble at a
   corner whose spare is on another edge is refused too.
-  **Amended by D73** (#1202): the refusal also withdraws the place and the `plate` record.
+  **Amended by D73** (#1202): the refusal also withdraws the place and the `plate` record. **Amended by m5 §45 D6**
+  (#1204): `failed_words` open with the question (`is the well you brought under the objective {well}? If not, press
+  Start a new plate and show it again; if it is: ...`), and the plugin's words follow.
 - **D60. What was measured before this connection is not used as current**, on a stand with D56's key, in a real
   run on a held stand:
   - **the recipe**: a press on a timeline whose `find-plate` ended `done` before `Microscope.opened_utc` is
