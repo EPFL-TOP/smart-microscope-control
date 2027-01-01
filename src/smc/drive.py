@@ -419,9 +419,9 @@ def set_objective(
     stands above it is moved down to it, once. While the frame of Z is in doubt
     the ceiling is not compared (it was recorded in the absolute frame), no Z is
     sent, and the turn, which is the way out of the doubt, is made and is
-    ``reached=False``, in dry run too (m4 §15.4 D13). Z is read in dry run too when a
-    height or a ceiling is in play (a read), so that the dry-run text names
-    the heights.
+    ``reached=False``, in dry run too and when Z could not be read (m4 §15.4
+    D13). Z is read in dry run too when a height or a ceiling is in play (a
+    read), so that the dry-run text names the heights.
 
     Raises:
         CapabilityMissingError: The stand has no objective turret.
@@ -590,7 +590,10 @@ def _ceiling_clause(
     that fails leaves the objective where ``scan`` would refuse its plane, so
     the turn is not reached; a halt or a stop passes unchanged (FM-64), and the
     cause is kept as text (FM-98). ``frame`` is the frame ``z_mid`` was read in:
-    in doubt, nothing is compared or sent, and the turn is not reached.
+    in doubt, nothing is compared or sent, whether or not Z was read, and the turn
+    is not reached (m4 §15.4 D13). In a frame that can be compared, a Z that could
+    not be read leaves the turn reached: the check that matters runs later (m2
+    §15.10).
     """
     under = _under(ceiling)
     if not decreasing:
@@ -599,11 +602,11 @@ def _ceiling_clause(
             'z_away_from_sample is not "decreasing"',
             True,
         )
-    if z_mid is None:
-        return f"; not checked against {under}: Z could not be read", True
     in_doubt = _in_doubt_clause(ceiling, frame)
     if in_doubt is not None:
         return in_doubt, False
+    if z_mid is None:
+        return f"; not checked against {under}: Z could not be read", True
     if z_mid <= ceiling.z_um:
         return f"; at or under {under} ({um_text(ceiling.z_um)} µm)", True
     cause: str | None = None
@@ -687,6 +690,8 @@ def _dry_turn_text(
     turn, and ``ceiling`` the registration's focus the drive would cap the new
     objective at (m2 §15.7); each adds its words to the turn's. While ``frame`` is
     in doubt the ceiling's words are that it is not compared, as after a real turn.
+    They come after the condenser's words, so that ``and set the condenser to`` is
+    not read as part of the cause (m4 §15.4).
     """
     if lowered is None:
         turn = f"[dry-run] would turn to {label!r}"
@@ -696,13 +701,12 @@ def _dry_turn_text(
             f"[dry-run] would lower Z from {um_text(z_before)} to {um_text(height)} "
             f"µm, turn to {label!r} and bring Z back by the stand's own step"
         )
-    if ceiling is not None:
-        turn += _in_doubt_clause(ceiling, frame) or (
-            f", no higher than {um_text(ceiling.z_um)} µm ({_under(ceiling)})"
-        )
+    in_doubt = None if ceiling is None else _in_doubt_clause(ceiling, frame)
+    if ceiling is not None and in_doubt is None:
+        turn += f", no higher than {um_text(ceiling.z_um)} µm ({_under(ceiling)})"
     wanted = None if condenser is None else condenser.for_objective(label)
     if condenser is None or wanted is None:
-        return f"{turn}; the turret is at {current!r}"
+        return f"{turn}{in_doubt or ''}; the turret is at {current!r}"
     read = _read_condenser(condenser)
     where = (
         f"the condenser at {read.value!r}"
@@ -710,8 +714,8 @@ def _dry_turn_text(
         else f"the condenser could not be read ({read.cause})"
     )
     return (
-        f"{turn} and set the condenser to {wanted!r}; the turret is at "
-        f"{current!r}, {where}"
+        f"{turn} and set the condenser to {wanted!r}{in_doubt or ''}; the turret is "
+        f"at {current!r}, {where}"
     )
 
 
