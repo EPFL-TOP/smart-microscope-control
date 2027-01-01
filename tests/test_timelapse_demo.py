@@ -573,6 +573,56 @@ class _FailingTracker:
         return self.tracks[position]
 
 
+def test_the_progress_names_the_tracker_of_each_position(
+    opened: Opener,
+    tmp_path: Path,
+    calibrated_doc: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # timelapse §4.10 D95: the operator reads the progress line while the night runs, and a
+    # position nobody follows must not read as one that is. p1's track raises at each update,
+    # so that it is given up at time point 3 (the third failure).
+    monkeypatch.setattr(
+        timelapse_module, "load_tracker", lambda _name: _FailingTracker()
+    )
+
+    def said(folder: str, *, dry_run: bool = False, **params: Any) -> list[str]:
+        run_doc = tmp_path / folder / "run.json"
+        run_doc.parent.mkdir()
+        run_doc.write_text(calibrated_doc, encoding="utf-8")
+        messages: list[str] = []
+        with opened(dry_run=dry_run) as microscope:
+            record = run_plugin(
+                TimelapsePlugin(),
+                microscope,
+                _params(**params),
+                run_doc,
+                on_progress=lambda progress: messages.append(progress.message),
+            )
+        assert record.status is StageStatus.done, record.error
+        return messages
+
+    followed = "followed by the tracker failing"
+    assert said("named", time_points=4, tracker="failing") == [
+        f"time point 1 of 4, p1, {followed}",
+        f"time point 1 of 4, p2, {followed}",
+        f"time point 2 of 4, p1, {followed}",
+        f"time point 2 of 4, p2, {followed}",
+        f"time point 3 of 4, p1, {followed}",
+        f"time point 3 of 4, p2, {followed}",
+        "time point 4 of 4, p1, not followed",
+        f"time point 4 of 4, p2, {followed}",
+    ]
+    assert said("unnamed", time_points=1) == [
+        "time point 1 of 1, p1, no tracker",
+        "time point 1 of 1, p2, no tracker",
+    ]
+    assert said("dry", dry_run=True, time_points=4, tracker="failing") == [
+        "time point 1 of 4, p1",
+        "time point 1 of 4, p2",
+    ]
+
+
 def test_a_tracker_that_raises_three_times_stops_tracking_that_position_only(
     opened: Opener,
     tmp_path: Path,

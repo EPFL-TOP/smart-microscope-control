@@ -413,10 +413,13 @@ def _loop(
                 late_s=late_s if index == 0 else 0.0,
             )
             visits += 1
+            followed = _followed(
+                params.tracker, state.tracked[position.name], dry_run=ctx.dry_run
+            )
             ctx.progress(
                 visits,
                 planned,
-                f"time point {t + 1} of {params.time_points}, {position.name}",
+                f"time point {t + 1} of {params.time_points}, {position.name}{followed}",
             )
         if ctx.dry_run:
             return
@@ -439,6 +442,22 @@ def _loop(
         problem = _companions(state.writer.end_time_point, t)
         if problem and problem not in state.notes:
             state.notes.append(problem)
+
+
+def _followed(tracker: str, tracked: Tracked, *, dry_run: bool) -> str:
+    """How a visit's progress line ends: which tracker follows its position (timelapse §4.10 D95).
+
+    The operator is at the stand while it runs, and a position nobody follows (no
+    calibration, a tracker that gave up) must not read as one that is. A dry run starts
+    no tracker, and says nothing of one.
+    """
+    if dry_run:
+        return ""
+    if not tracker:
+        return ", no tracker"
+    if tracked == "off":
+        return ", not followed"
+    return f", followed by the tracker {tracker}"
 
 
 def _visit(
