@@ -815,7 +815,8 @@ def test_run_all_redraws_the_rows_at_each_tools_end_and_reads_the_view_once_per_
     view.tick()
     assert reads == [1]  # `cells` ended: its row is drawn from a new read
     states = _states(view)
-    assert states["cells"].startswith("Done 2026-")
+    # The row's time is the real clock's: its shape, never its year (FM-399).
+    assert re.fullmatch(r"Done \d{4}-\d{2}-\d{2} \d{2}:\d{2}", states["cells"])
     assert states["density"] == "Running now"
     assert view.chain_text.object == "Running Density per well (2 of 5)."
     assert view.chain_text.visible is True
