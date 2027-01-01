@@ -936,6 +936,78 @@ def test_an_unreadable_document_keeps_the_step_of_the_last_line(
     assert (line.step, line.title) == (2, "The focus")
 
 
+#: Two questions in a row, so that the run document can stand a step past the last line.
+TWO_ASKS_RECIPE = Recipe(
+    name="test-two-asks",
+    version=1,
+    title="A test of two questions",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "first",
+            lambda f: "The first",
+            (Ask("first", lambda f: "One?"),),
+            lambda f: None,
+        ),
+        Step(
+            "second",
+            lambda f: "The second",
+            (Ask("second", lambda f: "Two?"),),
+            lambda f: None,
+        ),
+    ),
+)
+
+
+def test_the_documents_step_wins_over_the_last_lines_and_takes_no_title_of_another(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # #1204 D2: the document went on past the step of this process's last line (a second
+    # process served the folder): the rail follows the document, and the title of the second
+    # step is not said for the third.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    _click(page, TWO_ASKS_RECIPE)
+    asked = page.status().recipe
+    assert asked is not None
+    assert (asked.step, asked.title) == (2, "The first")
+    for event in (
+        RecipeEvent(
+            utc=datetime.now(timezone.utc),
+            kind="answered",
+            step="first",
+            action="ask first",
+        ),
+        RecipeEvent(
+            utc=datetime.now(timezone.utc),
+            kind="ended",
+            step="first",
+            action="ask first",
+            how="done",
+        ),
+        RecipeEvent(
+            utc=datetime.now(timezone.utc), kind="ended", step="first", how="done"
+        ),
+        RecipeEvent(utc=datetime.now(timezone.utc), kind="started", step="second"),
+        RecipeEvent(
+            utc=datetime.now(timezone.utc),
+            kind="asked",
+            step="second",
+            action="ask second",
+            text="Two?",
+        ),
+    ):
+        append_recipe_event(run_doc, recipe="test-two-asks", version=1, event=event)
+    page.stop()
+
+    _click(page, TWO_ASKS_RECIPE)
+
+    line = page.status().recipe
+    assert line is not None
+    assert (line.step, line.title, line.text) == (3, "", SCAN_HALTED)
+
+
 def test_the_last_line_of_another_recipe_gives_no_step_and_no_title(
     make_page: Callable[..., PlatePage], run_doc: Path
 ) -> None:

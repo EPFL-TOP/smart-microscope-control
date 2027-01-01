@@ -8669,6 +8669,15 @@ def test_an_empty_select_on_a_page_is_written_without_recursing() -> None:
         assert select.options == {}, before
 
 
+def test_the_warning_line_carries_the_class_ui_check_reads_it_by(
+    page: PlatePage,
+) -> None:
+    # #1204 D3: without the class `/ui-check` reads `warning line: none` over a red line.
+    view = shown(page)
+
+    assert tool_page_mod.WARNING_LINE_NAME in view.message.css_classes
+
+
 def test_the_same_wells_in_another_order_still_reach_the_browser() -> None:
     # FM-384 holds after D3: param takes a reorder for no change and Panel sends nothing.
     select = pn.widgets.Select(options={"B3": "B3", "B2": "B2"})
