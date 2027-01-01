@@ -941,6 +941,9 @@ TOOL_SCAN_ENDED_FIRST = "the scan ended before it was read"
 #: time-lapse ended before it read one.
 TOOL_LAPSE_NOTE = re.compile(r"time point (\d+) of (\d+)")
 TOOL_LAPSE_ENDED_FIRST = "the time-lapse ended before it was read"
+#: Said after the picture when the done screen is up: the picture may be of it (one object with
+#: no interval between time points, ``demo-sample``, is over in less than a second).
+TOOL_LAPSE_ENDED_AFTER = "the time-lapse ended while it was photographed: the picture may be the done screen's"
 TOOL_TICKED_LINE = re.compile(r"^(\d+) of (\d+) ticked: ")
 TOOL_CARD_TICK = " image it"
 #: The pair ``zeiss-embryos`` (``profiles/presets/zeiss-embryos.toml``) gives the wells' scan: the
@@ -5015,7 +5018,9 @@ def _act_tool_lapse_imaging(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _after_tool_lapse_imaging(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """The progress line again after the photograph: what the photograph held."""
+    """The progress line again after the photograph, or that the time-lapse is over by then."""
+    if _is_visible(page, TOOL_NEW_PLATE):
+        return [("note after", TOOL_LAPSE_ENDED_AFTER)]
     return [("note after", _lapse_note(_panes(page)) or "none")]
 
 

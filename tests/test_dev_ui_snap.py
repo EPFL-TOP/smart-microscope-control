@@ -11723,6 +11723,11 @@ def test_the_imaging_state_waits_for_a_time_point_and_says_when_the_lapse_ended_
 
     done = _ToolPage(shown={snap.TOOL_NEW_PLATE}, panes=[["strip", "done"]])
     assert snap._wait_for_the_imaging(done) == [("note", snap.TOOL_LAPSE_ENDED_FIRST)]
+    # Read, then over before the picture (one object at no interval): the summary says so.
+    over = _ToolPage(shown={snap.TOOL_NEW_PLATE}, panes=[["strip", "done"]])
+    assert snap._after_tool_lapse_imaging(over, _fake_stand()) == [
+        ("note after", snap.TOOL_LAPSE_ENDED_AFTER)
+    ]
     ended = _ToolPage(shown={snap.TOOL_TRY_AGAIN}, panes=[["strip", "no channel"]])
     with pytest.raises(snap.ChainFailedError) as raised:
         snap._wait_for_the_imaging(ended)
