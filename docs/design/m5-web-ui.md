@@ -13966,7 +13966,7 @@ The alternatives are written under it, so that a merge with "changes requested" 
   set `SMC_STAND_DATA`), each an expert's action on the bench. The step's check runs where the stage stands, so
   an expert who moves the stage on the bench to a field with cells, or measures the calibration there, lets *Try
   again* on the tool pass. The timeline's cut keeps both ends (§28.11 D25, FM-205), so the added end survives a
-  long refusal.
+  long refusal. Amended by D112 (§30.14.7): only after the plugin's own refusal.
   - Not chosen: *the plugin's words reworded for the tool*. They are the bench's too, and the plugin knows no
     tool.
 - **D73. The shift's blur is measured at the stand, not gated here.** After D71 the wall edges are imaged at the
@@ -13989,7 +13989,8 @@ The alternatives are written under it, so that a merge with "changes requested" 
   3. `fields`' `Run` sets `failed_words=_fields_failed` (D72), which returns `NO_FIELD_ON_PLATE`: `no {scan}
      field was chosen on this plate ({n} objects on the {map} frames of {wells}): start a new plate, and an expert
      chooses the fields from this plate's run document on the bench; route said: {words}`. What to do comes
-     first (§28.8 D13, #813), and route's words are kept whatever they are.
+     first (§28.8 D13, #813), and route's words are kept whatever they are. Amended by D113 and D114
+     (§30.14.7): only when no field was chosen, and `{wells}` are the counted wells.
   - `{wells}` is `wells_named(facts.wells)`: the wells clicked (the map's wells, §28.12), up to six named,
     `B2`, `B2 and B3`, `B2, B3 and B4`; past six, the first five and `and {k} more`, so that a 24-well plate stays
     one line on the screen. `{n}` is the record's total count, `{map}` and `{scan}` the objectives' labels.
@@ -14007,7 +14008,7 @@ The alternatives are written under it, so that a merge with "changes requested" 
   For 3 and 4, when `k` of its `n` frames are `unlocked` (`0 < k < n`), the line ends with `; ` and
   `UNLOCKED_SHARE`, `{k} of its {n} {map} frames were not read: the autofocus was not locked on them`. Frames
   `off` and `none` count as read, since `cells` reads them. This answers #988's item 4: yes, the share is named,
-  and only where it is not the whole well.
+  and only where it is not the whole well. The singular for `k = 1`: D114 (§30.14.7).
 - **D76. `measure_objective_shift = false` keeps version 9's turn, focus and check.** No profile sets it, and the
   stand where it would be set is the Zeiss's, whose recipe is #868's. #868's plan carries the skip of
   `scan-objective`, `focus-scan` and `calibrate-scan` with the key (a step-level skip, which `Step` lacks today),
@@ -14089,6 +14090,73 @@ records; D72 changes words only).
 - No skip of the scan objective's steps with `measure_objective_shift = false` (D76, #868: §35 D8).
 - No choice screen for a plate where no field was chosen (D74).
 - No Z or autofocus offset in the NIS list (§30.12 D56).
+
+#### 30.14.7 The words of a failed run by its cause (#1024)
+
+Fixed by #1024's plan (design session, 2027-01-01), from the review of #1022. It amends D72, D74 and D75. Since
+those, every run of the four steps that ends `failed` gets the step's words, whatever failed. The hook of
+`Run.failed_words` could not tell: it is given the sentence, and a sentence read as data was rejected (D71).
+
+**Measured** (`main` `afe6c22`, the worktree's `.venv`, `demo-sample` and a `FakeCore` session):
+
+- `camera-calibration from_kept=true` with a kept calibration on a halted stand raises `MicroscopeHaltedError`; with
+  none kept, `PluginRunError` before any move.
+- A calibrations folder that cannot be made (`mkdir` raising `PermissionError`) ends `failed` with `could not make
+  <folder>: ...` and no exception reaches the session; so does a record of another objective than the one read. A
+  file where the folder should be is `refused` before the run on macOS, where no hook applies.
+- The recipe modules may import `smc.plugins.slots` only, and never load `smc.plugins.route`
+  (`test_the_recipe_modules_import_no_ui_and_no_backend`, `test_the_recipe_imports_nothing_of_the_algorithm`).
+
+| Step | What ended the run `failed` | The step's words |
+|---|---|---|
+| `calibrate-map`, `calibrate-register`, `calibrate-scan` | the plugin's own refusal | its words, then `CHECK_ON_THE_BENCH` (D72) |
+| the same three | a halt, a camera or turret exception, the folder not made, a record of another objective, anything else | the words as they are |
+| `fields` | `route` chose no field | `NO_FIELD_ON_PLATE` (D74) |
+| `fields` | anything else | `route`'s words, then `ROUTE_ON_THE_BENCH` |
+| any | `stopped`, `refused`, or a run that ends asking | unchanged |
+
+- **D111. The facts a hook reads say what kind of failure ended the run.** `smc.recipes.shape` gains
+  `RunFailure = Literal["plugin-refusal", "no-field"]` and, last, `RecipeFacts.run_failure: RunFailure | None =
+  None`. The session sets it on the facts it reads after a run that ended `failed`, from the exception that ended
+  **that** run:
+  - `"no-field"`: `NoFieldError`, a new `PluginRunError` of `smc.plugins.errors`, which `route` raises when it has
+    no stop (its three sentences, unchanged);
+  - `"plugin-refusal"`: any other `PluginRunError`, the plugin's own refusal, which ends with what to do;
+  - `None`: everything else (a fault of the stand, an error in the code, a record that could not be written, a run
+    that failed with no exception). Unknown beats guessed. A failure of an earlier press is never carried over.
+
+  `Run.failed_words`' signature is unchanged, and the three hooks of `plate-to-timelapse` read the sentence only.
+  A record of `route` with no stop now reads `NoFieldError: route: ...` in its `error`.
+  - Not chosen: *a third argument of `failed_words`*: it changes five hooks and their tests for a value that two
+    of them read.
+  - Not chosen: *a list of kinds on `Run`, the hook applied to them only*: `fields` needs two different sentences.
+  - Not chosen: *the record's `error` read from the facts' document*: a calibration's record is in the
+    objective's document, and a folder not made writes none and leaves an old one.
+- **D112. The calibrations' bench advice only after the plugin's own refusal** (amends D72). `_check_failed`
+  returns `CHECK_ON_THE_BENCH` when `run_failure` is `"plugin-refusal"`, else the words unchanged. A halt says
+  *press Resume*, the tool's own button; a folder that cannot be made says so, and *Try again* makes it once the
+  account may; a camera's exception and a record of another objective say their own.
+- **D113. `fields` says *start a new plate* only when no field was chosen** (amends D74 item 3). `_fields_failed`
+  returns `NO_FIELD_ON_PLATE` for `"no-field"`, and for every other failed `route` `ROUTE_ON_THE_BENCH`: `{words};
+  the map is kept: on this tool, ask an expert to look at this on the bench, then press Try again`. `route` moves
+  nothing and reads records the plate already has: any other failure of it comes from the profile, the records or
+  the code, so the plate and its map are good and only the bench can change the outcome. This is why `fields` has
+  no case of the words as they are, unlike the calibrations, which drive the stand.
+- **D114. An empty plate says which frames were not read, and names the wells that were counted** (amends D74 and
+  D75).
+  1. `NO_OBJECT_ON_PLATE` ends, when `k > 0` of the `scan` record's `n` frames are `unlocked`, with `; ` and
+     `PLATE_UNLOCKED_SHARE`, `{k} of the plate's {n} {map} frames were not read: the autofocus was not locked on
+     them` (FM-154). A `scan` record that cannot be read adds nothing (FM-125).
+  2. `{wells}` of `NO_OBJECT_ON_PLATE` and `NO_FIELD_ON_PLATE` are the wells the `cells` record counts, in its
+     order; a record that counts none, or cannot be read, names the wells clicked.
+  3. For `k = 1` the shares are in the singular: `UNLOCKED_SHARE_ONE`, `1 of its {n} {map} frames was not read:
+     the autofocus was not locked on it`, and `PLATE_UNLOCKED_SHARE_ONE`, the same with `the plate's`.
+
+The longest of the new lines measured, with six wells named and the Ti2-E's labels, is 344 characters, under the
+timeline's 600 (FM-205). Not changed: the plugins' own words, `plate-to-timelapse`'s hooks, *Choose again*, and
+the words of a `stopped` or `refused` run. Failure modes: FM-64 (a STOP during the run ends `stopped`, never the
+hook), FM-98 (facts unreadable or a hook that raises keep the plugin's words), FM-125, FM-154, FM-205, FM-236
+(words only: every record is kept).
 
 ### 30.15 The tool says which of three states it is in, asks as a request, and says when the stand does not move (#1042)
 
