@@ -1348,12 +1348,16 @@ class _RecipeAt:
     """Where the recipe's worker is, for its line and for closing what a fault left open (m5 §28.3).
 
     The worker's own, never shared: ``step`` is the step's index, ``key`` and ``title`` its
-    key and title, ``open`` whether its ``started`` has no ``ended`` yet, and ``action`` the
-    action started and not ended. ``given_back`` says that this press gave back a place judged
+    key and title, ``open`` whether its ``started`` has no ``ended`` yet, ``action`` the
+    action started and not ended, and ``stands`` the step the run document stands at, known
+    before the worker takes a step, so that a refusal made before it does not say step 1
+    (m5 §45 D2, FM-401). ``given_back`` says that this press gave back a place judged
     wrong, for a measure that has not ended ``done`` (timelapse §4.5.5 D89).
     """
 
     step: int | None = None
+    #: The step the run document stands at, before the worker sets ``step`` (D2).
+    stands: int | None = None
     key: str = ""
     title: str = ""
     open: bool = False
@@ -7508,6 +7512,7 @@ class StandSession:
             # ended): nothing to go back from, nothing written.
             return self._recipe_end(recipe, at, FOCUS_AGAIN_REFUSED)
         start = next_position(recipe, timeline)
+        at.stands = None if start is None else start.step
         if start is None:
             return self._recipe_end(
                 recipe,
@@ -9668,9 +9673,26 @@ class StandSession:
     def _publish_recipe(
         self, recipe: Recipe, at: _RecipeAt, detail: str, *, asking: bool = False
     ) -> None:
-        """Replace ``StandStatus.recipe`` whole, under ``_lock`` and for one assignment (FM-70, FM-151)."""
+        """Replace ``StandStatus.recipe`` whole, under ``_lock`` and for one assignment (FM-70, FM-151).
+
+        The step is the worker's own; else the one the run document stands at; else the last
+        line's when it is of this recipe; else the first. The title is the worker's, else the
+        last line's when it is of this recipe and this step, else empty. A refusal made before
+        the worker takes a step is said without ``Step k of n`` (m5 §45 D2, FM-401).
+        """
         count = len(recipe.steps)
-        index = 0 if at.step is None else at.step
+        with self._lock:
+            last = self._recipe_line
+        mine = last if last is not None and last.recipe == recipe.title else None
+        if at.step is not None:
+            index = at.step
+        elif at.stands is not None:
+            index = at.stands
+        else:
+            index = 0 if mine is None else mine.step - 1
+        title = at.title
+        if not title and mine is not None and mine.step == index + 1:
+            title = mine.title
         text = (
             f"Step {index + 1} of {count}, {at.title}: {detail}" if at.title else detail
         )
@@ -9678,7 +9700,7 @@ class StandSession:
             recipe=recipe.title,
             step=index + 1,
             steps=count,
-            title=at.title,
+            title=title,
             text=text,
             asking=asking,
         )

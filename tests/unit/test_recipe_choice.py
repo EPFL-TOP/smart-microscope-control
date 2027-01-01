@@ -66,6 +66,52 @@ def test_the_profiles_default_is_the_first_choice(tmp_path: Path) -> None:
         page.close()
 
 
+@pytest.mark.parametrize("name", ["demo-zeiss-rough", "zeiss-observer7"])
+def test_the_page_opens_on_the_one_recipe_the_stand_can_run(
+    tmp_path: Path, name: str
+) -> None:
+    # #1204 D1, F1: the Zeiss's first screen was a yellow card saying that the first recipe
+    # cannot run on the stand, which the owner read as the tool failing there.
+    page = PlatePage.closed(Profile.load(name), tmp_path / "run.json", dry_run=True)
+    try:
+        assert page.recipe() is PLATE_TO_TIMELAPSE
+        assert page.recipe_problem == ""
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("name", ["demo-sample", "demo"])
+def test_two_recipes_that_can_run_or_none_open_on_the_first(
+    tmp_path: Path, name: str
+) -> None:
+    # demo-sample can run both, the plain demo neither: as before D1.
+    page = PlatePage.closed(Profile.load(name), tmp_path / "run.json", dry_run=True)
+    try:
+        assert page.recipe() is RECIPES[0]
+        assert page.recipe_problem == ""
+    finally:
+        page.close()
+
+
+def test_a_profiles_default_wins_over_what_the_stand_lacks(tmp_path: Path) -> None:
+    # An expert wrote it: also on a stand where the recipe cannot run, which the card then
+    # says. A default that names no recipe offers the first and says so, as before.
+    rough = Profile.load("demo-zeiss-rough")
+    for default, offered in (
+        ("plate-to-nis", PLATE_TO_NIS),
+        ("plate-to-everything", RECIPES[0]),
+    ):
+        profile = rough.model_copy(
+            update={"recipe": rough.recipe.model_copy(update={"default": default})}
+        )
+        page = PlatePage.closed(profile, tmp_path / f"{default}.json", dry_run=True)
+        try:
+            assert page.recipe() is offered
+            assert bool(page.recipe_problem) == (default == "plate-to-everything")
+        finally:
+            page.close()
+
+
 def test_an_unknown_default_offers_the_first_recipe_and_says_so(tmp_path: Path) -> None:
     # The hardware layer checks no recipe name (an older smc refuses the key, a newer
     # profile may name a recipe this one lacks): the page offers the first and says why.

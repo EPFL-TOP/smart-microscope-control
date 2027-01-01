@@ -267,9 +267,34 @@ def test_another_activity_disables_the_button_with_its_name() -> None:
     assert state(plate, running="snap").label == LABEL_PLATE_ON
     assert state(focus, running="snap").blocked == "snap is running"
     assert state(plate).blocked == ""
-    # A closed stand that is opening: the button waits for it.
+
+
+def test_a_stand_that_is_being_opened_is_going_on_every_screen() -> None:
+    # #1204 D5: a connection takes 60 s at a Zeiss whose login hangs, and the page read
+    # `smc is waiting for you` over a disabled button all that time.
+    ended = (
+        before("register")
+        .add("started", "register")
+        .add("ended", "register", how="failed", text="it failed")
+        .timeline()
+    )
+    screens = {
+        "plate": asking("plate-on", "plate-on"),
+        "focus": asking("focus-map", "focus-map", ("goto-well", None)),
+        "choice": asking("choice", CHOICE_ASK),
+        "ended": ended,
+    }
+    for screen, timeline in screens.items():
+        assert state(timeline, connected=False).screen == screen
+        opening = state(timeline, connected=False, running="connect")
+        assert (opening.screen, opening.label) == ("going", None), screen
+    # The marks question is a step of its own recipe (below).
+    assert _at_the_marks(marked=True, connected=False).screen == "marks"
+    at_marks = _at_the_marks(marked=True, connected=False, running="connect")
+    assert (at_marks.screen, at_marks.label) == ("going", None)
+    # Before anything is stamped, too.
     assert state(None, connected=False, running="connect") == ToolState(
-        "plate", "stand", None, LABEL_CONNECT, "connect is running"
+        "going", "stand", None, None
     )
 
 

@@ -153,8 +153,9 @@ The tool knows two recipes, in this order: **From the plate to the NIS list** (`
 **From the plate to a tracked time-lapse** (`plate-to-timelapse`, [`timelapse.md`](../design/timelapse.md)
 §4). On the plate screen, while this plate's run document holds no step yet, a **Recipe** select
 over the button offers both, and the button runs the one chosen; the profile's `[recipe] default`
-(a recipe's name) says which one it shows first, and without it the first of the list is. Once the
-first press has written a step, the select is gone and a line `Recipe: <title>` says which recipe
+(a recipe's name) says which one it shows first. Without it, the one recipe the stand can run, when
+exactly one can (a Zeiss that holds focus one shot at a time opens on the time-lapse, m5 §45 D1), and
+else the first of the list. Once the first press has written a step, the select is gone and a line `Recipe: <title>` says which recipe
 the plate follows: the run document's timeline names it, so a reload, a second tab and a restart
 show the same one. A choice made in another tab after the first press is refused with `This plate's
 run document follows <title>: start a new plate to choose another`, and the screen is drawn again.
@@ -209,6 +210,15 @@ objects stay chosen. A dry run ends before the time-lapse and says none of this.
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
 halted.`) until it is pressed. A press that was waiting for Live to end, or for the lock you
 had just asked for, is dropped by a STOP.
+
+Once the step that was stopped has ended, the **Ended** screen has a card over *Try again*:
+*STOP was pressed*, `1. Press Resume (top right)`, `2. Press "Try again"`, and why: *Try again*
+does this step again; a scan keeps the wells it finished, and takes again the one it was in
+(m5 §45 D4).
+
+**While the stand opens** (*Connect the stand*, at the start or in the middle of a recipe), the
+screen is the going one, and the working panel says `Connecting to the stand…` with the time
+since (m5 §45 D5). A Zeiss whose MTB login hangs takes 60 s.
 
 The two maps and every button of the focus and going screens fit the stand's 1280 x 620 window
 and 1280 x 800: the maps sit side by side, so the left half is the words, the button, the
@@ -504,7 +514,9 @@ NIS-Elements.
 On the **Marks** screen (a recipe that asks for marks, [`timelapse.md`](../design/timelapse.md)
 §3, §4.4, §4.6, §4.8) the right half is the mosaic of one well, chosen in the list above it (the wells in
 plate order; until you choose one it is the current object's well, so that a page loaded again or a
-second tab in the middle of a review shows where you are, else the plate's first), and under it only *Live* and *End Live* (no Z buttons: a mark's Z is its field's). The
+second tab in the middle of a review shows where you are, else the plate's first), its title saying
+*click to add an object, click a circle to remove it* (m5 §45 D7), and under it only *Live* and
+*End Live* (no Z buttons: a mark's Z is its field's). The
 left half is the question (*Choose the objects to image*, in three steps), the button *Chosen: go
 on*, one row with *Drive (a click on a mark moves the stage there)*, **Previous (P)** and **Next
 (N)**, the keys (`Keys: N next, P previous, K keep, D drop, Esc leave the review`), **one status
@@ -951,7 +963,8 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
 
 - B2 is **the first well you clicked**. Read its name on the plate itself, not on the map: until you
   answer, the map does not know where the plate is, and draws no cross (nor at the second plate,
-  where smc still holds the place of the first).
+  where smc still holds the place of the first). The zoom beside the question shows that well,
+  whatever you tapped since (m5 §45 D6).
 - Under the picture, below the Z buttons, are four **arrows** and their step (100, 1000 or 5000 µm, none
   above the profile's `[safety] max_jog_um`). They say where the view goes **on the plate as you face
   it**: *Left*, *Right*, *Back*, *Front*. A stand whose profile does not state its sides shows `X -`,
@@ -967,6 +980,9 @@ Why: This stand forgets where the plate is when it is switched off: smc finds th
   at the walls of that row or column, then press *Try again*: the walls are measured again from the same
   place and nothing is asked again. If you press STOP during that measure, or it fails, the place stays
   unused, and *Go to* refused, until a registration ends: press *Resume*, then *Try again*.
+- **A registration that fails for another reason** starts with the question to ask yourself: `is the
+  well you brought under the objective B2? If not, press Start a new plate and show it again; if it is:
+  <what the registration said>` (m5 §45 D6).
 - **Disconnect, a restart of smc or a power-on loses the place.** The screen then says `The plate's place is
   not known any more`, and its one button is *Start a new plate*, which keeps the recipe. smc cannot
   tell a power-on from a reconnection, so it asks after both. The bench refuses in the same way a tool

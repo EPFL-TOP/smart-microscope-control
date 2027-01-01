@@ -463,16 +463,20 @@ RECIPE_FILLED: Final[dict[str, dict[str, str]]] = {
 }
 
 
-def _first_recipe(default: str | None) -> tuple[Recipe, str]:
+def _first_recipe(
+    default: str | None, can_run: Sequence[Recipe] = ()
+) -> tuple[Recipe, str]:
     """The recipe a page offers first, and the problem to say when the profile's ``default`` names none (timelapse D34).
 
-    ``None`` is the first of ``RECIPES``. A name no recipe has (a typo, a profile written for a
+    ``None`` is the one recipe of ``can_run`` (the ones the stand lacks nothing for) when
+    there is exactly one, so that a stand that cannot run the first of the list does not open
+    on a card saying so (m5 §45 D1); else the first of ``RECIPES``. A name no recipe has (a typo, a profile written for a
     newer smc) offers the first too, and the second item says so: the hardware layer checks no
     recipe name, so this is where it is found, and a stand that lists a recipe this smc lacks
     still has a tool.
     """
     if default is None:
-        return RECIPES[0], ""
+        return can_run[0] if len(can_run) == 1 else RECIPES[0], ""
     found = recipe_named(default)
     if found is not None:
         return found, ""
@@ -1693,7 +1697,8 @@ class PlatePage:
         # the first of ``RECIPES``, until ``choose_recipe``; a new plate keeps it. A test sets
         # another here. Read through ``recipe()``, never by name.
         self._recipe, self._recipe_problem = _first_recipe(
-            session.profile.recipe.default
+            session.profile.recipe.default,
+            [recipe for recipe in RECIPES if not session.recipe_lacks(recipe)],
         )
         # When each capture was made, by what it is (``_capture_key``) and not by its well, so
         # that pairs drawn before a recapture, or before a new plate, are still judged as the

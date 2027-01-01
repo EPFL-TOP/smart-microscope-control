@@ -36,10 +36,15 @@ __all__ = [
     "BENCH_LINK",
     "CHOICE_NOT_USABLE",
     "CHOOSE_AND_CLICK",
+    "CONNECTING",
+    "CONNECT_ACTIVITY",
     "CONNECT_FIRST",
     "EDIT_CARD",
     "EDIT_CARD_CELLS",
     "ENDING_LIVE",
+    "HALTED_HEADLINE",
+    "HALTED_STEP",
+    "HALTED_WHY",
     "LABEL_BEGIN",
     "LABEL_CONNECT",
     "LABEL_END_LIVE",
@@ -70,6 +75,7 @@ __all__ = [
     "ToolScreen",
     "ToolState",
     "folder_is_open",
+    "halted_card",
     "lacks_card",
     "progress_words",
     "rail_parts",
@@ -135,6 +141,10 @@ LABEL_END_LIVE: Final = "End Live"
 #: The done screen's own button (#858): not the one button, so not in ``ToolState`` (D7).
 LABEL_NEW_PLATE: Final = "Start a new plate"
 ENDING_LIVE: Final = "Ending Live, then going on"
+#: The activity that opens the stand, and what the working panel says while it goes (m5 §45 D5):
+#: a Zeiss whose MTB login hangs takes 60 s, and the page said it waited for the operator.
+CONNECT_ACTIVITY: Final = "connect"
+CONNECTING: Final = "Connecting to the stand\N{HORIZONTAL ELLIPSIS}"
 CONNECT_FIRST: Final = "Connect the stand to begin"
 #: The plate screen's card when no question waits (D102): the headline of the card.
 CHOOSE_AND_CLICK: Final = "Choose the plate and click the wells to scan."
@@ -204,7 +214,8 @@ def tool_state(
 ) -> ToolState:
     """The screen the recipe's position draws and its button, from facts read once (D4, D5).
 
-    The rules in their order: ``going`` while the recipe runs; ``done`` when no step is left
+    The rules in their order: ``going`` while the recipe runs, or while the stand is being
+    opened (m5 §45 D5); ``done`` when no step is left
     (a dry run's last step is the recipe's ``dry_run_ends_after``); ``ended`` after a step that
     did not end ``done`` and has no question waiting; ``plate`` at the stand and the plate;
     ``focus`` at a question; any other position is ``ended``, because a step after a question
@@ -251,7 +262,7 @@ def tool_state(
     """
     position = next_position(recipe, timeline)
     step = None if position is None else recipe.steps[position.step].key
-    if running == RUN_THE_RECIPE:
+    if running in (RUN_THE_RECIPE, CONNECT_ACTIVITY):
         return ToolState("going", step, None, None)
     if position is None or (dry_run and _dry_run_is_over(recipe, timeline)):
         return ToolState("done", None, None, None)
@@ -465,6 +476,27 @@ def lacks_card(
         way_out,
         f"Why: {why}",
     )
+
+
+#: The card of the ended screen after a STOP (m5 §45 D4): the way on is *Resume*, then the
+#: button the screen has.
+HALTED_HEADLINE: Final = "STOP was pressed"
+HALTED_STEP: Final = "Press Resume (top right)"
+HALTED_WHY: Final = (
+    "Try again does this step again. A scan keeps the wells it finished, and takes again "
+    "the one it was in."
+)
+
+
+def halted_card(state: ToolState) -> RequestCard:
+    """The card of the ended screen of a halted stand: *Resume*, then the state's own button (m5 §45 D4, #1204).
+
+    After a STOP the ended screen said only that the step did not finish, and the one button
+    was refused until *Resume* was pressed, which nothing on the screen said. ``press`` is the
+    state's label (FM-155: the card never types a button's name).
+    """
+    press = "" if state.label is None else f'Press "{state.label}"'
+    return RequestCard(HALTED_HEADLINE, (HALTED_STEP,), press, f"Why: {HALTED_WHY}")
 
 
 def still_line(running: str | None, offline: frozenset[str]) -> str:

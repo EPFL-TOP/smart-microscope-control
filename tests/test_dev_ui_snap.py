@@ -625,6 +625,7 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-lapse-plate",
         "tool-lapse-focus",
         "tool-lapse-going",
+        "tool-halted",
         "tool-marks",
         "tool-marks-620",
         "tool-mark-visited",
@@ -638,9 +639,9 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-35:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-36] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 52
+    assert snap.STATE_NAMES[-36:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-37] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 53
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # the plane question's the card above them (§30.15 D107, D108) and the shift view's the
@@ -687,7 +688,8 @@ def test_the_tool_states_are_the_twenty_five_in_the_order_of_their_servers(
         "tool-focus-condenser": "tool-focus",
         "tool-dry-end": "tool-focus",
         "tool-lapse-going": "tool-lapse-focus",
-        "tool-marks": "tool-lapse-going",
+        "tool-halted": "tool-lapse-going",
+        "tool-marks": "tool-halted",
         "tool-marks-620": "tool-marks",
         "tool-mark-visited": "tool-marks",
         "tool-mark-keys": "tool-mark-visited",
@@ -710,7 +712,7 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
         "tool-lock-refused": snap.LOCK_COMES,
         "tool-lapse-plate": snap.Z_IS_SET,
     }
-    assert [(p.name, p.reachable, p.reason) for p in sample[-35:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-36:]] == [
         (name, name not in not_drawn, not_drawn.get(name)) for name in snap.TOOL_STATES
     ]
     assert snap.NOTHING_LACKS == "demo-sample lacks nothing the recipe needs"
@@ -721,8 +723,8 @@ def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [(p.name, p.reachable, p.reason) for p in plans[-35:]] == [
-            (p.name, p.reachable, p.reason) for p in sample[-35:]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-36:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-36:]
         ]
 
 
@@ -795,7 +797,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
     # folder states among them, never skipped). The scan and time-lapse servers register the
     # plate from a sample the demo has not: their reason is the older one.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-35:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-36:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-lock-refused", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -824,6 +826,7 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-lapse-plate", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-lapse-focus", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-lapse-going", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-halted", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-marks", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-marks-620", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-mark-visited", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -833,8 +836,8 @@ def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with
         ("tool-lapse-end", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     skipped = snap.plan_states("demo", results=False)
-    assert [(p.name, p.reachable, p.reason) for p in skipped[-35:]] == [
-        (p.name, p.reachable, p.reason) for p in demo[-35:]
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-36:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-36:]
     ]
     assert snap.NEEDS_REFUSED == (
         "the recipe is refused before its first step on this stand (#868)"
@@ -852,7 +855,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
     # (timelapse §4.3 D44, #1067: the operator focuses by eye), so its three states, `tool-marks`
     # and the visit and the drive to a mark that go on from it, are reached on the third server.
     zeiss = snap.plan_states("demo-zeiss", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in zeiss[-35:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-36:]] == [
         ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
         ("tool-lock-refused", False, snap.NEEDS_REFUSED),
         ("tool-ask-plane", False, snap.NEEDS_REFUSED),
@@ -881,6 +884,7 @@ def test_demo_zeiss_reaches_tool_lacks_the_two_time_lapse_states_and_nothing_els
         ("tool-lapse-plate", False, snap.Z_IS_SET),
         ("tool-lapse-focus", True, None),
         ("tool-lapse-going", True, None),
+        ("tool-halted", True, None),
         ("tool-marks", True, None),
         ("tool-marks-620", True, None),
         ("tool-mark-visited", True, None),
@@ -1095,6 +1099,8 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     # The condenser row (m5 §31 D12): the tool's select by its class, the bench's by its label,
     # the button by its words, and the line by what every outcome of the action begins with.
     assert snap.TOOL_CONDENSER_CLASS == tool_page.CONDENSER_SELECT_NAME
+    # The tool's warning line, which `tool-halted` reads (m5 §45 D3, #1204).
+    assert snap.TOOL_WARNING_CLASS == tool_page.WARNING_LINE_NAME
     assert snap.TOOL_SET_CONDENSER == guide.SET_CONDENSER
     assert snap.BENCH_CONDENSER_LABEL == guide.CONDENSER_TITLE
     assert f"{guide.CONDENSER_ACTIVITY}: " == snap.TOOL_CONDENSER_OUTCOME
@@ -1422,6 +1428,7 @@ def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells
         "tool-lacks",
         "tool-lapse-focus",
         "tool-lapse-going",
+        "tool-halted",
         "tool-marks",
         "tool-marks-620",
         "tool-mark-visited",
@@ -1572,6 +1579,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-lapse-plate",
         "tool-lapse-focus",
         "tool-lapse-going",
+        "tool-halted",
         "tool-marks",
         "tool-marks-620",
         "tool-mark-visited",
@@ -1628,16 +1636,16 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # `tool-lock-refused` (#1169) is the second of the scan states: not on `demo-sample`.
     # `tool-lapse-plate` (#1233) is the first of the time-lapse states: nor is it.
     failed_seed = [True, True, False, *[True] * 15, False, *[True] * 7]
-    failed_seed += [False, *[True] * 9]
+    failed_seed += [False, *[True] * 10]
     failed_seed_demo = [
         *[True],
         *[False] * 14,
         *[False] * 3,
         *[True],
         *[False] * 7,
-        *[False] * 10,
+        *[False] * 11,
     ]
-    assert len(failed_seed) == len(failed_seed_demo) == 36
+    assert len(failed_seed) == len(failed_seed_demo) == 37
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -1688,7 +1696,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         snap.NOTHING_LACKS,
         *[None] * 7,
         snap.Z_IS_SET,
-        *[None] * 9,
+        *[None] * 10,
     ]
 
     failed = snap.plan_states(
@@ -4203,6 +4211,7 @@ def test_the_zeiss_like_demo_serves_the_bench_the_dry_run_and_the_time_lapse_ser
         "tool-lacks",
         "tool-lapse-focus",
         "tool-lapse-going",
+        "tool-halted",
         "tool-marks",
         "tool-marks-620",
         "tool-mark-visited",
@@ -4504,6 +4513,7 @@ class _ToolPage:
             f"wait:{name}@{kw.get('timeout'):g}"
         )
         button.first.is_visible.side_effect = lambda: name in self.shown
+        button.first.click.side_effect = lambda **kw: self._click(name)
         # A button the page does not draw is not in its accessibility tree: none is found.
         button.count.side_effect = lambda: 1 if name in self.shown else 0
         button.first.is_enabled.side_effect = lambda: name not in self.disabled
@@ -11125,6 +11135,7 @@ def test_a_chosen_state_brings_what_it_goes_on_from(snap) -> None:
     assert snap.with_needs(["tool-mark-keys"]) == (
         "tool-lapse-focus",
         "tool-lapse-going",
+        "tool-halted",
         "tool-marks",
         "tool-mark-visited",
         "tool-mark-keys",
@@ -11584,6 +11595,12 @@ def test_the_walks_four_new_states_are_read_by_the_parts_of_their_screens(snap) 
         "image",
     ]
     assert names("tool-lapse-going") == ["STOP", "state chip", "state panel", "image"]
+    assert names("tool-halted") == [
+        "STOP",
+        "state chip",
+        "state panel",
+        snap.TOOL_TRY_AGAIN,
+    ]
     assert names("tool-marks-620") == names("tool-marks")
     assert names("tool-mark-keys") == names("tool-mark-visited")
 
@@ -11765,3 +11782,84 @@ def test_the_two_lapse_states_are_read_by_the_parts_of_their_screens(snap) -> No
         "map",
     ]
     assert names("tool-lapse-end") == ["STOP", "state chip"]
+
+
+# --- a STOP in the wells' scan (m5 §45 D3, D4, #1204) -----------------------------------------
+
+
+def test_tool_halted_presses_stop_and_reads_the_ended_screens_card(
+    snap, monkeypatch
+) -> None:
+    monkeypatch.setattr(snap, "_marks_asked", lambda page: False)
+    card = [
+        "STOP was pressed",
+        "Press Resume (top right)",
+        'Press "Try again"',
+        "Why: Try again does this step again.",
+    ]
+    monkeypatch.setattr(snap, "_card_lines", lambda page: card)
+    page = _ToolPage()
+    page.on_click["STOP"] = lambda: page.shown.add(snap.TOOL_TRY_AGAIN)
+
+    readings = snap._act_tool_halted(page, SimpleNamespace())
+
+    assert readings == [("halted card", " | ".join(card))]
+    assert page.order == ["click:STOP"]
+
+
+def test_tool_halted_says_a_scan_that_ended_before_the_stop_and_presses_nothing(
+    snap, monkeypatch
+) -> None:
+    monkeypatch.setattr(snap, "_marks_asked", lambda page: True)
+    page = _ToolPage()
+
+    assert snap._act_tool_halted(page, SimpleNamespace()) == [
+        ("halted card", snap.TOOL_SCAN_ENDED_FIRST)
+    ]
+    assert snap._after_tool_halted(page, SimpleNamespace()) == []
+    assert page.order == []
+
+
+@pytest.mark.parametrize(
+    ("warning", "said"),
+    [
+        ("", "none"),
+        (
+            "the well view failed: RecursionError (see the server's log)",
+            "the well view failed: RecursionError (see the server's log)",
+        ),
+    ],
+)
+def test_tool_halted_resumes_tries_again_and_reads_the_warning_line(
+    snap, monkeypatch, warning: str, said: str
+) -> None:
+    note = "1 of 72: B2_0001 (0:01 so far)"
+    monkeypatch.setattr(snap, "_wait_for_the_scan", lambda page: [("note", note)])
+    monkeypatch.setattr(snap, "_chip_words", lambda page: "smc is working")
+    monkeypatch.setattr(snap, "_warning_line", lambda page: warning)
+    page = _ToolPage(shown={snap.TOOL_TRY_AGAIN, snap.TOOL_RESUME})
+    page.on_click[snap.TOOL_RESUME] = lambda: page.shown.discard(snap.TOOL_RESUME)
+    page.on_click[snap.TOOL_TRY_AGAIN] = lambda: page.shown.discard(snap.TOOL_TRY_AGAIN)
+
+    readings = snap._after_tool_halted(page, SimpleNamespace())
+
+    assert readings == [
+        ("after try again", f"smc is working; {note}"),
+        ("warning line", said),
+    ]
+    timeout = f"{snap.TOOL_SCAN_TIMEOUT_S * 1000:g}"
+    assert page.order == [
+        f"click:{snap.TOOL_RESUME}",
+        f"wait:{snap.TOOL_RESUME}@{timeout}",
+        f"click:{snap.TOOL_TRY_AGAIN}",
+        f"wait:{snap.TOOL_TRY_AGAIN}@{timeout}",
+    ]
+
+
+def test_the_warning_line_is_the_lines_the_page_draws_or_nothing(snap) -> None:
+    page = MagicMock()
+    page.locator.return_value.all_inner_texts.return_value = ["  a line \n", " "]
+    assert snap._warning_line(page) == "a line"
+    page.locator.return_value.all_inner_texts.return_value = []
+    assert snap._warning_line(page) == ""
+    page.locator.assert_called_with(f".{snap.TOOL_WARNING_CLASS}:visible pre")

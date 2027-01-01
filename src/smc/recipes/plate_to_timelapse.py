@@ -250,8 +250,13 @@ EDGE_MISSED: Final = (
     "not, press Start a new plate and show it again; if it is, look for a bubble or liquid "
     "at the walls there, then press Try again"
 )
-#: What a registration that failed there adds to the plugin's words (D59).
-SHOWN_WELL: Final = "{words}; the well you brought under the objective must be {well}"
+#: What a registration that failed there says before the plugin's words (D59, m5 §45 D6):
+#: the question to ask oneself first, then the way out, then what the plugin said, which came
+#: first and buried them.
+SHOWN_WELL: Final = (
+    "is the well you brought under the objective {well}? If not, press Start a new plate "
+    "and show it again; if it is: {words}"
+)
 
 #: What the plate screen's card says first while the frame of Z is in doubt (D83): before the
 #: plate goes on nothing is lost by the turn and the new start, which lose the plate's place
@@ -696,7 +701,7 @@ def _missed_by_the_record(facts: RecipeFacts) -> tuple[str, ...] | str:
 
 
 def _registration_failed(facts: RecipeFacts, words: str) -> str:
-    """The words of a registration that failed: the plugin's, and on a stand whose XY restarts the well to check (D59)."""
+    """The words of a registration that failed: the plugin's, on a stand whose XY restarts after the well to check (D59, m5 §45 D6)."""
     if not facts.xy_restarts:
         return words
     return SHOWN_WELL.format(words=words, well=question_well(facts))
