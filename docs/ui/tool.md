@@ -91,7 +91,11 @@ begin` whatever the document holds; an open stand with nothing asked yet says `B
 (the step's title and its detail; the rail above says `Step 9 of 17`), a **progress bar**
 (filling when the tool reports a count of fields, moving without a value otherwise, so that a
 screen that does not change still shows that smc works) and one line of words that changes at every tick: `12 of 72: B3_0011 (0:20 so far)`
-while a scan runs, the time alone (`0:20 so far`) when the step reports no count. A step that
+while a scan runs, the time alone (`0:20 so far`) when the step reports no count. While a
+time-lapse runs, the line ends with who follows the position just visited (timelapse §4.10 D95):
+`1 of 6: time point 1 of 3, B2_1, followed by the tracker synthetic (0:20 so far)`, or
+`..., not followed` (no calibration, or a tracker that gave up: an `assumed` line says why), or
+`..., no tracker` when none was asked; a dry run starts none and says nothing of it. A step that
 **never drives the stand** (`cells`, `density`, `route`, `nis-export`: the plugins that say
 `offline`) adds `The stand does not move: smc is working on what it already measured.`, because
 the stage and the zoom, the usual signs of work, do not change then and a still screen looks
@@ -898,8 +902,11 @@ Under the time, one line for each thing the list does not carry, which the opera
 The recipe's line on the bench says the wells left out too (`...; left out of the list: ...`).
 
 The **time-lapse's done screen** (`plate-to-timelapse`) says how long it took and how many actions
-were yours, under it what the run assumed (`assumed` lines of the tool, such as a Z carried over
-from the map), `Written to <folder>`, and **two links** of the plate's files: the folder of the
+were yours, under it where the time-lapse is, **which tracker followed the objects** (timelapse
+§4.10 D95: `The objects were followed by the tracker synthetic`, `..., except B2_1` for the
+positions that ended not followed, `The tracker synthetic followed no object`, or `No tracker
+followed the objects`) and then what the run assumed (`assumed` lines of the tool, such as a Z
+carried over from the map), `Written to <folder>`, and **two links** of the plate's files: the folder of the
 time-lapse (`timelapse/<token>/`, one folder per position, `t####_<channel>.tif` files) and, as a
 link served from `/run-files/`, the **root companion** `ome-tiff.companion.ome` of that folder
 (*Time-lapse companion (for Fiji)*): opening it in Fiji with Bio-Formats shows every position
@@ -1187,9 +1194,13 @@ and another it cannot is the operator's to choose in the *Recipe* select.
   1280 x 620), `tool-mark-visited` (a card ticked in each well and *Next* pressed),
   `tool-mark-keys` (with a card's checkbox focused: `N`, `K` and `D`, each waited for on the status
   line), `tool-mark-driven` (timelapse §4.3 D44, #1067; §4.6 D72): `Escape`, *Drive* and a click
-  on B2's mark, which sends the stage there, and the line the page says when the drive ended, and
-  last `tool-lapse-end` (§4.9, #1233): *Chosen: go on*, then the done screen of the time-lapse or, on
-  `demo-zeiss-rough`, the refusal's line at the marks. On
+  on B2's mark, which sends the stage there, and the line the page says when the drive ended,
+  `tool-lapse-imaging` (§4.10, #1073): *Chosen: go on*, photographed once the progress line says a
+  time point is going (`time point 1 of 3, ...`), so that the tracker's name in it is read; if the
+  time-lapse ended before it was read the state says so; not reached on `demo-zeiss-rough`, whose
+  Z is in doubt so that none starts, and
+  last `tool-lapse-end` (§4.9, #1233): *Chosen: go on* when the screen still offers it, then the
+  done screen of the time-lapse or, on `demo-zeiss-rough`, the refusal's line at the marks. On
   the plain demo every state that goes on from a press is
   named not reached (`the recipe is refused before its first step on this stand (#868)`,
   or no sample to register from): the page has no button to go on with. On `demo-zeiss` the

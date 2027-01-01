@@ -36,8 +36,9 @@ in the smc folder; until then `smc run` answers `no plugin named 'timelapse'`, a
 
 1. **Everything that can be refused is refused before anything moves**: two positions with one
    name (compared without case), a name that is no folder name, channels the stand does not
-   have (`demo-zeiss` has none), a tracker that does not load, and a Z the stand would refuse
-   at **every** position (*When something fails*).
+   have (a stand with no `Channel` group has none; `demo-zeiss` has `BF` and `GFP`, as the
+   Zeiss's own), a tracker that does not load, and a Z the stand would refuse at **every**
+   position (*When something fails*).
 2. **An engaged autofocus is switched off and read back** before the first move, as
    `goto-point` does; the result's first `assumed` line says so. This version holds Z with the
    stage at every position.
