@@ -866,6 +866,95 @@ def test_a_halted_stand_is_refused_before_the_lock_is_read(
     assert not [e for e in _events(run_doc) if e.kind == "answered"]
 
 
+def test_a_refused_answer_keeps_the_step_and_the_title_of_the_line(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # #1204 D2, F3: the worker refuses before it sets the step it is at, and the line read
+    # "Step 1 of 3" for a refusal at the second one.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    _click(page, LOCK_ASK_RECIPE)
+    asked = page.status().recipe
+    assert asked is not None
+    assert (asked.step, asked.title) == (2, "The focus")
+
+    _click(page, LOCK_ASK_RECIPE)
+
+    line = page.status().recipe
+    assert line is not None
+    assert (line.step, line.steps, line.title) == (2, 3, "The focus")
+    # The refusal alone: no "Step 2 of 3," before it (the line's own step says that).
+    assert line.text == NOT_LOCKED_YET
+    assert line.asking is False
+
+
+def test_a_refusal_in_a_process_started_again_says_the_documents_step(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # No last line to take the step from: the run document's own, and no title, which only
+    # the worker knows.
+    first = make_page()
+    first.choose_plate("96-well")
+    first.select_text("B2")
+    _click(first, LOCK_ASK_RECIPE)
+    first.close()
+    page = make_page()
+
+    _click(page, LOCK_ASK_RECIPE)
+
+    line = page.status().recipe
+    assert line is not None
+    assert (line.step, line.title, line.text) == (2, "", NOT_LOCKED_YET)
+
+
+def test_an_unreadable_document_keeps_the_step_of_the_last_line(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Refused before the worker reads the timeline at all: the last line of the same recipe
+    # is all there is.
+    original = session_module.StandSession.document
+
+    def document(self: PlatePage) -> tuple[RunDocument, str | None]:
+        if HELD["on"]:
+            return RunDocument.new(), f"{run_doc}: could not be read (held)"
+        return original(self)
+
+    monkeypatch.setattr(session_module.StandSession, "document", document)
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    _click(page, LOCK_ASK_RECIPE)
+    HELD["on"] = True
+
+    _click(page, LOCK_ASK_RECIPE)
+
+    line = page.status().recipe
+    assert line is not None
+    assert (line.step, line.title) == (2, "The focus")
+
+
+def test_the_last_line_of_another_recipe_gives_no_step_and_no_title(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    _click(page)
+    asked = page.status().recipe
+    assert asked is not None
+    assert (asked.recipe, asked.step) == ("A test recipe", 2)
+
+    _click(page, LOCK_ASK_RECIPE)
+
+    line = page.status().recipe
+    assert line is not None
+    assert (line.step, line.title) == (1, "")
+    assert line.text == "this run document holds the timeline of test-recipe v1"
+
+
 def test_a_timeline_of_another_recipe_is_the_outcome(
     make_page: Callable[..., PlatePage], run_doc: Path
 ) -> None:
