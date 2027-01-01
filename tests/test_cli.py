@@ -572,7 +572,6 @@ def test_doctor_on_the_demo_says_speed_and_tolerance_not_reported() -> None:
 
 
 DEMO_SAMPLE_TOML = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
-DEMO_ZEISS_TOML = Path(__file__).resolve().parents[1] / "profiles" / "demo-zeiss.toml"
 
 
 @pytest.mark.demo
@@ -2179,10 +2178,12 @@ def test_snap_channel_on_a_stand_without_channels_is_refused_like_a_missing_capa
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "frame.tif"
+    stand = tmp_path / "stand"
+    stand.mkdir()
+    toml = channel_stand(stand, lines=[])  # demo-zeiss without its Channel group
 
-    # demo-zeiss has no Channel group (the timelapse contract is written for that).
     result = runner.invoke(
-        app, ["snap", "-p", str(DEMO_ZEISS_TOML), "--channel", "BF", "--out", str(out)]
+        app, ["snap", "-p", str(toml), "--channel", "BF", "--out", str(out)]
     )
 
     assert result.exit_code == 1, result.output

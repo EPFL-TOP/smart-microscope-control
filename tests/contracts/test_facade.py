@@ -124,7 +124,8 @@ def test_teardown_puts_the_stand_back_where_it_started(
             other = next(label for label in turret.labels() if label != current)
             turret.select(other, confirm=True)
         if channels is not None:
-            channels.select("FITC")
+            current = channels.current()
+            channels.select([name for name in channels.names() if name != current][-1])
     if autofocus is not None and envelope.offset_native is not None:
         # With the autofocus off: it moves only the offset lens. A one-shot
         # autofocus (DF2) holds no offset to move (m4 §11.6).

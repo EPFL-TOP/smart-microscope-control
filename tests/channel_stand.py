@@ -1,11 +1,12 @@
 """``demo-zeiss`` with a ``Channel`` group of the test's own, for the lit-frame tests (m4 §13.7, #862).
 
-``demo-zeiss`` has no ``Channel`` group on purpose (the ``timelapse`` contract is
-written for that), and the stand's own presets name labels ``FakeMTB`` lacks. So
-a test that needs channels on the real ``UniMMCore`` copies ``demo-zeiss.toml``
-and ``.cfg`` into its ``tmp_path`` and appends ``BF`` and ``GFP`` lines built
-from the labels ``FakeMTB`` itself offers: read from a throwaway open of the
-demo, never typed. ``demo-zeiss``'s own files stay untouched.
+``demo-zeiss`` has a ``Channel`` group of its own (timelapse §4.10 D93), and the
+lit-frame tests need presets of their own, built from labels they choose, or no
+group at all. So a test copies ``demo-zeiss.toml`` and ``.cfg`` into its
+``tmp_path``, drops the ``.cfg``'s ``#py ConfigGroup,`` lines and appends ``BF``
+and ``GFP`` lines built from the labels ``FakeMTB`` itself offers: read from a
+throwaway open of the demo, never typed. ``lines=[]`` gives a stand with no
+``Channels`` at all. ``demo-zeiss``'s own files stay untouched.
 """
 
 from __future__ import annotations
@@ -98,14 +99,16 @@ def channel_stand(
     Python devices, its ``.cfg`` sits beside it), with the slot on the Colibri
     and the LED the demo's own startup line chooses; a test that needs the
     stand as the real one opens, with none chosen, sets ``LED`` to ``None``.
-    ``lines`` replaces the channels built from ``FakeMTB``'s labels (a test of
-    how the stand's own lines load).
+    The ``.cfg``'s own ``#py ConfigGroup,`` lines are left out, and ``lines``
+    replaces the channels built from ``FakeMTB``'s labels (a test of how the
+    stand's own lines load); ``lines=[]`` gives a stand with no ``Channels``.
     """
     if lines is None:
         lines = channel_lines(fake_labels(), gfp_exposure_ms=gfp_exposure_ms)
-    cfg = DEMO_ZEISS_CFG.read_text(encoding="utf-8")
+    own = DEMO_ZEISS_CFG.read_text(encoding="utf-8").splitlines()
+    cfg = [line for line in own if not line.startswith("#py ConfigGroup,")]
     (folder / "demo-zeiss.cfg").write_text(
-        cfg + "\n".join(lines) + "\n", encoding="utf-8"
+        "\n".join([*cfg, *lines]) + "\n", encoding="utf-8"
     )
     toml = folder / "demo-zeiss.toml"
     toml.write_text(DEMO_ZEISS_TOML.read_text(encoding="utf-8"), encoding="utf-8")

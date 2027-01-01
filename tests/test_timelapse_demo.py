@@ -23,6 +23,7 @@ import numpy.typing as npt
 import pytest
 import tifffile
 
+from channel_stand import channel_stand
 from recording_autofocus import RecordingAutofocus
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
@@ -644,17 +645,23 @@ def test_a_failed_move_is_that_visits_problem_and_the_loop_goes_on(
 
 
 def test_channels_on_a_stand_without_channels_are_refused_before_any_move(
-    demo_zeiss_microscope: Microscope, tmp_path: Path
+    mm_available: bool, tmp_path: Path
 ) -> None:
-    assert demo_zeiss_microscope.get(Channels) is None
-    before = demo_zeiss_microscope.require(XYStage).position_um()
-    with pytest.raises(PluginRunError) as info:
-        _run(demo_zeiss_microscope, tmp_path / "run.json", _params(channels=["DAPI"]))
-    assert str(info.value) == (
-        "timelapse: channels DAPI were asked, and this stand has no Channels: run with "
-        "channels=[] to take the light as it stands"
-    )
-    assert demo_zeiss_microscope.require(XYStage).position_um() == before
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    folder = tmp_path / "stand"
+    folder.mkdir()
+    # ``demo-zeiss`` without its Channel group.
+    with Microscope.open(channel_stand(folder, lines=[])) as stand:
+        assert stand.get(Channels) is None
+        before = stand.require(XYStage).position_um()
+        with pytest.raises(PluginRunError) as info:
+            _run(stand, tmp_path / "run.json", _params(channels=["DAPI"]))
+        assert str(info.value) == (
+            "timelapse: channels DAPI were asked, and this stand has no Channels: run "
+            "with channels=[] to take the light as it stands"
+        )
+        assert stand.require(XYStage).position_um() == before
 
 
 def test_a_channel_the_stand_lacks_is_refused_with_the_stands_names(
