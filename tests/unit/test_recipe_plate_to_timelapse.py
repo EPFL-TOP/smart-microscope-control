@@ -1344,8 +1344,11 @@ def test_a_failed_registration_names_the_well_to_check_only_where_xy_restarts() 
     assert isinstance(run, Run)
     assert run.failed_words is not None
     assert run.failed_words(_facts(), "no well measured") == "no well measured"
+    # #1204 D6, F8: the question to ask oneself first, then the way out, then the plugin's
+    # words, which came first and buried it.
     assert run.failed_words(_facts(xy_restarts=True), "no well measured") == (
-        "no well measured; the well you brought under the objective must be B2"
+        "is the well you brought under the objective B2? If not, press Start a new plate "
+        "and show it again; if it is: no well measured"
     )
 
 
@@ -1500,7 +1503,10 @@ def test_the_missed_edge_names_the_well_of_the_question() -> None:
     assert "is the well you brought under the objective B2?" in problem
     assert "C3" not in problem
     [run] = _step("register").actions
-    assert run.failed_words(facts, "no well measured").endswith("must be B2")
+    assert run.failed_words(facts, "no well measured") == (
+        "is the well you brought under the objective B2? If not, press Start a new plate "
+        "and show it again; if it is: no well measured"
+    )
     [ask, _place] = _step("find-plate").actions
     refused = ask.refuse_when(replace(facts, objective=FORTY_X))
     assert "B2" in refused

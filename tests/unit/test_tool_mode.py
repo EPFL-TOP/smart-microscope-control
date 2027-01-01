@@ -29,6 +29,7 @@ from smc.ui.tool import (
     TAB_TITLES,
     ToolScreen,
     ToolState,
+    halted_card,
     progress_words,
     request_card,
     still_line,
@@ -161,6 +162,22 @@ def test_request_card_of_the_ended_screens_button_says_try_again() -> None:
     card = request_card(None, "", _state("ended", LABEL_TRY_AGAIN), connected=True)
 
     assert card.press == f'Press "{LABEL_TRY_AGAIN}"'
+
+
+def test_the_halted_card_says_resume_then_the_states_own_button() -> None:
+    # #1204 D4: the way on after a STOP is *Resume*, then the button the screen has (FM-155:
+    # its words, never a name the card types).
+    card = halted_card(_state("ended", LABEL_TRY_AGAIN))
+
+    assert card.headline == "STOP was pressed"
+    assert card.steps == ("Press Resume (top right)",)
+    assert card.press == f'Press "{LABEL_TRY_AGAIN}"'
+    assert card.why == (
+        "Why: Try again does this step again. A scan keeps the wells it finished, and "
+        "takes again the one it was in."
+    )
+    closed = halted_card(_state("ended", LABEL_CONNECT))
+    assert closed.press == f'Press "{LABEL_CONNECT}"'
 
 
 @pytest.mark.parametrize("name", ["cells", "route", "nis-export", "density", "report"])

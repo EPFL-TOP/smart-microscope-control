@@ -253,6 +253,8 @@ from smc.ui.shift_overlay import (
 from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
+    CONNECT_ACTIVITY,
+    CONNECTING,
     EDIT_CARD,
     EDIT_CARD_CELLS,
     ENDING_LIVE,
@@ -272,6 +274,7 @@ from smc.ui.tool import (
     ToolMode,
     ToolScreen,
     ToolState,
+    halted_card,
     lacks_card,
     progress_words,
     rail_parts,
@@ -525,6 +528,8 @@ MOSAIC_BACK_NAME = "smc-tool-mosaic-back"
 MOSAIC_BACK_LABEL = "Back to the well"
 #: The condenser's select, by which ``/ui-check`` finds it (m5 §31 D12).
 CONDENSER_SELECT_NAME = "smc-tool-condenser"
+#: The warning line, by which ``/ui-check`` reads that no line of trouble is up (m5 §45 D3).
+WARNING_LINE_NAME = "smc-tool-warning"
 #: The fixed width of the condenser row's text: ``_prose`` stretches to the width, and a stretched
 #: text pushed the select to the far end of the row (the prototype of m5 §31.1).
 CONDENSER_LABEL_PX = 90
@@ -536,6 +541,9 @@ MOSAIC_IMAGING_TITLE = "{well} (imaging): {placed} of {planned} fields"
 MOSAIC_MISSING = "{count} missing"
 MOSAIC_MISSING_OUTLINED = "{count} missing, outlined in red"
 MOSAIC_CLICK_HINT = "click a field to open its frame"
+#: What the marks screen's title says instead: a click there marks an object or takes a mark
+#: off, never opens a frame (m5 §45 D7).
+MOSAIC_MARK_HINT = "click to add an object, click a circle to remove it"
 #: The note under the title for a camera that sits off the stage's axes (#1048): the frames are
 #: turned back by its matrix, so the tiles' edges are tilted and the picture is right. From half a
 #: degree, which is 13 µm across a 1412 px frame at 1.1 µm (a staircase of two canvas pixels at
@@ -797,10 +805,16 @@ def _set_options(select: Any, options: tuple[tuple[str, str], ...]) -> None:
 
     Param takes a dict whose keys only changed places for no change, so Panel would send
     nothing and the browser would keep the old order (timelapse §4.6 D70: the marks screen's
-    plate order over the scan's), while ``N`` and ``P`` walk the server's (FM-161).
+    plate order over the scan's), while ``N`` and ``P`` walk the server's (FM-161, FM-384). That
+    is the one change the watchers miss, so the trigger is for it alone: on an empty
+    ``options`` a trigger recurses in a widget that a document holds, which is every widget of
+    a served page (m5 §45 D3, FM-400).
     """
-    select.options = dict(options)
-    select.param.trigger("options")
+    offered = dict(options)
+    reordered = bool(offered) and select.options == offered
+    select.options = offered
+    if reordered:
+        select.param.trigger("options")
 
 
 #: The CSS name of the header row, which ``/ui-check`` reads the height of (``header row:``): a
@@ -1055,7 +1069,7 @@ def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
     return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
 
 
-def _mosaic_title(picture: WellPicture) -> str:
+def _mosaic_title(picture: WellPicture, *, marks: bool = False) -> str:
     """The well's title: its fields on it, and, once it is finished, how many are missing and whether the red boxes show them (D41, D45).
 
     A well restored from a run document without its plan knows how many fields are missing and
@@ -1076,7 +1090,7 @@ def _mosaic_title(picture: WellPicture) -> str:
                 count=absent
             )
         )
-    notes.append(MOSAIC_CLICK_HINT)
+    notes.append(MOSAIC_MARK_HINT if marks else MOSAIC_CLICK_HINT)
     return "; ".join(notes)
 
 
@@ -1295,6 +1309,9 @@ class ToolView:
         #: The clock the working panel's time is read against, UTC. The timeline's stamps are
         #: the worker's and this is the server's; a test sets it.
         self._now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+        #: When this tab first saw the stand being opened, ``None`` when it is not: the time
+        #: the working panel counts for a connect (m5 §45 D5).
+        self._connecting_since: datetime | None = None
         #: The run document this view's state is of: a new plate (any tab's) changes the page's,
         #: and the view forgets what it kept of the last one (``_forget_the_document``, #858).
         self._run_doc = page.run_doc
@@ -1398,6 +1415,9 @@ class ToolView:
         self._mosaic_well: str | None = None
         self._mosaic_chosen = False
         self._mosaic_drawn: tuple[int, str, int, bool] | None = None
+        #: Whether the well's title drawn is the marks screen's (m5 §45 D7): the same well on
+        #: another screen is drawn again for its title.
+        self._mosaic_marking = False
         self._mosaic_run: int | None = None
         self._mosaic_switched: int | None = None
         self._mosaic_read = False
@@ -1479,7 +1499,9 @@ class ToolView:
         self.stop_button = pn.widgets.Button(label="STOP", color="danger")
         self.resume_button = pn.widgets.Button(label="Resume", visible=False)
         self.bench_link = pn.pane.HTML(_link(BENCH_LINK), margin=(10, 10))
-        self.message = _prose(styles={"color": WARNING})
+        self.message = _prose(
+            styles={"color": WARNING}, css_classes=[WARNING_LINE_NAME]
+        )
         self.message.visible = False
         #: The same words under the enlarged picture, which covers the line above (m5 §43 D3):
         #: the first of the image view's ``below``, shown only while the view is enlarged.
@@ -2949,7 +2971,7 @@ class ToolView:
         picture = None if mosaics is None or well is None else mosaics.picture(well)
         if mosaics is None or well is None or picture is None:
             return
-        title = _mosaic_title(picture)
+        title = _mosaic_title(picture, marks=state.screen == "marks")
         stage_x, stage_y = picture_point(picture.canvas, self._flips(), x, y)
         if state.screen == "marks":
             self._on_mark_tap(well, stage_x, stage_y, self._radius_um(picture))
@@ -3439,16 +3461,22 @@ class ToolView:
         # never a read of the file here (FM-145).
         marks = tuple(m for m in self._view_marks() if m.well == well)
         current = self.page.current_mark()
+        marking = self.state is not None and self.state.screen == "marks"
         # A tick, a visit and a removal each change how a circle looks (D53): the picture is
-        # drawn again when any of them does, and only then.
-        if self._mosaic_drawn == (mosaics.run_id, well, *counted) and tuple(
-            self._spot_look(m, current) for m in marks
-        ) == tuple((spot.text, spot.colour) for spot in self._spots_drawn):
+        # drawn again when any of them does, or when the screen changes what its title says a
+        # click does, and only then.
+        if (
+            self._mosaic_drawn == (mosaics.run_id, well, *counted)
+            and marking == self._mosaic_marking
+            and tuple(self._spot_look(m, current) for m in marks)
+            == tuple((spot.text, spot.colour) for spot in self._spots_drawn)
+        ):
             return
         picture = mosaics.picture(well)
         if picture is None:
             return
         self._mosaic_drawn = (mosaics.run_id, well, picture.placed, picture.imaging)
+        self._mosaic_marking = marking
         flips = self._flips()
         spots = self._spots_of(picture, marks, current)
         self._spots_drawn = spots
@@ -3457,7 +3485,7 @@ class ToolView:
             bit_depth=8,
             pixel_size_um=picture.canvas.um_per_px,
             boxes=missing_boxes(picture, flips),
-            title=_mosaic_title(picture),
+            title=_mosaic_title(picture, marks=marking),
             note=_mosaic_note(picture),
             max_side_px=LIVE_MAX_SIDE_PX if picture.imaging else STILL_MAX_SIDE_PX,
             # The picture is the 8 bits the builder stretched, its dark grey the pixels no frame
@@ -5673,6 +5701,11 @@ class ToolView:
         state, the question's parts and the plugins' ``offline`` flags, never from a line's
         words (FM-155), and drawn from what the last refresh read (FM-145, FM-151).
         """
+        if status.running != CONNECT_ACTIVITY:
+            self._connecting_since = None
+        elif self._connecting_since is None:
+            # The first tick that sees the connect: the panel counts its own time from here.
+            self._connecting_since = self._now()
         mode = tool_mode(state, halted=status.halted)
         self.mode_chip.object = MODE_WORDS[mode]
         self.mode_chip.styles = _chip_styles(mode)
@@ -5703,6 +5736,11 @@ class ToolView:
             left, other = other, left
         if screen in ("plate", "focus", "marks", "choice"):
             left.show_card(card)
+        elif screen == "going" and self._connecting_since is not None:
+            # The stand is being opened (m5 §45 D5): the recipe's line is the last press's,
+            # and the time since the last stamp is not the connect's.
+            opening_s = (self._now() - self._connecting_since).total_seconds()
+            left.show_work(CONNECTING, "", None, progress_words(None, opening_s))
         elif screen == "going":
             progress = status.progress
             percent = (
@@ -5727,9 +5765,19 @@ class ToolView:
                 percent,
                 progress_words(progress, self._elapsed_s(), left_s),
             )
+        elif self._says_resume(status, state):
+            left.show_card(halted_card(state))
         else:
             left.hide()
         other.hide()
+
+    def _says_resume(self, status: PageStatus, state: ToolState) -> bool:
+        """Whether the ended screen has the card of a STOP, which says *Resume* first (m5 §45 D4).
+
+        Not on the screens with no button (a stand that lacks something, a place lost): there
+        is nothing to press after *Resume* there, and their own words say the way out.
+        """
+        return state.screen == "ended" and status.halted and state.label is not None
 
     def _z_first(self, status: PageStatus, state: ToolState) -> AskText | None:
         """What the recipe asks before the plate goes on while the frame of Z is in doubt, on the plate screen alone (timelapse §4.9 D83).
@@ -5897,8 +5945,11 @@ class ToolView:
         _say(self.recipe_line, RECIPE_LINE.format(title=title))
 
     def _draw_lead(self, status: PageStatus, state: ToolState) -> None:
-        """The ended screen's line above its button; every other screen's first line is the card or the working panel (``_draw_state``)."""
-        if state.screen == "ended":
+        """The ended screen's line above its button; every other screen's first line is the card or the working panel (``_draw_state``).
+
+        The card of a STOP (``_says_resume``) stands there instead of the line.
+        """
+        if state.screen == "ended" and not self._says_resume(status, state):
             # A stand that lacks something the recipe needs says so, in the words of the card
             # and of ``smc recipes check`` (m5 §35 D4, D6); no press could change it.
             text = (
@@ -6149,7 +6200,13 @@ class ToolView:
         return ()
 
     def _zoom_target(self) -> str | None:
-        """The well the zoom frames (D18): the stage's last well, else the page's first chosen one, else none (the whole plate)."""
+        """The well the zoom frames (D18): the stage's last well, else the page's first chosen one, else none (the whole plate).
+
+        While smc asks the operator to show it a well (timelapse §4.5 D58), the zoom frames the
+        well it asks for (m5 §45 D6): the stage's readback there is in no plate's frame yet.
+        """
+        if self.state is not None and shows_the_arrows(self.state.ask):
+            return self._first_well()
         if self._zoom_well is not None:
             return self._zoom_well
         selected = self.page.selection

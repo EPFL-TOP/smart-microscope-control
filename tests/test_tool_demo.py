@@ -41,6 +41,8 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pytest.importorskip("panel")
 
+from bokeh.document import Document
+
 from smc.data.draw import Canvas
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret
@@ -1857,6 +1859,87 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
         if e.step == "map" and e.action == "scan" and e.kind == "ended"
     ]
     assert scans == ["stopped", "done"]
+
+
+@pytest.mark.parametrize("stop_in", ["first", "second"])
+def test_a_stop_in_the_wells_scan_then_resume_and_try_again_goes_to_the_marks(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch, stop_in: str
+) -> None:
+    # #1204 D3, F18: after STOP in the time-lapse's scan of the wells, then *Resume* and *Try
+    # again*, the well select was emptied while a document held it and the tool said
+    # "the well view failed: RecursionError". It is emptied by a STOP in the first well,
+    # whose picture the continued scan does not keep; a STOP in the second keeps the first,
+    # which is not scanned again.
+    real_check = scan_plugin._check_well
+    real_put = WellMosaics.put
+    pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
+    said: list[str] = []
+    held: list[bool] = []
+
+    def check(camera: Any, plan: Any, stand: Any, at: str) -> None:
+        calls.append(at)
+        wells = [call for call in calls if call.startswith(" at well ")]
+        if held and at.startswith(" at well "):
+            # The continued scan before its first field: its builder has no well, and two
+            # ticks draw that (the window of D3, which a loaded runner could miss).
+            held.clear()
+            seen = len(said) + 2
+            deadline = time.monotonic() + WAIT_S
+            while len(said) < seen and time.monotonic() < deadline:
+                time.sleep(0.01)
+        if (
+            stop_in == "second"
+            and "page" in pressed
+            and at.startswith(" at well ")
+            and at != wells[0]
+        ):
+            pressed.pop("page").stop()
+        real_check(camera, plan, stand, at)
+
+    def put(builder: WellMosaics, shown: Any) -> None:
+        real_put(builder, shown)
+        if stop_in == "first" and "page" in pressed:
+            pressed.pop("page").stop()
+
+    monkeypatch.setattr(scan_plugin, "_check_well", check)
+    monkeypatch.setattr(WellMosaics, "put", put)
+    page = make_page()
+    view = ToolView(page)
+    real_tick = view.tick
+
+    def tick() -> None:
+        real_tick()
+        said.append(view.message.object)
+
+    monkeypatch.setattr(view, "tick", tick)
+    # A served page's widgets are held by a document, and only there does D3 recurse.
+    view.layout.get_root(Document())
+    view.tick()
+    view.recipe_select.value = PLATE_TO_TIMELAPSE.name
+    _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
+    pressed["page"] = page
+
+    assert _press(view)[-1] == "ended"
+    assert "page" not in pressed  # the STOP was pressed, once
+    first = next(c for c in calls if c.startswith(" at well ")).removeprefix(
+        " at well "
+    )
+    stopped = RunDocument.load(page.run_doc).stages["scan"]
+    # No checkpoint is saved before a well is finished.
+    done = [] if stopped.checkpoint is None else stopped.checkpoint["wells_done"]
+    assert done == ([] if stop_in == "first" else [first])
+
+    view.resume_button.clicks += 1
+    held.append(True)
+    before = len(said)
+    assert _press(view)[-1] == "marks"
+
+    # No tick of the continued scan said a line of trouble; a later one would take it away.
+    assert [line for line in said[before:] if line] == []
+    assert RunDocument.load(page.run_doc).stages["scan"].status is StageStatus.done
+    assert calls.count(f" at the end of well {first}") == 1, calls
 
 
 def _plate_to_done(view: ToolView) -> None:

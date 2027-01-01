@@ -1519,6 +1519,83 @@ def test_the_connect_line_waits_for_the_connect_to_end_and_goes_with_one_that_wo
         page.release()
 
 
+@pytest.fixture
+def held_connect(tmp_path: Path) -> Iterator[tuple[PlatePage, threading.Event]]:
+    """A page whose Connect waits for the event, as a hung login to the MTB server does (m1 §8 D24)."""
+    release = threading.Event()
+
+    def opener() -> Microscope:
+        assert release.wait(WAIT_S)
+        return Microscope.from_core(
+            cast("Any", FakeCore.demo_like()), _recipe_profile()
+        )
+
+    page = PlatePage.closed(_recipe_profile(), tmp_path / "run.json", opener=opener)
+    try:
+        yield page, release
+    finally:
+        release.set()
+        page.close()
+        page.release()
+
+
+def test_connecting_in_the_middle_of_a_recipe_says_so_and_counts_from_the_connect(
+    held_connect: tuple[PlatePage, threading.Event],
+) -> None:
+    # #1204 D5: 60 s of `smc is waiting for you` over a disabled button, while the stand was
+    # being opened. The time is the connect's own, not the time since the last stamp, which is
+    # a question's here: asked ten minutes ago, it would read 10:00 one second after the press.
+    page, release = held_connect
+    at = datetime.now(timezone.utc)
+    ask(page, "focus-map", "focus-map", utc=at - timedelta(minutes=10))
+    view = shown(page)
+    view._now = lambda: at
+
+    press(view)
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert view.mode_chip.object == MODE_WORDS["working"]
+    assert headline(view) == "Connecting to the stand\N{HORIZONTAL ELLIPSIS}"
+    assert view.state_panel.words.object == "0:00 so far"
+    assert not view.button.visible
+    view._now = lambda: at + timedelta(seconds=7)
+    view.tick()
+    assert view.state_panel.words.object == "0:07 so far"
+
+    release.set()
+    assert page.join(WAIT_S), "the connect did not end"
+    view.tick()
+
+    assert view.state.screen == "focus"
+    assert view.button.label == LABEL_FOCUSED
+    # The next connect counts from its own start, not from this one's.
+    assert view._connecting_since is None
+
+
+def test_a_connect_that_ends_is_no_turn(
+    held_connect: tuple[PlatePage, threading.Event],
+) -> None:
+    # m5 §40 D6: the question was already waiting before the press, so the operator is not
+    # called back for it when the stand is open.
+    page, release = held_connect
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    written = _turns(view)
+
+    press(view)
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "going"
+    release.set()
+    assert page.join(WAIT_S), "the connect did not end"
+    view.tick()
+
+    assert view.state.screen == "focus"
+    assert written == []
+
+
 def test_the_recipe_running_is_the_going_screen_with_the_line_and_no_button(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8506,6 +8583,47 @@ def test_the_marks_well_select_lists_the_wells_in_plate_order(
 
 
 @pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_title_says_what_a_click_does_and_the_other_screens_keep_theirs(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1204 D7: `click a field to open its frame` over the marks screen, whose card says that a
+    # click adds an object. The picture is the same on the two screens, so the title alone
+    # has to be drawn again when the screen changes.
+    said = _with_line(page, monkeypatch)
+    seen: list[tuple[str, str | None]] = []
+
+    def on_the_going_screen(view: ToolView) -> None:
+        reach(page, "map")
+        stamp(page, "started", "map")
+        said.update(running=RUN_THE_RECIPE)
+        update(view)
+        assert view.state is not None
+        assert view.state.screen == "going"
+        _choose_well_view(view)
+        view.tick()
+        seen.append((_title(view), view._mosaic_well))
+        said.clear()
+
+    view, _plan = _marks_view(
+        page, monkeypatch, before_the_question=on_the_going_screen
+    )
+    ((going_title, going_well),) = seen
+
+    assert going_title.endswith("; click a field to open its frame")
+    assert view.state is not None
+    assert view.state.screen == "marks"
+    assert view._mosaic_well == going_well
+    assert _title(view).endswith(
+        "; click to add an object, click a circle to remove it"
+    )
+    # And back: the going screen says again what a click does there.
+    said.update(running=RUN_THE_RECIPE)
+    view.tick()
+    assert view.state.screen == "going"
+    assert _title(view).endswith("; click a field to open its frame")
+
+
+@pytest.mark.usefixtures("a_marks_question")
 def test_the_browser_gets_the_plate_order_after_the_scan_screen_drew_the_scans_order(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8536,6 +8654,29 @@ def test_the_browser_gets_the_choices_wells_in_the_order_the_keys_walk_them(
     view._sync_choice_well(("A2", "A1"), {}, listed=False)
 
     assert [value for _label, value in model.options] == ["A2", "A1"]
+
+
+def test_an_empty_select_on_a_page_is_written_without_recursing() -> None:
+    # #1204 D3: a STOP in the wells' scan left the well select with no option and the tool said
+    # `the well view failed: RecursionError`. A trigger by hand of an empty `options` recurses
+    # in a widget that a document holds, and in no other: without the Document this cannot fail.
+    for before in ((), (("B2", "B2"), ("B3", "B3"))):
+        select = pn.widgets.Select(options=dict(before))
+        select.get_root(Document())
+
+        tool_page_mod._set_options(select, ())
+
+        assert select.options == {}, before
+
+
+def test_the_same_wells_in_another_order_still_reach_the_browser() -> None:
+    # FM-384 holds after D3: param takes a reorder for no change and Panel sends nothing.
+    select = pn.widgets.Select(options={"B3": "B3", "B2": "B2"})
+    model = select.get_root(Document())
+
+    tool_page_mod._set_options(select, (("B2", "B2"), ("B3", "B3")))
+
+    assert [value for _label, value in model.options] == ["B2", "B3"]
 
 
 def test_n_and_p_go_through_the_choice_screens_wells_and_stop_at_each_end(
@@ -13111,6 +13252,74 @@ def test_the_ended_screens_new_plate_waits_for_resume_on_a_halted_stand(
     assert view.message.object == SCAN_HALTED
 
 
+def test_the_ended_screen_of_a_halted_stand_says_resume_then_try_again(
+    page: PlatePage,
+) -> None:
+    # #1204 D4: after a STOP, `This step did not finish.` stood over a disabled *Try again*
+    # and the way on was in a parenthesis of a technical paragraph.
+    connect(page)
+    reach(page, "map")
+    stamp(page, "started", "map")
+    stamp(page, "ended", "map", how="stopped", text="STOP was pressed")
+    page.stop()
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert card_lines(view) == [
+        "STOP was pressed",
+        "1. Press Resume (top right)",
+        '2. Press "Try again"',
+        "Why: Try again does this step again. A scan keeps the wells it finished, "
+        "and takes again the one it was in.",
+    ]
+    assert not view.lead.visible
+    assert view.button.disabled
+    assert view.mode_chip.object == MODE_WORDS["stopped"]
+
+    view.resume_button.clicks += 1
+    view.tick()
+
+    assert not view.state_panel.panel.visible
+    assert view.lead.object == "This step did not finish."
+    assert not view.button.disabled
+
+
+def test_a_halted_stand_that_lacks_a_need_has_no_stop_card(
+    bare_page: PlatePage,
+) -> None:
+    # The lacks' own words stay: no press of any kind could change them (D4).
+    page = bare_page
+    connect(page)
+    stamp(page, "started", "stand")
+    stamp(page, "ended", "stand", how="failed", text="connect: refused")
+    page.stop()
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == ("ended", None)
+    assert page.status().halted
+    assert not view.state_panel.panel.visible
+    assert view.lead.object == lacks_line(PLATE_TO_NIS.title, _bare_lacks())
+
+
+def test_a_halted_stand_whose_place_is_lost_has_no_stop_card(
+    zeiss_page: PlatePage,
+) -> None:
+    # Only a new plate gets the operator out: no card says to press *Try again*.
+    page = zeiss_page
+    ask_lapse(page, "focus-eye")
+    connect(page)
+    page.stop()
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == ("ended", None)
+    assert view.ended_title.object == PLACE_LOST_TITLE
+    assert page.status().halted
+    assert not view.state_panel.panel.visible
+
+
 def test_a_stand_that_lacks_a_need_is_not_offered_a_new_plate_that_would_lack_it_too(
     tmp_path: Path,
 ) -> None:
@@ -13183,6 +13392,27 @@ def test_a_lost_place_is_the_ended_screen_with_a_new_plate_in_place_of_the_butto
     # document's): the new plate keeps it, and its question is asked at once.
     assert page.recipe() is PLATE_TO_TIMELAPSE
     assert view.state.ask == "plate-on"
+
+
+def test_the_map_shows_the_well_asked_for_at_find_plate(zeiss_page: PlatePage) -> None:
+    # #1204 D6, F9: at a second plate the zoom framed the well the stage was last seen in, of
+    # the last plate's place, while the question asks for the first well clicked.
+    page = zeiss_page
+    connect(page)
+    page.choose_plate("96-well")
+    page.select_text("B2,C3")
+    ask_lapse(page, "find-plate")
+    view = ToolView(page)
+    view._zoom_well = "C3"
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.ask == "find-plate"
+    assert view.well_map.framed_well == "B2"
+    # The next ticks do not give the zoom back to the last well seen.
+    view._zoom_well = "C3"
+    view.tick()
+    assert view.well_map.framed_well == "B2"
 
 
 def test_a_plate_found_on_this_connection_is_not_lost(zeiss_page: PlatePage) -> None:
