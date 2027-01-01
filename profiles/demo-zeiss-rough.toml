@@ -124,6 +124,10 @@ why = "a well is 15.6 mm wide, 47 fields across at the 40x: 9 % of its width is 
 params = ["detector=blobs"]
 why = "the synthetic cells are bright round spots that the trained model does not see; on a real sample blobs are not cells"
 
+[suggest.timelapse]
+params = ["channels=[\"BF\", \"GFP\"]", "time_points=3", "interval_s=0", "z_planes=5", "z_step_um=2", "tracker=synthetic"]
+why = "the time-lapse of the Zeiss-like walk: three time points back to back, a stack of five planes 2 um apart in BF and GFP, followed on BF by the synthetic tracker; a stand with no suggestion takes the plugin defaults (three time points, one plane, the light as it stands, no tracker)"
+
 # The Zeiss's behaviours that have a fake or a key, switched on (smc.testing.rough_stand names each with
 # the session and the issue that measured it; `smc doctor -p demo-zeiss-rough` prints them).
 [rough]

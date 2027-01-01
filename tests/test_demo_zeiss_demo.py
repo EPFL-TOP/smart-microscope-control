@@ -29,6 +29,7 @@ from smc.hardware.backends.zeiss_mtb.api import MTBSessionError
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
+    Channels,
     LightSource,
     Shutter,
     XYStage,
@@ -134,6 +135,29 @@ def test_the_colibri_starts_on_an_led_and_lights_for_a_snap(
     with pytest.raises(HardwareError, match="no LED is selected"):
         shutter.set_open(True)
     assert stand.require(LightSource) is not None
+
+
+def test_demo_zeiss_has_the_zeiss_cfgs_channels(
+    demo_zeiss_microscope: Microscope,
+) -> None:
+    # timelapse §4.10 D93: the Zeiss's two presets, their keys in their order, with FakeMTB's
+    # labels as the values. The synthetic plate reads no channel: both show the same picture.
+    zeiss: dict[str, list[tuple[str, str]]] = {}
+    for line in ZEISS_CFG.read_text(encoding="utf-8").splitlines():
+        if line.startswith("#py ConfigGroup,Channel,"):
+            _, _, preset, device, prop, _ = line.split(",")
+            zeiss.setdefault(preset, []).append((device, prop))
+    assert list(zeiss) == ["BF", "GFP"]
+    channels = demo_zeiss_microscope.require(Channels)
+
+    assert channels.names() == list(zeiss)
+    for name, keys in zeiss.items():
+        settings = channels.preset(name).settings
+        assert [(device, prop) for device, prop, _ in settings] == keys, name
+    # The stand opens on none of them, and reads back what is selected.
+    assert channels.current() is None
+    for name in ("GFP", "BF"):
+        assert channels.select(name) == name
 
 
 def test_learn_then_stabilize_brings_z_back_after_a_move(
