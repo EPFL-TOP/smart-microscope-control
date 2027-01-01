@@ -137,7 +137,7 @@ WARNING and goes on: do not resume there after a power-on. So does a run afresh 
 | `overruns` | `(t, late_s)` of each time point that started late. |
 | `drift_um` | Each position's drift at the end, in µm. |
 | `tracker`, `tracker_identity` | The tracker's name and identity; empty with none. |
-| `tracked` | Each position's state at the end: `tracking`, `waiting`, `lost` or `off`. |
+| `tracked` | Each position's state at the end: `tracking`, `waiting`, `lost` or `off` (not followed: no calibration, a tracker that gave up, or a position whose track never started). |
 | `pixel_size_um` | The calibration's when it was used, else the camera's when it reports one, else `null`. |
 | `calibration_objective` | The objective of the calibration used, `null` when none was. |
 | `visits`, `visits_failed` | How many visits this run made, and how many had a problem (0 in a record from before these fields). |

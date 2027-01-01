@@ -48,6 +48,7 @@ from smc.plugins.timelapse import plugin as timelapse_module
 from smc.plugins.timelapse.plan import TimelapseParams
 from smc.plugins.timelapse.plugin import TimelapsePlugin
 from smc.plugins.timelapse.writer import LiLiTToolLayout
+from smc.recipes.plate_to_timelapse import tracker_line
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing.sample_stand import StandSampleCamera
 
@@ -621,6 +622,57 @@ def test_the_progress_names_the_tracker_of_each_position(
         "time point 1 of 4, p1",
         "time point 1 of 4, p2",
     ]
+
+
+class _NeverStartsP2(_FailingTracker):
+    """p2's track never starts: its tracker takes no reference."""
+
+    def start(
+        self,
+        position: str,
+        stack: npt.NDArray[Any],
+        rois: Any,
+        voxel_um: tuple[float, float],
+    ) -> _FailingTrack:
+        if position == "p2":
+            raise ValueError("no reference")
+        return _FailingTrack(fails=False)
+
+
+def test_a_position_whose_track_never_started_is_not_said_followed(
+    opened: Opener,
+    tmp_path: Path,
+    calibrated_doc: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-350: two time points, so that p2's two failed starts are below the give-up count and
+    # its state is still "waiting": nothing corrects its drift, and neither the progress line
+    # nor the result may read as if something did.
+    monkeypatch.setattr(
+        timelapse_module, "load_tracker", lambda _name: _NeverStartsP2()
+    )
+    run_doc = tmp_path / "run.json"
+    run_doc.write_text(calibrated_doc, encoding="utf-8")
+    messages: list[str] = []
+
+    with opened() as microscope:
+        record = run_plugin(
+            TimelapsePlugin(),
+            microscope,
+            _params(time_points=2, tracker="failing"),
+            run_doc,
+            on_progress=lambda progress: messages.append(progress.message),
+        )
+
+    assert messages[-2:] == [
+        "time point 2 of 2, p1, followed by the tracker failing",
+        "time point 2 of 2, p2, not followed",
+    ]
+    result = _result(record)
+    assert result.tracked == {"p1": "tracking", "p2": "off"}
+    assert tracker_line(result) == (
+        "The objects were followed by the tracker failing, except p2"
+    )
 
 
 def test_a_tracker_that_raises_three_times_stops_tracking_that_position_only(

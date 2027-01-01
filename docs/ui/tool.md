@@ -94,7 +94,8 @@ screen that does not change still shows that smc works) and one line of words th
 while a scan runs, the time alone (`0:20 so far`) when the step reports no count. While a
 time-lapse runs, the line ends with who follows the position just visited (timelapse §4.10 D95):
 `1 of 6: time point 1 of 3, B2_1, followed by the tracker synthetic (0:20 so far)`, or
-`..., not followed` (no calibration, or a tracker that gave up: an `assumed` line says why), or
+`..., not followed` (no calibration, a tracker that gave up, or a position that never gave the
+tracker a first frame: an `assumed` line says why), or
 `..., no tracker` when none was asked; a dry run starts none and says nothing of it. A step that
 **never drives the stand** (`cells`, `density`, `route`, `nis-export`: the plugins that say
 `offline`) adds `The stand does not move: smc is working on what it already measured.`, because
