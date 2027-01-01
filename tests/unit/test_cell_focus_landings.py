@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -255,11 +256,12 @@ def test_a_plane_off_its_target_is_left_out_and_the_peak_is_found(
 
 
 def test_two_planes_left_out_next_to_the_peak_end_the_run_with_the_frames_kept(
-    rig: _Rig,
+    rig: _Rig, caplog: pytest.LogCaptureFixture
 ) -> None:
     _on_snap(rig, {_plane_index(12.0): _miss_next(rig, sets=2)})
 
-    reason = _refused(rig)
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        reason = _refused(rig)
 
     assert re.fullmatch(
         r"the focus sweep ended \(2 planes next to the peak at 17\.00 µm did not land "
@@ -269,9 +271,10 @@ def test_two_planes_left_out_next_to_the_peak_end_the_run_with_the_frames_kept(
         reason,
     ), reason
     assert len(_tiffs(rig)) == PLANES - 2
-    # Nothing moves after the last plane, and nothing locks.
+    # Nothing moves after the last plane, and nothing locks, and that is logged too.
     assert len(_z_sets(rig)) == PLANES
     assert not rig.core.isContinuousFocusEnabled()
+    assert any("the autofocus was left off" in line for line in _warnings(caplog))
 
 
 def test_a_drive_that_never_lands_ends_the_run_with_too_few_planes(
@@ -315,6 +318,7 @@ def test_a_stop_during_the_second_read_of_the_move_passes(
     rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The move reads Z again through the run's own wait (FM-83): a STOP there is a STOP.
+    # The first read is stale and the second is good, so only the wait can see it.
     stop = threading.Event()
     z_label = rig.core.getFocusDevice()
     send = rig.core.setPosition
@@ -324,7 +328,7 @@ def test_a_stop_during_the_second_read_of_the_move_passes(
         if label == z_label:
             sets[0] += 1
             if sets[0] == PLANES + 1:
-                rig.core.make_landings_off(z_label, 8.0, reads=2, sets=1)
+                rig.core.make_landings_off(z_label, 8.0, reads=1, sets=1)
                 stop.set()
         send(label, z_um)
 
@@ -357,6 +361,52 @@ def test_a_stop_after_the_wait_of_a_missed_move_locks_nothing(
 
     assert record.status is StageStatus.stopped
     assert not rig.core.isContinuousFocusEnabled()
+
+
+def test_the_stop_checks_of_a_missed_move_are_not_raised_inside_its_handler(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-98: a StopRequested raised inside the handler would carry the drive's error, and
+    # its traceback's frames, with it.
+    handled: list[type[BaseException] | None] = []
+    check = RunContext.raise_if_stopped
+
+    def checked(self: RunContext) -> None:
+        handled.append(sys.exc_info()[0])
+        check(self)
+
+    monkeypatch.setattr(RunContext, "raise_if_stopped", checked)
+    _on_snap(rig, {PLANES: _miss_next(rig)})
+
+    _result(rig)
+
+    # Every plane, then before the move, then again after its miss.
+    assert len(handled) >= PLANES + 2
+    assert set(handled) == {None}
+
+
+def test_a_drive_error_after_a_sweep_with_no_peak_names_none(rig: _Rig) -> None:
+    # ±10 µm never reaches the cells' plane at 15 µm: no peak, and the move back to the
+    # centre is the one that fails.
+    z_label = rig.core.getFocusDevice()
+
+    def drive_fails() -> None:
+        rig.core.failing[z_label] = RuntimeError("the Z drive did not answer")
+
+    _on_snap(rig, {11: drive_fails})
+    try:
+        with pytest.raises(PluginRunError) as raised:
+            rig.run(_NAME, "range_um=10", "step_um=2")
+    finally:
+        rig.core.failing.clear()
+
+    reason = raised.value.reason
+    assert re.fullmatch(
+        r"the focus sweep ended at the move back to the centre \(HardwareError: .*the Z "
+        r"drive did not answer.*\); the 11 frames taken are kept in cell-focus/"
+        r"[0-9a-f]{12}/; the autofocus was left off; Z was left where it stopped",
+        reason,
+    ), reason
 
 
 @pytest.mark.parametrize(
