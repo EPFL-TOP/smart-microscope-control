@@ -10636,6 +10636,7 @@ def test_the_done_screen_of_the_timelapse_says_where_it_is_what_it_assumed_and_l
     assert view.done_line.object.startswith("Done in ")
     assert view.done_notes.object.split("\n") == [
         "The time-lapse is in timelapse/abc123",
+        "The objects were followed by the tracker synthetic",
         "the autofocus was switched off for the run",
     ]
     assert view.done_notes.visible
@@ -13911,7 +13912,7 @@ def test_the_done_screen_says_failed_visits_without_a_class_or_a_file_name(
     view = shown(page)
 
     notes = view.done_notes.object
-    assert notes.split("\n")[1].startswith(
+    assert notes.split("\n")[2].startswith(
         "4 of 6 visits had a problem, the first at time point 2, B2_1: Z move to 12.0 µm "
         "refused: the frame of Z is in doubt"
     )
