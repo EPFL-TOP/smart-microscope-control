@@ -141,9 +141,14 @@ def test_demo_zeiss_has_the_zeiss_cfgs_channels(
     demo_zeiss_microscope: Microscope,
 ) -> None:
     # timelapse §4.10 D93: the Zeiss's two presets, their keys in their order, with the same
-    # values for what lights them (the shutter, the Colibri's LED and its intensity) and
-    # FakeMTB's labels for the turrets. The synthetic plate reads no channel: both show the
-    # same picture.
+    # values (the shutter, the Colibri's LED and intensity, the turrets' positions, these under
+    # FakeMTB's labels). The synthetic plate reads no channel: both show the same picture, so a
+    # wrong cube would show in no image.
+    fake_labels = {
+        "none": "none (1)",
+        "38 HE Green Fluorescent Prot": "38 HE eGFP",
+        "100% L": "Sideport 100% Left",
+    }
     zeiss: dict[str, list[tuple[str, str, str]]] = {}
     for line in ZEISS_CFG.read_text(encoding="utf-8").splitlines():
         if line.startswith("#py ConfigGroup,Channel,"):
@@ -155,9 +160,9 @@ def test_demo_zeiss_has_the_zeiss_cfgs_channels(
     assert channels.names() == list(zeiss)
     for name, wanted in zeiss.items():
         settings = channels.preset(name).settings
-        assert [s[:2] for s in settings] == [w[:2] for w in wanted], name
-        assert [s for s in settings if s[0] in ("Core", "Colibri")] == [
-            w for w in wanted if w[0] in ("Core", "Colibri")
+        assert list(settings) == [
+            (device, prop, fake_labels.get(value, value))
+            for device, prop, value in wanted
         ], name
     # The stand opens on none of them, and reads back what is selected.
     assert channels.current() is None

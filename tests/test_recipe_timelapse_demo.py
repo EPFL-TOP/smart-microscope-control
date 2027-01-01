@@ -756,6 +756,9 @@ def test_a_stop_in_the_time_lapse_on_demo_zeiss_ends_stopped_and_the_next_press_
         relative = real(writer, name, t, channel, planes)
         if t == 2 and not pressed:
             pressed.append(name)
+            # The snap's gate has closed its lamp: one left open, as a STOP in the middle
+            # of an exposure would find it, is what the STOP has to close.
+            stand.core.setShutterOpen("TLShutter", True)
             page.stop()
         return relative
 
