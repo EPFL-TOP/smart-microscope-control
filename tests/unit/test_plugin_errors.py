@@ -9,6 +9,7 @@ import pytest
 from smc.hardware.errors import HardwareError
 from smc.plugins.api import StopRequested
 from smc.plugins.errors import (
+    NoFieldError,
     ParamsError,
     PluginError,
     PluginLoadError,
@@ -40,6 +41,7 @@ ERRORS: list[PluginError] = [
     UpstreamError("wells", "plate", "the run document has no plate"),
     ResumeError("scan", "nothing to resume"),
     PluginRunError("plate-finding", "no plate found; move to a well and run it again"),
+    NoFieldError("route", "selector most-cells chose no field in any well"),
 ]
 
 

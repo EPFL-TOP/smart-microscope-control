@@ -28,7 +28,10 @@ import smc.recipes.times as times_module
 from smc.plugins.slots import (
     CameraCalibration,
     CellsResult,
+    FocusState,
     ObjectiveShiftResult,
+    ScanFrame,
+    ScanResult,
     holder_estimate,
     well_geometry,
 )
@@ -44,6 +47,7 @@ from smc.recipes import (
     GoTo,
     RecipeFacts,
     Run,
+    RunFailure,
     Turn,
     registration_refs,
 )
@@ -67,7 +71,9 @@ from smc.recipes.plate_to_nis import (
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
     PLANES_MISSING,
+    PLATE_UNLOCKED_SHARE,
     REFOCUS_PAIRS,
+    ROUTE_ON_THE_BENCH,
     SELECTOR,
     SHIFT_AGAIN,
     SHIFT_NOT_ON_TEXTURE,
@@ -622,6 +628,7 @@ def test_the_objects_that_cannot_be_read_never_say_try_again() -> None:
 
 def test_a_route_that_failed_says_the_wells_and_keeps_its_words() -> None:
     # D74 item 3: what to do first (m5 §28.8 D13), route's own sentence last, whatever it is.
+    # D113: only when route chose no field. D114: the wells named are the counted ones.
     run = _step("fields").actions[0]
     assert isinstance(run, Run)
     assert run.failed_words is not None
@@ -631,19 +638,36 @@ def test_a_route_that_failed_says_the_wells_and_keeps_its_words() -> None:
         "parameters, or choose another selector"
     )
 
-    said = run.failed_words(_facts(document=seven), route_said)
+    said = run.failed_words(_facts(document=seven, run_failure="no-field"), route_said)
 
     assert said == NO_FIELD_ON_PLATE.format(
-        scan=FORTY_X, n=7, map=TEN_X, wells="B2 and B3", words=route_said
+        scan=FORTY_X, n=7, map=TEN_X, wells="B2", words=route_said
     )
     assert said.startswith(
         f"no {FORTY_X} field was chosen on this plate (7 objects on "
     )
     assert said.endswith(f"route said: {route_said}")
-    # A cells record that cannot be read counts 0 (FM-125) and the line still says what to do.
+    # A cells record that cannot be read counts 0 (FM-125), names the wells clicked (D114) and
+    # the line still says what to do.
     unread = _document(_record("cells", result={"classes": ["x"]}))
-    assert "(0 objects on " in run.failed_words(_facts(document=unread), route_said)
-    assert "start a new plate" in run.failed_words(_facts(), route_said)
+    line = run.failed_words(_facts(document=unread, run_failure="no-field"), route_said)
+    assert f"(0 objects on the {TEN_X} frames of B2 and B3)" in line
+    assert "start a new plate" in run.failed_words(
+        _facts(run_failure="no-field"), route_said
+    )
+    # D113: any other failure of route is the profile's, the records' or the code's: the plate
+    # and its map are kept and the bench is where to look. The full stop of the sentence is
+    # dropped before the ``;``.
+    assert ROUTE_ON_THE_BENCH == (
+        "{words}; the map is kept: on this tool, ask an expert to look at this on the "
+        "bench, then press Try again"
+    )
+    for failure in (None, "plugin-refusal"):
+        other = run.failed_words(
+            _facts(document=seven, run_failure=failure), f"{route_said}."
+        )
+        assert other == ROUTE_ON_THE_BENCH.format(words=route_said), failure
+        assert "new plate" not in other
     # No other step of the recipe has the hook for its route: only the fields' Run.
     assert [
         (step.key, action.plugin)
@@ -667,11 +691,12 @@ def test_the_three_calibration_steps_say_what_to_do_on_the_tool_when_the_check_f
         f"no camera calibration is kept for nikon-ti2 at {FORTY_X}: an expert runs "
         "camera-calibration there, on a field with cells"
     )
+    refusal = _facts(run_failure="plugin-refusal")
     for key in ("calibrate-map", "calibrate-register", "calibrate-scan"):
         (run,) = _step(key).actions
         assert isinstance(run, Run)
         assert run.failed_words is not None, key
-        said = run.failed_words(_facts(), plugin_said)
+        said = run.failed_words(refusal, plugin_said)
         assert said == CHECK_ON_THE_BENCH.format(words=plugin_said), key
         assert said.startswith(plugin_said)
         assert said.endswith("then press Try again")
@@ -683,8 +708,120 @@ def test_the_three_calibration_steps_say_what_to_do_on_the_tool_when_the_check_f
     (run,) = _step("calibrate-scan").actions
     assert isinstance(run, Run)
     assert run.failed_words is not None
-    assert run.failed_words(_facts(), "move to a field with cells. ").startswith(
+    assert run.failed_words(refusal, "move to a field with cells. ").startswith(
         "move to a field with cells; on this tool"
+    )
+
+
+@pytest.mark.parametrize("failure", [None, "no-field"])
+def test_the_calibrations_advice_needs_the_plugins_own_refusal(
+    failure: RunFailure | None,
+) -> None:
+    # D112: "ask an expert to do that" points at nothing when the plugin refused nothing: a
+    # halted stand says press Resume, a folder not made says so, a camera's fault says its own.
+    halted = (
+        "Camera calibration failed: the microscope was stopped; press Resume to "
+        "continue."
+    )
+    for key in ("calibrate-map", "calibrate-register", "calibrate-scan"):
+        (run,) = _step(key).actions
+        assert isinstance(run, Run)
+        assert run.failed_words is not None, key
+        assert run.failed_words(_facts(run_failure=failure), halted) == halted, key
+
+
+def _map_scan(focus: tuple[FocusState, ...]) -> dict[str, Any]:
+    """A map ``scan`` record's result with one frame of B2 for each focus state."""
+    frames = tuple(
+        ScanFrame(
+            well="B2",
+            index=index,
+            name=f"B2_{index:03d}",
+            file=f"B2_{index:03d}.tif",
+            x_um=0.0,
+            y_um=0.0,
+            z_um=None,
+            focus=state,
+            pfs_offset=None,
+            t_s=float(index),
+        )
+        for index, state in enumerate(focus)
+    )
+    return ScanResult(
+        folder="scan",
+        objective=TEN_X,
+        pixel_size_um=1.1,
+        matrix_um_per_px=((1.1, 0.0), (0.0, 1.1)),
+        image_shape_px=(1200, 1200),
+        exposure_ms=10.0,
+        frames=frames,
+        failed=(),
+    ).model_dump(mode="json")
+
+
+def _empty_plate(*records: StageRecord) -> RunDocument:
+    """A document of a ``cells`` record that counts no object in B2 and B3, and ``records``."""
+    empty = _counted_document({"B2": {"x": 0, "y": 0}, "B3": {"x": 0, "y": 0}})
+    return _document(empty.stages["cells"], *records)
+
+
+@pytest.mark.parametrize(
+    ("focus", "share"),
+    [
+        pytest.param(("locked", "off", "none"), "", id="none"),
+        pytest.param(
+            ("unlocked", "locked", "locked"),
+            "; 1 of the plate's 3 2-Plan Fluor 10x frames was not read: the autofocus "
+            "was not locked on it",
+            id="one",
+        ),
+        pytest.param(
+            ("unlocked", "unlocked", "locked"),
+            "; 2 of the plate's 3 2-Plan Fluor 10x frames were not read: the autofocus "
+            "was not locked on them",
+            id="several",
+        ),
+        pytest.param(
+            ("unlocked", "unlocked", "unlocked"),
+            "; 3 of the plate's 3 2-Plan Fluor 10x frames were not read: the autofocus "
+            "was not locked on them",
+            id="all",
+        ),
+    ],
+)
+def test_an_empty_plate_says_how_many_frames_were_not_read(
+    focus: tuple[FocusState, ...], share: str
+) -> None:
+    # D114 (FM-154): the cells stage reads no `unlocked` frame, so "no object" is of the others.
+    document = _empty_plate(_record("scan", result=_map_scan(focus)))
+
+    said = fields_pairs(_facts(document=document))
+
+    assert said == (
+        NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells="B2 and B3") + share
+    )
+
+
+def test_an_empty_plate_adds_nothing_of_a_scan_record_that_cannot_be_read() -> None:
+    # FM-125: a record that does not validate says nothing of the frames, and is not raised.
+    plain = NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells="B2 and B3")
+    broken = _record("scan", result={"frames": [{"focus": "unlocked"}]})
+    failed = _record("scan", status=StageStatus.failed)
+    for scan in (broken, failed):
+        assert fields_pairs(_facts(document=_empty_plate(scan))) == plain
+    assert fields_pairs(_facts(document=_empty_plate())) == plain
+
+
+def test_an_empty_plate_names_the_wells_the_cells_record_counts() -> None:
+    # D114: B4 was clicked but no record counts it, so the line does not say it holds nothing.
+    clicked = ("B2", "B3", "B4")
+    counted = _empty_plate()
+    assert fields_pairs(_facts(wells=clicked, document=counted)) == (
+        NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells="B2 and B3")
+    )
+    # A record that counts no well names the clicked ones.
+    assert fields_pairs(_facts(wells=clicked, document=_counted_document({}))) == (
+        NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells="B2, B3 and B4")
     )
 
 
@@ -714,9 +851,12 @@ def test_the_words_of_the_failed_steps_fit_the_timelines_cut_with_the_ti2_labels
     # plugin's sentence as long as the ones seen, fits whole: what to do first and the
     # plugin's sentence last both survive, and the strip's prefix and title are before them.
     wells = ("B2", "B3", "B4", "B5", "B6", "B7", "B8")
-    facts = _facts(wells=wells, document=_counted_document({"B2": {"x": 99, "y": 99}}))
-    refused = NO_OBJECT_ON_PLATE.format(
-        map=TEN_X, scan=FORTY_X, wells=wells_named(wells)
+    counted = _counted_document({well: {"x": 99, "y": 99} for well in wells})
+    facts = _facts(wells=wells, document=counted, run_failure="no-field")
+    refused = (
+        NO_OBJECT_ON_PLATE.format(map=TEN_X, scan=FORTY_X, wells=wells_named(wells))
+        + "; "
+        + PLATE_UNLOCKED_SHARE.format(k=999, n=999, map=TEN_X)
     )
     (fields,) = _step("fields").actions
     assert isinstance(fields, Run)
@@ -726,17 +866,19 @@ def test_the_words_of_the_failed_steps_fit_the_timelines_cut_with_the_ti2_labels
         "its parameters, or choose another selector"
     )
     no_field = fields.failed_words(facts, route_said)
+    kept = fields.failed_words(replace(facts, run_failure=None), route_said)
     (calibrate,) = _step("calibrate-scan").actions
     assert isinstance(calibrate, Run)
     assert calibrate.failed_words is not None
     bench = calibrate.failed_words(
-        facts,
+        replace(facts, run_failure="plugin-refusal"),
         f"Camera calibration failed: camera-calibration: no camera calibration is kept "
         f"for nikon-ti2 at {FORTY_X}: an expert runs camera-calibration there, on a "
         "field with cells",
     )
+    assert bench.endswith("then press Try again")
     title = f"The {FORTY_X} fields and their route"
-    for said in (refused, no_field, bench):
+    for said in (refused, no_field, kept, bench):
         assert "\n" not in said
         assert len(f"{STRIP}stopped at {title}: {said}") < RECIPE_TEXT_CHARS
     assert "B2, B3, B4, B5, B6 and 2 more" in refused
