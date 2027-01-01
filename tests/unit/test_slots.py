@@ -1886,8 +1886,8 @@ def test_a_sweep_refuses_lists_that_do_not_hold_together() -> None:
 
 
 def test_a_focus_sweep_with_nothing_left_out_is_dumped_as_before() -> None:
-    # D84, FM-107: the scan's and focus-on-cells' sweeps leave nothing out, and their
-    # records are written exactly as before #1044, so an older smc still reads them.
+    # D84, FM-107: a sweep that leaves nothing out (the scan's always) is written
+    # exactly as before #1044, so an older smc still reads the record.
     sweep = FocusSweep.model_validate(_SWEEP)
     assert sweep.left_out_um == ()
     for mode in ("python", "json"):

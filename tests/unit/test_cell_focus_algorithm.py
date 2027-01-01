@@ -13,16 +13,21 @@ from smc.plugins.cell_focus.algorithm import (
     CELLS_RANGE_MEASURED,
     CELLS_RANGE_UM,
     CELLS_STEP_UM,
+    LEFT_OUT_NEAR_PEAK,
     MAX_PLANES,
     MIN_PLANES,
     NOISE_FACTOR,
     SECOND_PEAK_FRACTION,
+    Peak,
     ScoreName,
     find_peak,
     first_outside,
+    left_out_near_peak,
+    not_bracketed,
     plan_planes,
     score_frame,
     sweep_size_problem,
+    too_few_landed,
 )
 from smc.plugins.cell_focus.plugin import FocusOnCellsParams
 from smc.plugins.scan.plugin import ScanParams
@@ -548,3 +553,114 @@ def test_a_sweep_of_fewer_than_nine_planes_is_refused() -> None:
     # The upper bound is unchanged.
     assert sweep_size_problem(float(MAX_PLANES), 2.0, "r", "s") is None
     assert "more than" in (sweep_size_problem(51.0, 1.0, "r", "s") or "")
+
+
+# --- planes left out of a sweep (m5 §30.13.7 D82, #1044; m3 §21.13, #1062) --------
+
+#: The rigs' sweep: ±30 µm at 2 µm around 0, the cells' plane at 15 µm.
+_PLANES = tuple(float(z) for z in range(-30, 31, 2))
+
+
+def _landed(
+    left_out: tuple[float, ...], true_um: float = 15.0
+) -> tuple[list[float], list[float]]:
+    """The planes that landed and their scores: a Gaussian of 6 µm around ``true_um``."""
+    z = [p for p in _PLANES if p not in left_out]
+    return z, [math.exp(-(((p - true_um) / 6.0) ** 2) / 2.0) for p in z]
+
+
+def test_too_few_landed_ends_below_min_planes_and_not_at_it() -> None:
+    assert MIN_PLANES == 9
+    assert too_few_landed(8, 31) == (
+        "only 8 of 31 planes of the sweep landed on their target, fewer than 9"
+    )
+    assert too_few_landed(0, 31) == (
+        "only 0 of 31 planes of the sweep landed on their target, fewer than 9"
+    )
+    assert too_few_landed(9, 31) is None
+    assert too_few_landed(31, 31) is None
+
+
+def test_the_left_out_bound_is_the_designs() -> None:
+    assert LEFT_OUT_NEAR_PEAK == 1
+
+
+def test_one_plane_left_out_next_to_the_peak_is_allowed() -> None:
+    z, scores = _landed((14.0,))
+    peak = find_peak(z, scores)
+    assert peak.outcome == "peak"
+    assert peak.z_um is not None
+    near = left_out_near_peak(z, (14.0,), peak.best_index)
+    assert near == (14.0,)
+    assert len(near) <= LEFT_OUT_NEAR_PEAK
+    # Measured: it moves the peak by at most half a step.
+    assert abs(peak.z_um - 15.0) <= 1.0
+
+
+@pytest.mark.parametrize("left_out", [(12.0, 14.0), (16.0, 18.0)])
+def test_two_planes_left_out_where_the_peak_is_made_are_named(
+    left_out: tuple[float, float],
+) -> None:
+    z, scores = _landed(left_out)
+    peak = find_peak(z, scores)
+    assert peak.outcome == "peak"
+    assert peak.z_um is not None
+    assert left_out_near_peak(z, left_out, peak.best_index) == left_out
+    # Why two end the sweep: the peak moved beyond well-planes' tolerance of 1 µm.
+    assert abs(peak.z_um - 15.0) > 1.0
+
+
+@pytest.mark.parametrize("left_out", [(0.0,), (-20.0, 28.0), (8.0,), (22.0,)])
+def test_a_plane_left_out_far_from_the_peak_is_not_near_it(
+    left_out: tuple[float, ...],
+) -> None:
+    z, scores = _landed(left_out)
+    peak = find_peak(z, scores)
+    assert peak.outcome == "peak"
+    assert left_out_near_peak(z, left_out, peak.best_index) == ()
+    # Unchanged: the peak is where every plane landed would put it.
+    every_z, every_score = _landed(())
+    assert peak.z_um == pytest.approx(find_peak(every_z, every_score).z_um)
+
+
+def test_left_out_near_peak_keeps_the_sweeps_order_and_the_bounds_strict() -> None:
+    landed = [0.0, 2.0, 4.0, 6.0, 8.0]
+    # The bounds are landed planes 0 and 4 (0 and 8 µm): on them is not between them.
+    assert left_out_near_peak(landed, (7.0, 3.0, 8.0, 0.0, -1.0), 2) == (7.0, 3.0)
+
+
+@pytest.mark.parametrize("best_index", [0, 1, 3, 4, -1])
+def test_left_out_near_peak_refuses_an_index_with_no_two_planes_on_a_side(
+    best_index: int,
+) -> None:
+    with pytest.raises(ValueError, match="no two landed planes on each side"):
+        left_out_near_peak([0.0, 2.0, 4.0, 6.0, 8.0], (3.0,), best_index)
+
+
+def test_not_bracketed_names_the_planes_left_out_around_a_peak() -> None:
+    z, scores = _landed((12.0, 14.0))
+    peak = find_peak(z, scores)
+    assert peak.z_um is not None
+    assert not_bracketed(z, (12.0, 14.0), peak) == (
+        f"2 planes next to the peak at {peak.z_um:.2f} µm did not land "
+        "(12.00, 14.00 µm): the peak is not bracketed"
+    )
+    # One next to it is allowed, and two far from it are no matter.
+    for left_out in ((14.0,), (-20.0, 28.0)):
+        z, scores = _landed(left_out)
+        assert not_bracketed(z, left_out, find_peak(z, scores)) is None
+
+
+@pytest.mark.parametrize("outcome", ["flat", "at-edge", "two-peaks"])
+def test_not_bracketed_is_none_for_an_outcome_that_takes_no_plane(
+    outcome: str,
+) -> None:
+    # An index with no two planes on a side, which left_out_near_peak refuses: an
+    # outcome that takes no plane must not reach it.
+    peak = Peak(
+        outcome=outcome,  # type: ignore[arg-type]
+        best_index=0,
+        z_um=None,
+        prominence=1.0,
+    )
+    assert not_bracketed([0.0, 2.0, 4.0], (1.0, 3.0), peak) is None

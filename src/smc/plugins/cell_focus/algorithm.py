@@ -13,6 +13,10 @@ maxima are what brightfield of unstained cells can show on either side of
 focus. "Flat" is decided against the sweep's own noise, read between
 neighbouring planes (m3 §21.11): no fixed rise separates an empty field from
 one with a cell at the 40x, and the rise follows the exposure.
+
+A sweep that left planes out, for a Z read off its target (m5 §30.13.7 D82), is
+ended by two rules that are here too, so that ``well-planes`` and
+``focus-on-cells`` say the same: ``too_few_landed`` and ``not_bracketed``.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ __all__ = [
     "CELLS_STEP_UM",
     "DEFAULT_SCORE",
     "LANDING_FRACTION",
+    "LEFT_OUT_NEAR_PEAK",
     "MAX_PLANES",
     "MAX_RANGE_UM",
     "MAX_STEP_UM",
@@ -45,9 +50,12 @@ __all__ = [
     "ScoreName",
     "find_peak",
     "first_outside",
+    "left_out_near_peak",
+    "not_bracketed",
     "plan_planes",
     "score_frame",
     "sweep_size_problem",
+    "too_few_landed",
 ]
 
 ScoreName = Literal[
@@ -87,6 +95,11 @@ SECOND_PEAK_FRACTION = 0.5
 #: A Z readback farther from its command than this fraction of the step
 #: fails the sweep (FM-167). Chosen.
 LANDING_FRACTION = 0.25
+#: How many planes may be left out where a peak is made before a sweep ends (m5
+#: §30.13.7 D82). Measured on the rig's curve (a Gaussian of 6 µm, ±30 µm at 2
+#: µm): one left out among the five planes the peak is made from moves it by at
+#: most half a step; two moved it 2 µm, beyond ``well-planes``' tolerance of 1 µm.
+LEFT_OUT_NEAR_PEAK = 1
 #: The sweep the rule is used with on cells, one source for the scan and the
 #: tool (m3 §21.11.6 D11): the half-range and the step. The text says where the
 #: range was measured, and is the tail of both parameters' descriptions.
@@ -351,3 +364,62 @@ def _vertex(z: Sequence[float], s: Sequence[float]) -> float:
     if not math.isfinite(vertex):
         return z1
     return min(max(vertex, z0), z2)
+
+
+def too_few_landed(landed: int, planned: int) -> str | None:
+    """Why a sweep with planes left out ends before its peak is sought; ``None`` with enough (D82).
+
+    ``find_peak`` reads its noise between neighbouring planes and needs ``MIN_PLANES`` of
+    them: fewer would let a peak's own curvature pass for noise.
+    """
+    if landed < MIN_PLANES:
+        return (
+            f"only {landed} of {planned} planes of the sweep landed on their target, "
+            f"fewer than {MIN_PLANES}"
+        )
+    return None
+
+
+def left_out_near_peak(
+    landed_z_um: Sequence[float], left_out_um: Sequence[float], best_index: int
+) -> tuple[float, ...]:
+    """The targets left out where the peak is made, in their order (D82).
+
+    The refined peak is the vertex through the smoothed best and its two smoothed
+    neighbours, each a mean of three planes: the landed planes ``best_index - 2`` to
+    ``best_index + 2``. A target strictly between the outer two would have been one of them.
+    Called for a ``peak`` only, where both indices exist.
+
+    Raises:
+        ValueError: ``best_index - 2`` or ``best_index + 2`` is outside ``landed_z_um``
+            (never wrapped around: a negative index would read the other end).
+    """
+    low_index, high_index = best_index - 2, best_index + 2
+    if low_index < 0 or high_index >= len(landed_z_um):
+        raise ValueError(
+            f"best_index={best_index} has no two landed planes on each side among "
+            f"{len(landed_z_um)}"
+        )
+    low, high = landed_z_um[low_index], landed_z_um[high_index]
+    return tuple(t for t in left_out_um if low < t < high)
+
+
+def not_bracketed(
+    landed_z_um: Sequence[float], left_out_um: Sequence[float], peak: Peak
+) -> str | None:
+    """Why a sweep's peak is not bracketed by the planes that landed; ``None`` when it is (D82).
+
+    Only a ``peak`` takes a plane, so only a ``peak`` is asked: more than
+    ``LEFT_OUT_NEAR_PEAK`` targets left out where it is made, named in the text.
+    Every other outcome is ``None``, whatever its index.
+    """
+    if peak.outcome != "peak" or peak.z_um is None:
+        return None
+    near = left_out_near_peak(landed_z_um, left_out_um, peak.best_index)
+    if len(near) <= LEFT_OUT_NEAR_PEAK:
+        return None
+    targets = ", ".join(f"{t:.2f}" for t in near)
+    return (
+        f"{len(near)} planes next to the peak at {peak.z_um:.2f} µm did not land "
+        f"({targets} µm): the peak is not bracketed"
+    )

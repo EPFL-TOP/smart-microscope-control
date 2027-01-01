@@ -1,7 +1,8 @@
 """Score Z-stacks that ``focus-on-cells`` kept, with every focus score (m3 section 21.8, #341).
 
 Each folder is one stack: the TIFFs in it whose JSON metadata has ``z_um``
-(the tool's ``<k>.tif`` frames; ``best.tif`` is left out). For each stack it
+(the tool's ``<k>.tif`` frames; the ``best.tif`` that a stack from before #1062
+holds is left out). For each stack it
 prints one row per plane (Z and the four scores) and, per score, the outcome
 and the refined Z of ``find_peak`` with its prominence (the rise over the noise
 between neighbouring planes; a peak needs more than ``NOISE_FACTOR``, #622), so
@@ -54,7 +55,8 @@ from smc.plugins.cell_focus.algorithm import (
 from smc.run.files import retry_on_permission_error
 
 SCORES: tuple[ScoreName, ...] = get_args(ScoreName)
-#: The tool's frame at the best plane: a repeat of a plane, not a plane of the stack.
+#: The frame at the best plane of a stack from before #1062 (the tool writes none now):
+#: a repeat of a plane, not a plane of the stack.
 BEST = "best.tif"
 
 

@@ -73,9 +73,9 @@ class FocusSweep(SlotValue):
     def _leave_out_nothing_left_out(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
-        # A sweep with every plane landed (the scan's and focus-on-cells' always,
-        # D84) is written exactly as before #1044, so an older smc still reads the
-        # record: its model refuses a key it does not know (FM-107).
+        # A sweep with every plane landed (the scan's always, D84) is written
+        # exactly as before #1044, so an older smc still reads the record: its
+        # model refuses a key it does not know (FM-107).
         data: dict[str, Any] = handler(self)
         if not self.left_out_um:
             data.pop("left_out_um", None)
@@ -288,7 +288,10 @@ class CellFocusResult(PluginResult):
     """What ``focus-on-cells`` did at one place: the sweep, its frames, and how it left the stand.
 
     ``folder`` is ``cell-focus/<token>``, relative to the run folder, POSIX;
-    ``files`` one frame per plane in the sweep's order, empty in a dry run.
+    ``files`` one frame per plane of ``sweep.z_um`` (the planes that landed) in
+    the sweep's order, empty in a dry run; ``best_file`` is the one of them at
+    the best plane, ``None`` without a peak (a record from before #1062 names a
+    ``best.tif`` of its own, which still reads).
     ``autofocus`` is the state at the start (``locked`` when it was used);
     ``relocked`` is the relock's answer, ``None`` when the autofocus was not
     used or not relocked. ``z_um`` is the Z read at the end.

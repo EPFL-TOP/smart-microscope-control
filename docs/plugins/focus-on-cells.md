@@ -1,7 +1,7 @@
 # `focus-on-cells`
 
 Sweeps Z a few micrometres around where the stage is, takes a frame at each plane,
-scores each frame's sharpness and moves to the sharpest plane. Every frame of the sweep
+scores each frame's sharpness and finds the sharpest plane. Every frame of the sweep
 is kept as a TIFF with its Z, so a run is also a **Z-stack** that
 [`scripts/dev/focus_scores.py`](#scoring-the-stacks-offline) scores offline. The design
 is [`m3-plugins.md`](../design/m3-plugins.md) §21; this page is how to use it.
@@ -55,11 +55,15 @@ the range is the sweep session 6 measured (m3 §21.11.6).
    undone by the relock before the frame, and stepping the PFS offset needs the 40×'s
    offset factor, which is not measured (m2 §12.10.9).
 3. **Sweeps**: for each plane in increasing Z, a move with the readback compared with
-   the command (more than a quarter step away fails the sweep), a frame, its score, and
-   the frame written as `cell-focus/<token>/<k>.tif`. A Z read more than a quarter step
-   off its command is read **once again** after 0.3 s (the Ti2-E returned the plane
-   before on one move in 504): the second read is the readback, and an INFO line says the
-   first was stale; read off again, the sweep fails and its text names both reads.
+   the command, a frame, its score, and the frame written as
+   `cell-focus/<token>/<k>.tif`, `<k>` being the plane's number in the sweep. A Z read
+   more than a quarter step off its command is read **once again** after 0.3 s (the Ti2-E
+   returned the plane before on one move in 504): the second read is the readback, and an
+   INFO line says the first was stale. Read off again, **that plane is left out** (the
+   Ti2-E also read 8 µm off, m3 §21.13): it takes no frame, a WARNING names both reads,
+   `sweep.left_out_um` lists its target, the file numbers have a gap, and the sweep goes
+   on. The run ends only when fewer than 9 planes landed, or when two of them are missing
+   next to the peak, so a sweep planned with exactly 9 planes has none to spare.
 4. **Finds the peak**: the scores are smoothed over three neighbouring planes, and the
    sweep's own noise is read between its neighbouring planes (hence at least 9 planes).
    Only a sweep with **one clear interior maximum** is taken. It is **flat** (an empty
@@ -72,12 +76,19 @@ the range is the sweep session 6 measured (m3 §21.11.6).
    and two peaks **keep the centre**, and the result says which. The bound is read against
    the noise, not against a fixed rise: no fixed rise told an empty field from one with a
    cell on session 6's 49 real sweeps (m3 §21.11).
-5. **Moves** to the refined plane and takes `best.tif` there, or moves back to the
-   centre.
+5. **Goes where the run leaves Z**, with one move after the sweep: back to the centre
+   when PFS is to be locked again (so that it starts from the plane it held) or when
+   there is no peak, else to the refined plane. No picture is taken there: `best_file` is
+   the sweep's own frame of its best plane. A miss on this move (the Z read off twice)
+   does not lose the result: a WARNING says where Z did not read, the run goes on to the
+   relock, and, unless PFS then locked, `assumed` also says `check Z before imaging: it
+   did not read <the best plane|the centre> after the sweep (…)`. A STOP pressed during
+   the last plane is seen before this move.
 6. **Locks PFS again** (`relock=true`): PFS takes Z back to the plane it holds. When the
    lock does not come, `assumed` says `the autofocus did not lock again: it is off`.
    With `relock=false`, `assumed` says `the autofocus was left off, at the best plane`
-   (or `at the centre`), and Z stays there.
+   (or `at the centre`; with no place after a miss, since Z was not read there), and Z
+   stays where it is.
 
 An autofocus that holds focus one shot at a time (Definite Focus 2 on the Zeiss
 Observer 7: `Autofocus.can_engage()` is `False`) is `none` for this tool: it is never used
@@ -100,11 +111,13 @@ A dry run sends nothing, so it switches nothing off and says nothing of the mode
 
 The slot `cell-focus` holds a `CellFocusResult` (`smc.plugins.slots`):
 
-- `folder`: `cell-focus/<token>`; `files`, one TIFF per plane in the sweep's order;
-  `best_file`, the frame at the best plane (`null` without a peak).
+- `folder`: `cell-focus/<token>`; `files`, one TIFF per plane that landed, in the
+  sweep's order (the planes of `sweep.z_um`); `best_file`, the one of them at the best
+  plane, within half a step of `best_z_um` (`null` without a peak). No `best.tif` is
+  written; a record from an older smc names one and still reads.
 - `sweep`: the `score`, the `centre_um`, the Z **readbacks** (`z_um`), the `scores`,
-  the `outcome` (`peak`, `flat`, `at-edge`, `two-peaks`) and `best_z_um` (set only for a
-  peak).
+  the `outcome` (`peak`, `flat`, `at-edge`, `two-peaks`), `best_z_um` (set only for a
+  peak) and, when planes were left out, their targets (`left_out_um`).
 - `autofocus` at the start (`locked`, `off`, `none`), its `pfs_offset` when it was used,
   `relocked` (`null` when it was not used or not relocked), the `objective`, the XY
   readback, and `z_um`, read at the end.
@@ -119,10 +132,16 @@ Each TIFF is the frame in the camera's own dtype, with `{"z_um", "z_command_um",
   focus sweep ended at plane 3 of 11 (SafetyRefusedError: …); the 2 frames taken are kept
   in cell-focus/<token>/; the autofocus was left off; Z was left where it stopped`. A
   failure after the sweep names that step instead of a plane (`the move to the best
-  plane`, `the snap at the best plane`, `the move back to the centre`), and a PFS that
-  still reads on after its switch-off names `the switch-off of the autofocus`. Nothing
-  moves to put anything back: Z stays where it stopped and PFS stays off. Lock PFS
-  again yourself before you image.
+  plane`, `the move back to the centre`) and, when the sweep had found its peak, says
+  where (`the sweep had found its peak at 15.00 µm`): the curve is in the frames, each
+  with its Z and score. A PFS that still reads on after its switch-off names `the
+  switch-off of the autofocus`. Nothing moves to put anything back: Z stays where it
+  stopped and PFS stays off. Lock PFS again yourself before you image.
+- **Too few planes, or a peak not bracketed**, end the run the same way, with nothing
+  moved after the sweep: `the focus sweep ended (only 7 of 11 planes of the sweep landed
+  on their target, fewer than 9); …`, or `the focus sweep ended (2 planes next to the
+  peak at 17.00 µm did not land (12.00, 14.00 µm): the peak is not bracketed); …`. One
+  plane left out, anywhere, costs only that plane.
 - **A frame that cannot be written** (a full disk, a share that dropped, a file a viewer
   holds open) ends the run with the OS's reason; the frames before it are kept, and,
   when PFS had been switched off, the text ends `; the autofocus was left off; Z was
@@ -138,7 +157,8 @@ There is no checkpoint: a run is one sweep, and `--resume` starts it again.
 python scripts/dev/focus_scores.py local/cell-focus/* --csv scores.csv --plot plots
 ```
 
-Each folder is one stack: the TIFFs whose metadata has `z_um` (`best.tif` is left out).
+Each folder is one stack: the TIFFs whose metadata has `z_um` (the `best.tif` of a run
+from an older smc is left out).
 It prints one row per plane (Z, the four scores) and, per score, the outcome and the
 refined Z of the same peak finder the tool uses, with its prominence (the smoothed rise
 over the noise; a peak needs more than 10). `--csv` writes every row with its
