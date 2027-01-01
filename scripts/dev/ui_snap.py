@@ -70,7 +70,7 @@ of its second view, ``tool-shift`` and ``tool-shift-620``, m5 §37 D9) on one th
 ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run,
 and the time-lapse recipe's walk to its marks screen (timelapse D36, §4.6 D72, #1144): the plate
 screen at 1280 x 620 while the frame of Z is in doubt (``tool-lapse-plate``, §4.9 D83, #1233, on
-``demo-zeiss-rough`` only, the one stand in doubt), its focus question as it opens (``tool-lapse-focus``), its scan going (``tool-lapse-going``), the marks
+``demo-zeiss-rough`` only, the one stand in doubt), its focus question as it opens (``tool-lapse-focus``), its scan going (``tool-lapse-going``), a STOP in it with the ended screen's card and *Resume* and *Try again* after it (``tool-halted``, m5 §45 D3, D4, #1204), the marks
 screen (``tool-marks``) and that screen at 1280 x 620 with the page loaded again
 (``tool-marks-620``), the objects it proposes ticked and visited (``tool-mark-visited``, §4.4 D52,
 D53, #1068), ``N``, ``K`` and ``D`` pressed with a card's box focused (``tool-mark-keys``) and a
@@ -313,8 +313,10 @@ TOOL_DRY_STATES = (
 #: The time-lapse recipe's marks screen (timelapse D36, #861) on a fourth server of its own, **not**
 #: in dry run (a dry run's map takes no frame, so no mosaic exists to mark): the recipe chosen in
 #: the plate screen's select, the plate, the focus question (``tool-lapse-focus``), the lock,
-#: B3's plane, the map's scan (``tool-lapse-going``), then a mark on each of B2 and B3 by a click on
-#: the well's mosaic (``tool-marks``), the same screen at 620 px (``tool-marks-620``), a tick and a
+#: B3's plane, the map's scan (``tool-lapse-going``), a STOP in that scan and the ended screen's
+#: card, then *Resume* and *Try again*, which go on (``tool-halted``, m5 §45 D3, D4, #1204), then a
+#: mark on each of B2 and B3 by a click on the well's mosaic (``tool-marks``), the same screen at
+#: 620 px (``tool-marks-620``), a tick and a
 #: visit (``tool-mark-visited``), ``N``, ``K`` and ``D`` from a card's box (``tool-mark-keys``,
 #: timelapse §4.6 D72, #1144), ``tool-mark-driven`` (timelapse §4.3 D44, #1067): *Drive*
 #: pressed, a click on B2's mark, and the line the page says once the stage went there;
@@ -329,6 +331,7 @@ TOOL_LAPSE_STATES = (
     "tool-lapse-plate",
     "tool-lapse-focus",
     "tool-lapse-going",
+    "tool-halted",
     "tool-marks",
     "tool-marks-620",
     "tool-mark-visited",
@@ -379,7 +382,8 @@ TOOL_NEEDS = {
     "tool-focus-condenser": "tool-focus",
     "tool-dry-end": "tool-focus",
     "tool-lapse-going": "tool-lapse-focus",
-    "tool-marks": "tool-lapse-going",
+    "tool-halted": "tool-lapse-going",
+    "tool-marks": "tool-halted",
     "tool-marks-620": "tool-marks",
     "tool-mark-visited": "tool-marks",
     "tool-mark-keys": "tool-mark-visited",
@@ -936,6 +940,9 @@ TOOL_DROPPED = "{name} will not be imaged"
 TOOL_FIRST_STEP = "press N to go to the first object"
 #: What ``tool-lapse-going`` says when the scan ended before it read a progress line.
 TOOL_SCAN_ENDED_FIRST = "the scan ended before it was read"
+#: The class of the tool's warning line (``tool_page.WARNING_LINE_NAME``), pinned by a test:
+#: ``tool-halted`` reads that no such line is up after *Try again* (m5 §45 D3, #1204).
+TOOL_WARNING_CLASS = "smc-tool-warning"
 #: How ``tool-lapse-imaging`` finds the time-lapse's progress on the working panel (the plugin's
 #: own words, ``time point <n> of <m>``, timelapse §4.10 D96), and what it says when the
 #: time-lapse ended before it read one.
@@ -4478,6 +4485,64 @@ def _after_tool_lapse_going(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return [("note after", " | ".join(note.splitlines()) if note else "none")]
 
 
+def _warning_line(page: Any) -> str:
+    """The tool's warning line, as the page draws it now, its lines joined by `` | ``, or ``""``."""
+    line = page.locator(f".{TOOL_WARNING_CLASS}:visible pre")
+    return " | ".join(text.strip() for text in line.all_inner_texts() if text.strip())
+
+
+def _act_tool_halted(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """STOP pressed during the wells' scan, and the ended screen with its card (m5 §45 D3, D4, #1204).
+
+    Goes on from ``tool-lapse-going``, at once: the scan lasts 13 s on ``demo-zeiss`` and 26 s
+    for two wells on ``demo-sample-rough``, so the STOP lands in the first well. The card is
+    read once the ended screen draws *Try again*, which is drawn with it, so nothing waits on a
+    time; a scan that ended first is said (``TOOL_SCAN_ENDED_FIRST``) and the walk goes on from
+    the marks, which is what ``tool-marks`` then finds. Bounded by ``TOOL_SCAN_TIMEOUT_S``
+    (FM-162).
+    """
+    if _marks_asked(page):
+        return [("halted card", TOOL_SCAN_ENDED_FIRST)]
+    page.get_by_role("button", name="STOP").first.click()
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while not _is_visible(page, TOOL_TRY_AGAIN):
+        if _marks_asked(page):
+            return [("halted card", TOOL_SCAN_ENDED_FIRST)]
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the ended screen did not come within {TOOL_SCAN_TIMEOUT_S} s of STOP "
+                "(the panes: " + _ended_words(_panes(page)) + ")"
+            )
+        page.wait_for_timeout(250)
+    lines = [" ".join(line.split()) for line in _card_lines(page)]
+    return [("halted card", " | ".join(lines) if lines else "none")]
+
+
+def _after_tool_halted(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Resume* and *Try again*: the chip, the scan's note and the warning line, which must read ``none`` (m5 §45 D3).
+
+    The continued scan takes again the well it was in, so its count is not above the one before.
+    Bounded by ``TOOL_SCAN_TIMEOUT_S`` (FM-162); a scan that ended first leaves the marks screen.
+    """
+    if not _is_visible(page, TOOL_TRY_AGAIN):
+        return []
+    _tool_button(page, TOOL_RESUME).click()
+    _wait_hidden(page, TOOL_RESUME)
+    _tool_button(page, TOOL_TRY_AGAIN).click()
+    _wait_hidden(page, TOOL_TRY_AGAIN)
+    scan = dict(_wait_for_the_scan(page))
+    warning = _warning_line(page)
+    return [
+        ("after try again", f"{_chip_words(page)}; {scan.get('note', 'none')}"),
+        ("warning line", warning or "none"),
+    ]
+
+
+def _wait_hidden(page: Any, name: str) -> None:
+    """Wait until the tool draws no button named ``name``, so that the press that hides it was served (FM-162)."""
+    _tool_button(page, name).wait_for(state="hidden", timeout=_tool_timeout_ms())
+
+
 def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """The marks screen once the wells' scan ended: on ``demo-zeiss`` the proposals as found, on ``demo-sample`` a mark in each of B2 and B3 (timelapse D36, #861, §4.4 D54, #1068).
 
@@ -6529,6 +6594,7 @@ TOOL_ACTIONS = {
     "tool-lapse-plate": _act_tool_lapse_plate,
     "tool-lapse-focus": _act_tool_lapse_focus,
     "tool-lapse-going": _act_tool_lapse_going,
+    "tool-halted": _act_tool_halted,
     "tool-marks": _act_tool_marks,
     "tool-marks-620": _act_tool_marks_620,
     "tool-mark-visited": _act_tool_mark_visited,
@@ -6570,6 +6636,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-lapse-plate": _after_tool_lapse_plate,
     "tool-lapse-focus": _after_tool_lapse_focus,
     "tool-lapse-going": _after_tool_lapse_going,
+    "tool-halted": _after_tool_halted,
     "tool-marks": _after_tool_marks,
     "tool-marks-620": _after_tool_marks_620,
     "tool-mark-visited": _after_tool_mark_visited,
@@ -6730,6 +6797,14 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
         ]
     if state in ("tool-lapse-going", "tool-lapse-imaging"):
         return [stop, chip, panel, ("image", figures.last)]
+    if state == "tool-halted":
+        # The ended screen after a STOP: the card above the button that does the step again.
+        return [
+            stop,
+            chip,
+            panel,
+            (TOOL_TRY_AGAIN, _tool_button(page, TOOL_TRY_AGAIN)),
+        ]
     if state in ("tool-marks", "tool-marks-620"):
         # The button, the well select over the mosaic, the whole plate with both wells' marks,
         # the picture itself (timelapse D27, D28) and the sheet's first card, which stands in
