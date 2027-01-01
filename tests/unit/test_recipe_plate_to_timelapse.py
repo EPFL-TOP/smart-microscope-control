@@ -76,6 +76,7 @@ from smc.recipes.plate_to_timelapse import (
     timelapse_companion,
     timelapse_ended_title,
     timelapse_notes,
+    tracker_line,
 )
 from smc.recipes.shape import MARKS_ASK
 from smc.run import (
@@ -1049,10 +1050,54 @@ def test_the_done_screens_notes_say_where_the_timelapse_is_then_what_it_assumed(
 
     assert timelapse_notes(document) == (
         "The time-lapse is in timelapse/abc123",
+        "The objects were followed by the tracker synthetic",
         "the autofocus was switched off",
         "2 of 6 visits had a problem",
     )
     assert timelapse_companion(document) == f"timelapse/abc123/{ROOT_COMPANION}"
+
+
+@pytest.mark.parametrize(
+    ("tracker", "tracked", "said"),
+    [
+        (
+            "synthetic",
+            {"B2_1": "tracking", "B2_4": "waiting", "B3_2": "lost"},
+            "The objects were followed by the tracker synthetic",
+        ),
+        (
+            "",
+            {"B2_1": "off", "B2_4": "off", "B3_2": "off"},
+            "No tracker followed the objects",
+        ),
+        (
+            "synthetic",
+            {"B2_1": "off", "B2_4": "off", "B3_2": "off"},
+            "The tracker synthetic followed no object",
+        ),
+        (
+            "synthetic",
+            {"B2_1": "tracking", "B2_4": "off", "B3_2": "off"},
+            "The objects were followed by the tracker synthetic, except B2_4, B3_2",
+        ),
+    ],
+    ids=["all", "none named", "none followed", "some followed"],
+)
+def test_the_done_screen_says_which_tracker_followed_the_objects(
+    tracker: str, tracked: dict[str, str], said: str
+) -> None:
+    # timelapse §4.10 D95: "lost" and "waiting" are still followed; only "off" is not.
+    result = TimelapseResult.model_validate(
+        {
+            **_lapse(),
+            "positions": list(tracked),
+            "drift_um": dict.fromkeys(tracked, (0.0, 0.0, 0.0)),
+            "tracker": tracker,
+            "tracked": tracked,
+        }
+    )
+
+    assert tracker_line(result) == said
 
 
 @pytest.mark.parametrize(
@@ -1603,10 +1648,11 @@ def test_the_done_screens_line_of_the_failed_visits_is_said_from_the_results_fie
 
     assert timelapse_notes(_document(_record("timelapse", _lapse(**fields)))) == (
         "The time-lapse is in timelapse/abc123",
+        "The objects were followed by the tracker synthetic",
         "the autofocus was switched off",
         "2 of 6 visits had a problem, the first at time point 2, B2_1: too high",
         "the light stayed on",
     )
     # A record of an older smc has no such fields: its line is said as it is.
     old = _record("timelapse", _lapse(assumed=(line,)))
-    assert timelapse_notes(_document(old))[1:] == (line,)
+    assert timelapse_notes(_document(old))[2:] == (line,)

@@ -74,7 +74,9 @@ screen at 1280 x 620 while the frame of Z is in doubt (``tool-lapse-plate``, §4
 screen (``tool-marks``) and that screen at 1280 x 620 with the page loaded again
 (``tool-marks-620``), the objects it proposes ticked and visited (``tool-mark-visited``, §4.4 D52,
 D53, #1068), ``N``, ``K`` and ``D`` pressed with a card's box focused (``tool-mark-keys``) and a
-drive to a mark (``tool-mark-driven``, §4.3 D44, #1067), and last what *Chosen: go on* gives
+drive to a mark (``tool-mark-driven``, §4.3 D44, #1067), the time-lapse while it runs
+(``tool-lapse-imaging``, §4.10 D96, #1073: *Chosen: go on* pressed and the progress line of a time
+point read; not where Z is in doubt, since no time-lapse starts there) and last what that press gave
 (``tool-lapse-end``, §4.9, #1233: the done screen of a time-lapse that took its images, or, in doubt, the
 refusal's line at the marks), on a third that is not in dry run either, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``, ``tool-lapse-server.log``) and, on ``demo-sample``, a real
@@ -315,7 +317,9 @@ TOOL_DRY_STATES = (
 #: the well's mosaic (``tool-marks``), the same screen at 620 px (``tool-marks-620``), a tick and a
 #: visit (``tool-mark-visited``), ``N``, ``K`` and ``D`` from a card's box (``tool-mark-keys``,
 #: timelapse §4.6 D72, #1144), ``tool-mark-driven`` (timelapse §4.3 D44, #1067): *Drive*
-#: pressed, a click on B2's mark, and the line the page says once the stage went there; and
+#: pressed, a click on B2's mark, and the line the page says once the stage went there;
+#: ``tool-lapse-imaging`` (§4.10 D96, #1073): *Chosen: go on* pressed and the time-lapse
+#: photographed while it runs (``NO_LAPSE_IN_DOUBT`` on a stand of ``Z_IN_DOUBT_STANDS``); and
 #: ``tool-lapse-end`` last (§4.9, #1233), since *Chosen: go on* leaves the marks screen: the done
 #: screen, or the refusal's line on a stand of ``Z_IN_DOUBT_STANDS``. ``tool-lapse-plate`` is the
 #: first, the plate's question at 620 px on such a stand only (``Z_IS_SET`` elsewhere). Reached on
@@ -330,6 +334,7 @@ TOOL_LAPSE_STATES = (
     "tool-mark-visited",
     "tool-mark-keys",
     "tool-mark-driven",
+    "tool-lapse-imaging",
     "tool-lapse-end",
 )
 #: Every state of the tool, in the order of the servers that take them.
@@ -380,6 +385,7 @@ TOOL_NEEDS = {
     "tool-mark-keys": "tool-mark-visited",
     "tool-mark-driven": "tool-marks",
     # The objects ticked, on every stand (``demo-zeiss``'s proposals are not until then).
+    "tool-lapse-imaging": "tool-mark-visited",
     "tool-lapse-end": "tool-mark-visited",
 }
 #: The state a bench state goes on from, for ``--states`` only (``with_needs``): a whole walk goes
@@ -490,6 +496,8 @@ FINDS_PLATE_STANDS = frozenset({"demo-zeiss-rough"})
 Z_IN_DOUBT_STANDS = frozenset({"demo-zeiss-rough"})
 #: Why ``tool-lapse-plate`` is not reached on the other stands: ``tool-wells`` is their plate card.
 Z_IS_SET = "this stand's Z is absolute: the plate's card asks for no turn there (#1233)"
+#: Why ``tool-lapse-imaging`` is not reached there (timelapse §4.10 D96).
+NO_LAPSE_IN_DOUBT = "the frame of Z is in doubt: no time-lapse starts, so none runs to photograph (#1233)"
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -928,6 +936,14 @@ TOOL_DROPPED = "{name} will not be imaged"
 TOOL_FIRST_STEP = "press N to go to the first object"
 #: What ``tool-lapse-going`` says when the scan ended before it read a progress line.
 TOOL_SCAN_ENDED_FIRST = "the scan ended before it was read"
+#: How ``tool-lapse-imaging`` finds the time-lapse's progress on the working panel (the plugin's
+#: own words, ``time point <n> of <m>``, timelapse §4.10 D96), and what it says when the
+#: time-lapse ended before it read one.
+TOOL_LAPSE_NOTE = re.compile(r"time point (\d+) of (\d+)")
+TOOL_LAPSE_ENDED_FIRST = "the time-lapse ended before it was read"
+#: Said after the picture when the done screen is up: the picture may be of it (one object with
+#: no interval between time points, ``demo-sample``, is over in less than a second).
+TOOL_LAPSE_ENDED_AFTER = "the time-lapse ended while it was photographed: the picture may be the done screen's"
 TOOL_TICKED_LINE = re.compile(r"^(\d+) of (\d+) ticked: ")
 TOOL_CARD_TICK = " image it"
 #: The pair ``zeiss-embryos`` (``profiles/presets/zeiss-embryos.toml``) gives the wells' scan: the
@@ -1529,6 +1545,8 @@ def _tool_plan(name: str, stand: str) -> StatePlan:
         return StatePlan(name, False, LOCK_COMES)
     if name == "tool-lapse-plate" and stand not in Z_IN_DOUBT_STANDS:
         return StatePlan(name, False, Z_IS_SET)
+    if name == "tool-lapse-imaging" and stand in Z_IN_DOUBT_STANDS:
+        return StatePlan(name, False, NO_LAPSE_IN_DOUBT)
     return StatePlan(name, True)
 
 
@@ -4954,6 +4972,58 @@ def _after_tool_mark_driven(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return _after_tool_marks(page, stand)
 
 
+def _lapse_note(panes: Sequence[str]) -> str:
+    """The pane that holds the time-lapse's progress, its lines joined by `` | ``; ``""`` when none does."""
+    note = next((t for t in panes if TOOL_LAPSE_NOTE.search(t)), "")
+    return " | ".join(note.splitlines())
+
+
+def _wait_for_the_imaging(page: Any) -> list[tuple[str, str]]:
+    """Poll after *Chosen: go on* until a pane holds the time-lapse's progress; the line (timelapse §4.10 D96).
+
+    The time-lapse lasts a few seconds on the demo: where the done screen is up first, that is
+    said (``TOOL_LAPSE_ENDED_FIRST``) and the state is no failure, its photograph then being
+    the done screen's. The ended screen is a failure said with the page's words. Bounded by
+    ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        note = _lapse_note(panes)
+        if note:
+            return [("note", note)]
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                "the tool's recipe ended on its ended screen while the page waited for the "
+                "time-lapse: " + _ended_words(panes)
+            )
+        if _is_visible(page, TOOL_NEW_PLATE):
+            return [("note", TOOL_LAPSE_ENDED_FIRST)]
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the time-lapse was not seen running within {TOOL_SCAN_TIMEOUT_S} s (the "
+                f"panes: {_ended_words(panes)})"
+            )
+        page.wait_for_timeout(250)
+
+
+def _act_tool_lapse_imaging(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Chosen: go on* on the objects ticked, and the time-lapse photographed while it runs (timelapse §4.10 D96, #1073).
+
+    Goes on from ``tool-mark-visited``, which ticked an object in each well. Not planned where
+    Z is in doubt, since no time-lapse starts there; ``tool-lapse-end`` then presses.
+    """
+    _tool_button(page, TOOL_MARKED).click(timeout=_tool_timeout_ms())
+    return _wait_for_the_imaging(page)
+
+
+def _after_tool_lapse_imaging(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The progress line again after the photograph, or that the time-lapse is over by then."""
+    if _is_visible(page, TOOL_NEW_PLATE):
+        return [("note after", TOOL_LAPSE_ENDED_AFTER)]
+    return [("note after", _lapse_note(_panes(page)) or "none")]
+
+
 def _wait_for_the_lapse(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """Poll until the press of *Chosen: go on* ended as it must on this stand: the done screen, or the refusal's line where Z is in doubt (timelapse §4.9 D84, #1233).
 
@@ -4988,10 +5058,12 @@ def _wait_for_the_lapse(page: Any, stand: Stand) -> list[tuple[str, str]]:
 def _act_tool_lapse_end(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """*Chosen: go on* on the objects ticked, and how it ended (timelapse §4.9, #1233): the simulated stand images them, or refuses at the marks while Z is in doubt.
 
-    Last on its server: the press leaves the marks screen. Goes on from ``tool-mark-visited``,
-    which ticked an object in each well.
+    Last on its server. Goes on from ``tool-mark-visited``, which ticked an object in each
+    well. The button is pressed only while it is still drawn: after ``tool-lapse-imaging``
+    pressed it, the screen is the time-lapse's or the done one.
     """
-    _tool_button(page, TOOL_MARKED).click(timeout=_tool_timeout_ms())
+    if _is_visible(page, TOOL_MARKED):
+        _tool_button(page, TOOL_MARKED).click(timeout=_tool_timeout_ms())
     readings = _wait_for_the_lapse(page, stand)
     page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     _mouse_away(page)
@@ -6462,6 +6534,7 @@ TOOL_ACTIONS = {
     "tool-mark-visited": _act_tool_mark_visited,
     "tool-mark-keys": _act_tool_mark_keys,
     "tool-mark-driven": _act_tool_mark_driven,
+    "tool-lapse-imaging": _act_tool_lapse_imaging,
     "tool-lapse-end": _act_tool_lapse_end,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
@@ -6502,6 +6575,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-mark-visited": _after_tool_mark_visited,
     "tool-mark-keys": _after_tool_mark_keys,
     "tool-mark-driven": _after_tool_mark_driven,
+    "tool-lapse-imaging": _after_tool_lapse_imaging,
     "tool-lapse-end": _after_tool_lapse_end,
 }
 
@@ -6654,7 +6728,7 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
             ("image", figures.last),
         ]
-    if state == "tool-lapse-going":
+    if state in ("tool-lapse-going", "tool-lapse-imaging"):
         return [stop, chip, panel, ("image", figures.last)]
     if state in ("tool-marks", "tool-marks-620"):
         # The button, the well select over the mosaic, the whole plate with both wells' marks,

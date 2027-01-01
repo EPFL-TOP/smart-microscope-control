@@ -1808,6 +1808,8 @@ def test_profile_demo_has_no_sample() -> None:
 
 
 DEMO_SAMPLE_TOML = REPO_ROOT / "profiles" / "demo-sample.toml"
+DEMO_ZEISS_TOML = REPO_ROOT / "profiles" / "demo-zeiss.toml"
+ZEISS_TOML = REPO_ROOT / "profiles" / "zeiss-observer7.toml"
 
 
 def test_demo_sample_toml_loads_and_names_its_sample() -> None:
@@ -2356,6 +2358,28 @@ def test_demo_sample_suggests_a_short_time_lapse_with_the_synthetic_tracker() ->
     }
     # The positions are the marks of the plate in hand, never a profile's.
     assert "positions" not in pairs
+
+
+def test_demo_zeiss_suggests_a_time_lapse_of_two_channels_with_the_synthetic_tracker() -> (
+    None
+):
+    # timelapse §4.10 D94: the Zeiss-like demo runs the time-lapse the Zeiss is to run one day,
+    # brightfield and a Colibri channel, a stack of each, and a tracker named on the page. BF is
+    # first, so it is the channel tracked.
+    loaded = Profile.load(DEMO_ZEISS_TOML)
+
+    pairs = dict(item.split("=", 1) for item in loaded.suggest["timelapse"].params)
+    assert pairs == {
+        "channels": '["BF", "GFP"]',
+        "time_points": "3",
+        "interval_s": "0",
+        "z_planes": "5",
+        "z_step_um": "2",
+        "tracker": "synthetic",
+    }
+    assert "positions" not in pairs
+    # The real stand's channels, stack and dose are the owner's to choose (#969).
+    assert "timelapse" not in Profile.load(ZEISS_TOML).suggest
 
 
 # -- the profiles that ship with the repository ---------------------------------

@@ -135,6 +135,7 @@ __all__ = [
     "timelapse_companion",
     "timelapse_ended_title",
     "timelapse_notes",
+    "tracker_line",
 ]
 
 #: The marks question (D30, D49): the tool draws its ``marks`` screen for the key ``MARKS_ASK``,
@@ -822,14 +823,33 @@ def timelapse_ended_title(document: RunDocument) -> str | None:
     return None
 
 
-def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
-    """What the done screen says of a finished time-lapse: where it is, then every line the run assumed (D33, FM-326).
+def tracker_line(result: TimelapseResult) -> str:
+    """Which tracker followed the objects, as the done screen says it (timelapse §4.10 D95).
 
-    ``The time-lapse is in timelapse/<token>``, then the result's own ``assumed`` lines, each as
-    the plugin worded it: the autofocus switched off, a tracker that gave up, visits that had a
-    problem, a companion that could not be written. The screen says *Done* because the recipe
-    ended; the plugin's lines are what says whether the night was worth it. No ``timelapse``
-    record that ended ``done`` and validates, and no line.
+    A position counts as not followed only when ``tracked`` reads ``"off"`` (no
+    calibration, or a tracker that gave up); why is an ``assumed`` line's.
+    """
+    if not result.tracker:
+        return "No tracker followed the objects"
+    left = [name for name in result.positions if result.tracked.get(name) == "off"]
+    if not left:
+        return f"The objects were followed by the tracker {result.tracker}"
+    if len(left) == len(result.positions):
+        return f"The tracker {result.tracker} followed no object"
+    return (
+        f"The objects were followed by the tracker {result.tracker}, "
+        f"except {', '.join(left)}"
+    )
+
+
+def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
+    """What the done screen says of a finished time-lapse: where it is, who followed, then every line the run assumed (D33, FM-326).
+
+    ``The time-lapse is in timelapse/<token>``, ``tracker_line``, then the result's own
+    ``assumed`` lines, each as the plugin worded it: the autofocus switched off, a tracker
+    that gave up, visits that had a problem, a companion that could not be written. The screen
+    says *Done* because the recipe ended; the plugin's lines are what says whether the night
+    was worth it. No ``timelapse`` record that ended ``done`` and validates, and no line.
 
     The line that counts the visits with a problem names an exception's class and a file, for
     an expert who reads the record; the screen says the same from the result's own fields (D88).
@@ -843,7 +863,7 @@ def timelapse_notes(document: RunDocument) -> tuple[str, ...]:
         head = visits_problem_head(found.visits_failed, found.visits)
         said = f"{head}, the first at time point {t + 1}, {position}: {words}"
         lines = tuple(said if line.startswith(head) else line for line in lines)
-    return (f"The time-lapse is in {found.folder}", *lines)
+    return (f"The time-lapse is in {found.folder}", tracker_line(found), *lines)
 
 
 #: ``PLATE_TO_NIS``'s ``focus-map`` and ``map`` with the skip of a stand whose autofocus does not

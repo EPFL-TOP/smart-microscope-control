@@ -36,8 +36,9 @@ in the smc folder; until then `smc run` answers `no plugin named 'timelapse'`, a
 
 1. **Everything that can be refused is refused before anything moves**: two positions with one
    name (compared without case), a name that is no folder name, channels the stand does not
-   have (`demo-zeiss` has none), a tracker that does not load, and a Z the stand would refuse
-   at **every** position (*When something fails*).
+   have (a stand with no `Channel` group has none; `demo-zeiss` has `BF` and `GFP`, as the
+   Zeiss's own), a tracker that does not load, and a Z the stand would refuse at **every**
+   position (*When something fails*).
 2. **An engaged autofocus is switched off and read back** before the first move, as
    `goto-point` does; the result's first `assumed` line says so. This version holds Z with the
    stage at every position.
@@ -136,7 +137,7 @@ WARNING and goes on: do not resume there after a power-on. So does a run afresh 
 | `overruns` | `(t, late_s)` of each time point that started late. |
 | `drift_um` | Each position's drift at the end, in µm. |
 | `tracker`, `tracker_identity` | The tracker's name and identity; empty with none. |
-| `tracked` | Each position's state at the end: `tracking`, `waiting`, `lost` or `off`. |
+| `tracked` | Each position's state at the end: `tracking`, `waiting`, `lost` or `off` (not followed: no calibration, a tracker that gave up, or a position whose track never started). |
 | `pixel_size_um` | The calibration's when it was used, else the camera's when it reports one, else `null`. |
 | `calibration_objective` | The objective of the calibration used, `null` when none was. |
 | `visits`, `visits_failed` | How many visits this run made, and how many had a problem (0 in a record from before these fields). |

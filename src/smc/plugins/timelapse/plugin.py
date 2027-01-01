@@ -339,7 +339,10 @@ class TimelapsePlugin:
             drift_um=dict(state.drift),
             tracker=params.tracker,
             tracker_identity="" if tracker is None else tracker.identity,
-            tracked=dict(state.tracked),
+            # A dry run starts no track, and a resume with nothing left visits nothing.
+            tracked=dict(state.tracked)
+            if ctx.dry_run or not state.visited
+            else {name: _tracked_of(state, name) for name in names},
             pixel_size_um=pixel_size_um,
             calibration_objective=calibration_objective,
             assumed=tuple(assumed),
@@ -413,10 +416,13 @@ def _loop(
                 late_s=late_s if index == 0 else 0.0,
             )
             visits += 1
+            followed = _followed(
+                params.tracker, _tracked_of(state, position.name), dry_run=ctx.dry_run
+            )
             ctx.progress(
                 visits,
                 planned,
-                f"time point {t + 1} of {params.time_points}, {position.name}",
+                f"time point {t + 1} of {params.time_points}, {position.name}{followed}",
             )
         if ctx.dry_run:
             return
@@ -439,6 +445,32 @@ def _loop(
         problem = _companions(state.writer.end_time_point, t)
         if problem and problem not in state.notes:
             state.notes.append(problem)
+
+
+def _tracked_of(state: _Run, name: str) -> Tracked:
+    """A position's state as it is said: one whose track never started is not followed (FM-350).
+
+    A visit that failed before its stack, or a channel the stand read otherwise (FM-188),
+    gives the tracker no frame: the position stays ``waiting`` with nothing correcting its
+    drift, which the page and the result must not read as a position that is followed.
+    """
+    return state.tracked[name] if name in state.tracks else "off"
+
+
+def _followed(tracker: str, tracked: Tracked, *, dry_run: bool) -> str:
+    """How a visit's progress line ends: which tracker follows its position (timelapse §4.10 D95).
+
+    The operator is at the stand while it runs, and a position nobody follows (no
+    calibration, a tracker that gave up) must not read as one that is. A dry run starts
+    no tracker, and says nothing of one.
+    """
+    if dry_run:
+        return ""
+    if not tracker:
+        return ", no tracker"
+    if tracked == "off":
+        return ", not followed"
+    return f", followed by the tracker {tracker}"
 
 
 def _visit(

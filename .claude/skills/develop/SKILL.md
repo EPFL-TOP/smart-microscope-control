@@ -247,7 +247,7 @@ them if it is not the one you run on.
 11. **An `area: ui` issue only**: look at the page you changed, with
     **`/ui-check`** (`scripts/dev/ui_snap.py`, from the worktree's `.venv`,
     `--out` your scratchpad) **on both demo stands**, `demo-sample` and then
-    `--stand demo-zeiss` (the Zeiss-like one: 28 of the 51 states reached, the
+    `--stand demo-zeiss` (the Zeiss-like one: 29 of the 52 states reached, the
     23 others named with their reason, #893, #868). A `demo-sample`
     run takes 7 to 12 minutes and a `demo-zeiss` one 2 to 4: wait for each on its
     `<out>/progress.log` (`/ui-check`, *Run*). Read the viewport PNGs of the

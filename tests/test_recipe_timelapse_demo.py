@@ -17,8 +17,10 @@ checkpoint.
 ``demo-zeiss`` is walked too (timelapse §4.3, #1067): the Zeiss-shaped stand's autofocus
 focuses one shot at a time, so the recipe takes its eye's path there, with the operator's focus
 by eye, no lock, and the two wells scanned whole at that focus, ``autofocus=off``. The walk goes
-from Connect to a mark on each well and a drive to one, with the page's own calls; the time-lapse
-step itself is #1073's and is not walked there.
+from Connect to a mark on each well and a drive to one, with the page's own calls, and then to
+the time-lapse (timelapse §4.10, #1073): brightfield and GFP, a stack in each, followed by the
+synthetic tracker, with a sample that drifts between two time points and a STOP and the press
+that continues it.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import pytest
 import tifffile
 
 from smc.hardware import Microscope
-from smc.hardware.capabilities import ObjectiveTurret, XYStage, ZStage
+from smc.hardware.capabilities import Camera, ObjectiveTurret, XYStage, ZStage
 from smc.hardware.profile import Profile
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import (
@@ -47,7 +49,9 @@ from smc.plugins.slots import (
     TimelapseResult,
     WellObjectsResult,
 )
+from smc.plugins.slots.timelapse import TimelapseCheckpoint, Visit
 from smc.plugins.timelapse.companion import COMPANION_NAME
+from smc.plugins.timelapse.writer import LiLiTToolLayout
 from smc.recipes import PLATE_TO_TIMELAPSE, timeline_summary
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
@@ -74,6 +78,7 @@ from smc.run import (
 )
 from smc.testing import fake_mtb as fake_mtb_module
 from smc.testing.fake_mtb import FakeMTB
+from smc.testing.sample_stand import StandSampleCamera
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE, SCAN_HALTED
 from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
@@ -304,6 +309,10 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
 
 #: The Zeiss-shaped demo's map objective, the 10x of the fake turret (``profiles/demo-zeiss.toml``).
 ZEISS_TEN = "Fluar 10x/0.50"
+#: Its channels (the profile's ``[suggest.timelapse]``; BF first, the channel tracked), and how
+#: far the walks' sample moves between two time points, in um (timelapse §4.10).
+ZEISS_CHANNELS = ("BF", "GFP")
+ZEISS_DRIFT_UM = (12.0, -7.0)
 #: What each ask says on ``demo-zeiss``: the plate registered at the map objective, and the focus
 #: by eye in the first well, with no lock.
 ZEISS_ASKS = {
@@ -567,6 +576,11 @@ def test_on_demo_zeiss_the_embryos_are_proposed_visited_ticked_and_given_to_the_
     assert outcome.startswith("Run the recipe: done in "), outcome
     result = _lapse(page)
     assert result.positions == ("B2_1", "B2_4", "B3_2")
+    # The profile's suggestion reached the plugin (timelapse §4.10 D94): BF, the channel
+    # tracked, then GFP, and the synthetic tracker.
+    assert result.channels == ZEISS_CHANNELS
+    assert result.tracker == "synthetic"
+    assert set(result.tracked) == set(result.positions)
     folder = page.run_doc.parent / result.folder
     assert sorted(p.name for p in folder.iterdir() if p.is_dir()) == [
         "B2_1",
@@ -640,6 +654,162 @@ def test_a_stop_in_the_proposals_ends_the_step_stopped_and_the_next_press_writes
         f"{o.well}_{k}" for o, k in _numbered(result)
     ]
     assert len(doc.marks) == len(result.objects) > 0
+
+
+def _tick_one_in_each_well(
+    walked: Walked,
+) -> tuple[PlatePage, Microscope, tuple[Mark, Mark]]:
+    """A connected page on a copy of the walk, with ``B2_1`` and ``B3_2`` ticked, and its stand.
+
+    ``walked_zeiss`` gives a page that is not connected, and the last step is refused there:
+    the turret is not read. The sample then moves by ``ZEISS_DRIFT_UM`` between two time
+    points and never inside one: the camera's clock counts the time points done, by the
+    GFP stacks of the last position, which are the last files of each.
+    """
+    make, _ = walked
+    page, opened = make()
+    page.connect()
+    assert page.join(WAIT_S), "the connection did not end"
+    assert page.connected, page.status().outcome
+    assert page.tick_mark("B2_1", True) == "B2_1 will be imaged"
+    assert page.tick_mark("B3_2", True) == "B3_2 will be imaged"
+    ticked = tuple(m for m in ordered_marks(page.marks()) if m.ticked)
+    assert [m.name for m in ticked] == ["B2_1", "B3_2"]
+
+    camera = opened[-1].require(Camera)
+    assert isinstance(camera, StandSampleCamera)
+    written = page.run_doc.parent / "timelapse"
+    camera._drift_um_per_s = ZEISS_DRIFT_UM
+    camera.clock = lambda: float(len(list(written.glob("*/B3_2/t*_GFP.tif"))))
+    return page, opened[-1], (ticked[0], ticked[1])
+
+
+def _visits(page: PlatePage, result: TimelapseResult) -> dict[tuple[int, str], Visit]:
+    """The visits' lines of the result's folder, by ``(t, position)``."""
+    path = page.run_doc.parent / result.folder / "visits.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    found = [Visit.model_validate_json(line) for line in lines]
+    return {(visit.t, visit.position): visit for visit in found}
+
+
+def test_on_demo_zeiss_the_time_lapse_takes_two_channels_and_a_stack_and_follows_each_embryo(
+    walked_zeiss: Walked,
+) -> None:
+    # timelapse §4.10 D93 to D95 (#1073): the recipe's last step on two ticked embryos of two
+    # wells, three time points of BF and GFP, five planes each, and the synthetic tracker, which
+    # measures a sample that drifts (12, -7) um between two time points.
+    page, _, marks = _tick_one_in_each_well(walked_zeiss)
+
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    result = _lapse(page)
+    assert result.positions == ("B2_1", "B3_2")
+    assert result.channels == ZEISS_CHANNELS
+    assert (result.time_points_planned, result.time_points_done) == (3, 3)
+    assert result.tracker == "synthetic"
+    assert result.tracked == {"B2_1": "tracking", "B3_2": "tracking"}
+    assert (result.visits, result.visits_failed) == (6, 0)
+    folder = page.run_doc.parent / result.folder
+    stacks = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.tif"))
+    assert stacks == [
+        f"{mark.name}/t{t:04d}_{channel}.tif"
+        for mark in marks
+        for t in range(3)
+        for channel in ZEISS_CHANNELS
+    ]
+    for stack in stacks:
+        assert tifffile.imread(folder / stack).shape == (5, 1200, 1200), stack
+    visits = _visits(page, result)
+    assert {visit.problem for visit in visits.values()} == {""}
+    for mark in marks:
+        second, third = visits[(1, mark.name)], visits[(2, mark.name)]
+        # Each step is the sample's move, to within one pixel of the 10x (1.1 um).
+        for visit in (second, third):
+            assert visit.correction is not None, mark.name
+            assert visit.correction.step_um[:2] == pytest.approx(
+                ZEISS_DRIFT_UM, abs=1.1
+            )
+        assert second.correction is not None
+        # The third target is the mark plus the second visit's correction.
+        applied = second.correction.applied_um
+        assert third.target_um[:2] == pytest.approx(
+            (mark.x_um + applied[0], mark.y_um + applied[1]), abs=0.02
+        )
+        assert (folder / mark.name / COMPANION_NAME).is_file()
+    assert (folder / COMPANION_NAME).is_file()
+
+
+def test_a_stop_in_the_time_lapse_on_demo_zeiss_ends_stopped_and_the_next_press_continues_with_the_drift(
+    walked_zeiss: Walked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # timelapse §2.11, §4.10 (#1073): a STOP in the third time point ends the step ``stopped``
+    # with both lamps' shutters closed, and the press after Resume takes the third one again in
+    # the same folder at the checkpoint's drift, and writes the first two no second time.
+    page, stand, marks = _tick_one_in_each_well(walked_zeiss)
+    real = LiLiTToolLayout.write
+    pressed: list[str] = []
+
+    def stop_in_the_third(
+        writer: LiLiTToolLayout, name: str, t: int, channel: str, planes: Any
+    ) -> str:
+        relative = real(writer, name, t, channel, planes)
+        if t == 2 and not pressed:
+            pressed.append(name)
+            # The snap's gate has closed its lamp: one left open, as a STOP in the middle
+            # of an exposure would find it, is what the STOP has to close.
+            stand.core.setShutterOpen("TLShutter", True)
+            page.stop()
+        return relative
+
+    monkeypatch.setattr(LiLiTToolLayout, "write", stop_in_the_third)
+
+    _click(page)
+
+    assert pressed == ["B2_1"]
+    record = RunDocument.load(page.run_doc).stages["timelapse"]
+    assert record.status is StageStatus.stopped, record.error
+    assert record.checkpoint is not None
+    checkpoint = TimelapseCheckpoint.model_validate(record.checkpoint)
+    assert (checkpoint.time_points_done, checkpoint.stopped_at) == (2, (2, "B2_1"))
+    ended = [
+        e.how
+        for e in _events(page)
+        if e.step == "timelapse" and e.action == "timelapse" and e.kind == "ended"
+    ]
+    assert ended == ["stopped"]
+    assert stand.core.getShutterOpen("TLShutter") is False
+    assert stand.core.getShutterOpen("Colibri") is False
+    (found,) = sorted((page.run_doc.parent / "timelapse").iterdir())
+    taken = {
+        p.relative_to(found).as_posix(): p.stat().st_mtime_ns
+        for t in (0, 1)
+        for p in found.rglob(f"t{t:04d}_*.tif")
+    }
+    assert len(taken) == len(marks) * 2 * len(ZEISS_CHANNELS)
+
+    page.resume()
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    result = _lapse(page)
+    assert result.folder == f"timelapse/{found.name}"
+    assert result.time_points_done == 3
+    assert {
+        p: (found / p).stat().st_mtime_ns for p in taken
+    } == taken  # the first two time points are not written again
+    visits = _visits(page, result)
+    for mark in marks:
+        carried = checkpoint.drift_um[mark.name]
+        third = visits[(2, mark.name)]
+        assert third.drift_um == carried
+        assert third.target_um[:2] == pytest.approx(
+            (mark.x_um + carried[0], mark.y_um + carried[1]), abs=0.02
+        )
+    # The drift carried is the sample's move so far, not zero: one position's third step was
+    # measured before the STOP landed, the other's was not.
+    assert checkpoint.drift_um["B2_1"][:2] == pytest.approx((24.0, -14.0), abs=1.1)
+    assert checkpoint.drift_um["B3_2"][:2] == pytest.approx(ZEISS_DRIFT_UM, abs=1.1)
 
 
 def _numbered(result: WellObjectsResult) -> list[tuple[Any, int]]:

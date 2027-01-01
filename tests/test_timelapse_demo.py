@@ -23,6 +23,7 @@ import numpy.typing as npt
 import pytest
 import tifffile
 
+from channel_stand import channel_stand
 from recording_autofocus import RecordingAutofocus
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
@@ -47,6 +48,7 @@ from smc.plugins.timelapse import plugin as timelapse_module
 from smc.plugins.timelapse.plan import TimelapseParams
 from smc.plugins.timelapse.plugin import TimelapsePlugin
 from smc.plugins.timelapse.writer import LiLiTToolLayout
+from smc.recipes.plate_to_timelapse import tracker_line
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing.sample_stand import StandSampleCamera
 
@@ -572,6 +574,107 @@ class _FailingTracker:
         return self.tracks[position]
 
 
+def test_the_progress_names_the_tracker_of_each_position(
+    opened: Opener,
+    tmp_path: Path,
+    calibrated_doc: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # timelapse §4.10 D95: the operator reads the progress line while the night runs, and a
+    # position nobody follows must not read as one that is. p1's track raises at each update,
+    # so that it is given up at time point 3 (the third failure).
+    monkeypatch.setattr(
+        timelapse_module, "load_tracker", lambda _name: _FailingTracker()
+    )
+
+    def said(folder: str, *, dry_run: bool = False, **params: Any) -> list[str]:
+        run_doc = tmp_path / folder / "run.json"
+        run_doc.parent.mkdir()
+        run_doc.write_text(calibrated_doc, encoding="utf-8")
+        messages: list[str] = []
+        with opened(dry_run=dry_run) as microscope:
+            record = run_plugin(
+                TimelapsePlugin(),
+                microscope,
+                _params(**params),
+                run_doc,
+                on_progress=lambda progress: messages.append(progress.message),
+            )
+        assert record.status is StageStatus.done, record.error
+        return messages
+
+    followed = "followed by the tracker failing"
+    assert said("named", time_points=4, tracker="failing") == [
+        f"time point 1 of 4, p1, {followed}",
+        f"time point 1 of 4, p2, {followed}",
+        f"time point 2 of 4, p1, {followed}",
+        f"time point 2 of 4, p2, {followed}",
+        f"time point 3 of 4, p1, {followed}",
+        f"time point 3 of 4, p2, {followed}",
+        "time point 4 of 4, p1, not followed",
+        f"time point 4 of 4, p2, {followed}",
+    ]
+    assert said("unnamed", time_points=1) == [
+        "time point 1 of 1, p1, no tracker",
+        "time point 1 of 1, p2, no tracker",
+    ]
+    assert said("dry", dry_run=True, time_points=4, tracker="failing") == [
+        "time point 1 of 4, p1",
+        "time point 1 of 4, p2",
+    ]
+
+
+class _NeverStartsP2(_FailingTracker):
+    """p2's track never starts: its tracker takes no reference."""
+
+    def start(
+        self,
+        position: str,
+        stack: npt.NDArray[Any],
+        rois: Any,
+        voxel_um: tuple[float, float],
+    ) -> _FailingTrack:
+        if position == "p2":
+            raise ValueError("no reference")
+        return _FailingTrack(fails=False)
+
+
+def test_a_position_whose_track_never_started_is_not_said_followed(
+    opened: Opener,
+    tmp_path: Path,
+    calibrated_doc: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-350: two time points, so that p2's two failed starts are below the give-up count and
+    # its state is still "waiting": nothing corrects its drift, and neither the progress line
+    # nor the result may read as if something did.
+    monkeypatch.setattr(
+        timelapse_module, "load_tracker", lambda _name: _NeverStartsP2()
+    )
+    run_doc = tmp_path / "run.json"
+    run_doc.write_text(calibrated_doc, encoding="utf-8")
+    messages: list[str] = []
+
+    with opened() as microscope:
+        record = run_plugin(
+            TimelapsePlugin(),
+            microscope,
+            _params(time_points=2, tracker="failing"),
+            run_doc,
+            on_progress=lambda progress: messages.append(progress.message),
+        )
+
+    assert messages[-2:] == [
+        "time point 2 of 2, p1, followed by the tracker failing",
+        "time point 2 of 2, p2, not followed",
+    ]
+    result = _result(record)
+    assert result.tracked == {"p1": "tracking", "p2": "off"}
+    assert tracker_line(result) == (
+        "The objects were followed by the tracker failing, except p2"
+    )
+
+
 def test_a_tracker_that_raises_three_times_stops_tracking_that_position_only(
     opened: Opener,
     tmp_path: Path,
@@ -644,17 +747,23 @@ def test_a_failed_move_is_that_visits_problem_and_the_loop_goes_on(
 
 
 def test_channels_on_a_stand_without_channels_are_refused_before_any_move(
-    demo_zeiss_microscope: Microscope, tmp_path: Path
+    mm_available: bool, tmp_path: Path
 ) -> None:
-    assert demo_zeiss_microscope.get(Channels) is None
-    before = demo_zeiss_microscope.require(XYStage).position_um()
-    with pytest.raises(PluginRunError) as info:
-        _run(demo_zeiss_microscope, tmp_path / "run.json", _params(channels=["DAPI"]))
-    assert str(info.value) == (
-        "timelapse: channels DAPI were asked, and this stand has no Channels: run with "
-        "channels=[] to take the light as it stands"
-    )
-    assert demo_zeiss_microscope.require(XYStage).position_um() == before
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    folder = tmp_path / "stand"
+    folder.mkdir()
+    # ``demo-zeiss`` without its Channel group.
+    with Microscope.open(channel_stand(folder, lines=[])) as stand:
+        assert stand.get(Channels) is None
+        before = stand.require(XYStage).position_um()
+        with pytest.raises(PluginRunError) as info:
+            _run(stand, tmp_path / "run.json", _params(channels=["DAPI"]))
+        assert str(info.value) == (
+            "timelapse: channels DAPI were asked, and this stand has no Channels: run "
+            "with channels=[] to take the light as it stands"
+        )
+        assert stand.require(XYStage).position_um() == before
 
 
 def test_a_channel_the_stand_lacks_is_refused_with_the_stands_names(
