@@ -7,7 +7,8 @@
   by `/plan 862` on 2026-12-11; §14 is #1013's (*Light off* and the page's
   STOP close every shutter the gate may open), fixed by `/plan 1013` on
   2026-12-14; §15 is #968's (the frame of the focus's Z), fixed by `/plan 968`
-  on 2026-12-17.
+  on 2026-12-17; §16 is #969's (the Colibri's manual mode), fixed by `/plan 969`
+  on 2027-01-01.
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -300,7 +301,8 @@ class MTBLEDController(Protocol):
     mtb_id: str
 
     def leds(self) -> tuple[MTBLED, ...]: ...  # in MTB's order
-    def set_manual_mode(self, timeout_ms: int) -> None: ...
+    def operation_mode(self) -> tuple[str, str]: ...  # operation, trigger (§16)
+    def set_manual_mode(self, timeout_ms: int) -> bool: ...  # MTB's answer (§16)
 
 
 class MTBApi(Protocol):
@@ -673,9 +675,10 @@ One LED at a time (decided with the owner, 2026-11-16).
     the selected LED is lit at. `[light_source] intensity_property =
     "Intensity"` points the layer's knob at it.
 - `set_open(True)`: refused with an `MTBError` when `LED` is `"None"`;
-  otherwise manual mode, every other LED off, the selected LED's intensity,
-  the selected LED on, then a readback. A failure in any step switches
-  every LED off (each tried) and raises.
+  otherwise manual mode (read first, sent only when MTB does not read it:
+  §16), every other LED off, the selected LED's intensity, the selected LED
+  on, then a readback. A failure in any step switches every LED off (each
+  tried) and raises.
 - `set_open(False)`: **every** LED off, not only the selected one, each
   tried even when one fails (FM-49); the failures are raised together in
   one `MTBError` after the last attempt.
@@ -2193,3 +2196,70 @@ The time-lapse and its recipe say the doubt before they start: [timelapse](timel
 `GetMeasurementOrigin` where MTB 3.14 offers only the overload with no argument
 (`Frame` compares with zero and does not depend on it; `MeasurementOrigin-um` and
 the display of `smc z get` do).
+
+## 16. The Colibri's manual mode is read before it is set (#969)
+
+Fixed by `/plan 969` (2027-01-01). It extends §4 (the seam), §7.6 (the
+Colibri) and §9.1 (the fake).
+
+### 16.1 What is known
+
+- Session 2 (#966, F11): an LED open took 10.22 s.
+- Session 3 (#1036, F5) timed each MTB call over two open and close cycles of the
+  475 nm LED in one process. `SetOperationMode(LEDLight, Continuous, Synchronous,
+  10000)` answered `False` after 10.066 s, then after 10.046 s. Every other call
+  took 1 to 55 ms; the opens took 10.21 and 10.17 s in all, the closes 0.17 and
+  0.16 s. The LED lit (a GFP snap read a mean of 301.9, against 269.4 with the
+  LED off).
+- `SetPosition(10.0, '%')` answered `False` too, in 2 ms, with the LED already at
+  10 %.
+- **A hypothesis, not measured**: `False` means "nothing to change", and the mode
+  call waits its whole timeout for a change that never comes. The mode was not
+  read before either call.
+- The read: the predecessor's smoke test calls `GetOperationMode(None, None)` on
+  `IMTBFluorescenceLEDControl` (`tools/mtb_smoke_test.py`, HEAD f476600), so it
+  has two out-parameters. Its answer was never recorded, and session 1's dumps of
+  MTB 3.14 say which types exist, not their members: **its signature and its
+  answer on this stand are not known.**
+
+### 16.2 Decisions
+
+**D1. The seam.** `MTBLEDController` gains `operation_mode() -> tuple[str, str]`,
+the member names of the operation mode and of the trigger mode, in that order.
+`set_manual_mode(timeout_ms) -> bool` gives MTB's own answer back, which was
+dropped. `api.py` holds `LED_MANUAL_MODE = ("LEDLight", "Continuous")`.
+
+**D2. The .NET read.** `GetOperationMode` is called with `(None, None)`, then with
+no argument, the second only after pythonnet's `TypeError` (the rule of §11.3).
+Each name is the text after the last dot, as DF2's `operation_mode` reads it.
+Each of these is an `MTBError` naming what was answered, or the shapes tried and
+the reflected signature, which the stand's log then carries: an answer holding
+`False` (its out-parameters are then the enums' first members and say nothing),
+anything but two values besides a `True`, no such member, a call that raises.
+
+**D3. The device judges** (§5). `MTBColibri` reads the mode at every open, never
+from memory, since another MTB client may change it. When it reads
+`LED_MANUAL_MODE`, nothing is sent. When it reads another mode, or cannot be read
+(a WARNING), `SetOperationMode` is sent with `LED_TIMEOUT_MS`, as before.
+
+**D4. A `False` from the set is a WARNING, not a failure.** It carries the seconds
+the call took (`time.perf_counter`, FM-197) and what was read before. The open
+goes on: the stand answers `False` and lights the LED (§16.1), and the
+`GetOnOff` readback stays the check.
+
+**D5. `LED_TIMEOUT_MS` is not lowered** for this call: whether a real change of
+mode ends within less is not measured.
+
+**D6. The fake.** `FakeLEDController.mode` starts at `("LEDTriggerBuffer",
+"Continuous")`, so that the set runs by default; `mode_unreadable` makes the read
+raise; `mode_wait_s` is what a set that changes nothing waits before it answers
+`False`, as the stand did; `refuse_next` answers `False` and changes nothing;
+`manual` is read from `mode`. The read is recorded in `calls`.
+
+### 16.3 Not verified (for the next Zeiss visit)
+
+The signature and the answer of `GetOperationMode` on MTB 3.14; the mode after a
+power-on; whether a set that changes the mode answers `True`, and takes effect
+when it answers `False`; and the hypothesis itself. Two opens of one LED, timed,
+with the log's lines, answer all of them: under a second, or a WARNING that says
+what was read.
