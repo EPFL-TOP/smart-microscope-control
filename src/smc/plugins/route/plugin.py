@@ -92,7 +92,7 @@ from pydantic import (
 from smc.data import DatasetError, Scan
 from smc.hardware.capabilities import ObjectiveTurret
 from smc.plugins.api import PluginParams, RunContext
-from smc.plugins.errors import PluginRunError
+from smc.plugins.errors import NoFieldError, PluginRunError
 from smc.plugins.geometry import Matrix2, fov_of, pixel_of_stage
 from smc.plugins.route.algorithm import held_counts, path_length_um
 from smc.plugins.route.focus import StopFocus, focus_assumed, stop_focus
@@ -441,8 +441,9 @@ class RoutePlugin:
                 be inverted; the cells file no longer matches; the cells hold a
                 well the plan has no field for; the selector or the orderer
                 is not registered, raises, or gives an answer the layer
-                refuses (the text names it and the choice); or no field holds a
-                wanted cell.
+                refuses (the text names it and the choice).
+            NoFieldError: A ``PluginRunError``: there is no stop at all, no
+                wanted cell or no field the selector chose.
             StopRequested: The operator stopped it, before the selector or
                 between two wells after it.
         """
@@ -635,7 +636,8 @@ class RoutePlugin:
 
         positions = [made[index] for index in order]
         if not positions:
-            raise PluginRunError(
+            # A type of its own: the tool says *start a new plate* for this one (D111).
+            raise NoFieldError(
                 _NAME, _no_route(params, fov_um, total_wanted, selector.name)
             )
 

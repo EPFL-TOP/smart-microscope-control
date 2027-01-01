@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from smc.plugins.registry import LoadFailure
 
 __all__ = [
+    "NoFieldError",
     "ParamsError",
     "PluginError",
     "PluginLoadError",
@@ -153,3 +154,14 @@ class PluginRunError(PluginError):
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (type(self), (self.plugin, self.reason))
+
+
+class NoFieldError(PluginRunError):
+    """``route`` has no stop at all: no wanted cell, or no field the selector chose (m5 §30.14 D111).
+
+    A type of its own because the operator's tool words the two failures of ``fields`` apart:
+    this one is the plate's and says to start a new plate, every other ``PluginRunError`` of
+    ``route`` is the profile's, the records' or the code's and keeps the plate. The page reads
+    the type, never the sentence (D71). It is a ``PluginRunError``, so the exit code of the CLI
+    and every ``except PluginRunError`` take it as before.
+    """
