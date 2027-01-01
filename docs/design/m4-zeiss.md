@@ -1547,8 +1547,9 @@ read at a session (§13.6); none is typed from MTB's configuration.
   cfg's channel lines are checked as text instead (§13.7), and the lit-frame
   sequence is tested on `demo-zeiss` with presets the test defines with
   `FakeMTB`'s labels.
-- **`demo-zeiss.cfg` and `demo-zeiss.toml` are not changed.** The demo has no
-  `Channel` group (the `timelapse` contract is written for that) and keeps the
+- **`demo-zeiss.cfg` and `demo-zeiss.toml` are not changed** (amended by #1073: the
+  demo has `BF` and `GFP` since, [timelapse](timelapse.md) §4.10 D93). The demo had no
+  `Channel` group (the `timelapse` contract was written for that). It keeps the
   Colibri in its slot with LED `475nm`; with D1, each of its snaps opens and
   closes the fake LED.
 

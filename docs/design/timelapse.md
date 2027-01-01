@@ -16,6 +16,7 @@ This document fixes the interfaces of the three issues that build the skeleton:
 | 4 | #861 | the recipe `plate-to-timelapse` and the choice of recipe on the tool | `src/smc/recipes/`, `src/smc/ui/` |
 | 4.3 | #1067 | version 2: the recipe at a stand whose autofocus does not hold focus (the Zeiss's Definite Focus 2), the wells scanned at the operator's focus | `src/smc/recipes/plate_to_timelapse.py`, `src/smc/ui/tool_page.py`, `scripts/dev/` |
 | 4.4 | #1068 | version 3: the objects proposed on each well's mosaic by `dark-objects` called by name (the plugin `well-objects`), corrected by a click, visited by Next and Previous, ticked on a sheet of thumbnails as the list to image | `src/smc/plugins/well_objects/`, `src/smc/run/document.py`, `src/smc/recipes/`, `src/smc/ui/`, `src/smc/testing/`, `profiles/` |
+| 4.10 | #1073 | the time-lapse of `demo-zeiss`: two channels, a z-stack, the synthetic tracker, and the page that says which tracker runs | `profiles/`, `src/smc/plugins/timelapse/`, `src/smc/recipes/`, `scripts/dev/` |
 
 #989 and #990 run in parallel: no module of `src/` in common; each appends one entry point to `pyproject.toml`
 and one `ToolCase` to `tests/test_tool_contracts_demo.py`, and the second to merge takes the first's line in.
@@ -87,7 +88,7 @@ DF2 is #556 and #559), no worker for the tracker (#32), no budget before START (
   (`StandSession._recipe_run`): a `timelapse` that saves a checkpoint is resumed by the next *Try again*, so it
   must accept a resume.
 - **The tools' contract** (`tests/test_tool_contracts_demo.py:305`) fails for a registered plugin with no
-  `ToolCase`, and runs each case on `demo-sample` and `demo-zeiss`. `demo-zeiss` has no `Channels` (no
+  `ToolCase`, and runs each case on `demo-sample` and `demo-zeiss`. `demo-zeiss` has no `Channels` (until §4.10; no
   `ConfigGroup`, m4 §10).
 
 ## 2. The `timelapse` plugin (#989)
@@ -1527,6 +1528,69 @@ a count in a green end is not enough when nothing succeeded), FM-353, FM-361.
 smc, and the cost of the frame's read there. When the frame is in doubt because its read fails, the card's advice may not help:
 `smc z get` names the cause.
 
+### 4.10 The time-lapse of the Zeiss-like demo: channels, a stack and a tracker (#1073)
+
+Fixed by #1073's plan (design session, 2027-01-01). The recipe's last step already runs on `demo-zeiss`, on the plugin's
+defaults: one plane, the light as it stands, no tracker. Here it takes what the Zeiss is to take one day: brightfield and
+a Colibri channel, a z-stack in each, and a tracker named on the page. It amends [m4](m4-zeiss.md) §13.4 and
+[m1](m1-hardware-layer.md) §8, which kept `demo-zeiss` without channels. **Merging this section decides it.** The recipe's steps and its
+version (4) do not change, and neither does the layer.
+
+#### 4.10.1 What was measured
+
+2027-01-01, `main` `759d3a3`, macOS, Python 3.13, on a prototype of this section (not committed):
+
+- `FakeMTB`'s labels: reflector `none (1)`, `38 HE eGFP`, `43 HE DsRed`, `none (4)`, `49 DAPI`, `none (6)`; side port `VIS 100%`,
+  `Sideport 100% Left`, `Sideport 100% Right`. With D93's presets the stand still opens on the Colibri at `475nm`, which matches
+  **no** preset: `Channels.current()` is `None` until the first `select`.
+- The walk of two ticked embryos in two wells, three time points, five planes, `BF` and `GFP`: 4.9 s for the time-lapse, about 0.8 s a
+  visit, 12 stacks in LiLiTTool's layout, no visit with a problem.
+- With the sample drifting by (12, -7) µm between two time points, the synthetic tracker measured (11.0, 6.3) px on both embryos, and
+  the next target carried (12.1, -6.9) µm. With no drift it measured 0. So it follows an embryo's dark disc in the `BF` frames.
+- A STOP in the third time point: `stopped`, two time points done, `stopped_at` its first position, both shutters read closed. The
+  press after *Resume* took the third one again at the checkpoint's drift, in the same folder.
+- **The channel stays as the time-lapse left it** (`GFP` at its end): nothing selects another afterwards.
+- The page during the time-lapse draws the well's mosaic with its marks, not the frames being taken.
+- The whole suite with the prototype: 10 of about 18 300 tests fail, each because it pins a `demo-zeiss` without channels, or the done
+  screen's lines.
+
+#### 4.10.2 Decisions
+
+- **D93. `demo-zeiss.cfg` gains a `Channel` group of two presets, `BF` and `GFP`**, the names, the keys and the order of
+  `zeiss-observer7.cfg` (m4 §13.4), with `FakeMTB`'s labels: `BF` is `Core,Shutter,TLShutter`, `Colibri,LED,None`,
+  `Reflector,Label,none (1)`, `Sideport,Label,Sideport 100% Left`; `GFP` is `Core,Shutter,Colibri`, `Colibri,LED,475nm`,
+  `Colibri,Intensity,10`, `Reflector,Label,38 HE eGFP` and the same side port. The startup lines do not change. `demo-zeiss-rough` reads the
+  same `.cfg` and has them too. The synthetic plate reads no channel: both show the same picture, which is a demo's, not an optic's.
+  - Not chosen: *a stand of its own for the time-lapse*. The recipe's walk, `/ui-check` and the rehearsal use `demo-zeiss`.
+- **D94. `demo-zeiss.toml` suggests the time-lapse**, and `demo-zeiss-rough.toml` the same (its test keeps the two files equal):
+  `channels=["BF", "GFP"]`, `time_points=3`, `interval_s=0`, `z_planes=5`, `z_step_um=2`, `tracker=synthetic`. `BF` is first, so it is the
+  channel tracked (#32: the tracking channel is the transmitted one). `zeiss-observer7.toml` suggests nothing: the channels, the
+  stack and the dose of a real time-lapse are the owner's to choose, and an LED takes 10.22 s to open there (#969), once for each
+  plane.
+- **D95. The page says which tracker runs, while it runs and at the end.**
+  - The plugin's progress says it after the position: `time point 2 of 3, B2_1, followed by the tracker synthetic`; `..., no tracker` when none is
+    named; `..., not followed` when one is named and this position's tracking is `off`. A dry run adds nothing: it starts no tracker.
+  - The done screen has one line after the folder's: `The objects were followed by the tracker synthetic`; `No tracker followed the objects` when
+    none was named; `The tracker synthetic followed no object` when every position ended `off`; and `The objects were followed by the tracker synthetic,
+    except B3_2` when some did. The reason stays the `assumed` line's.
+  - LiLiTTool's tracker (#32) then needs no change of the page: it is another name.
+- **D96. `/ui-check` photographs the time-lapse while it runs**: `tool-lapse-imaging`, before `tool-lapse-end`. It presses *Chosen: go on* and waits for
+  the progress line of a time point. Where the time-lapse ended first it says so and is no failure, as `tool-lapse-going` does. It is not reached
+  where Z is in doubt, since no time-lapse starts there (D84).
+- **D97. Two parts, two other issues.** The budget before START stays #869's. The frames during the run, each object's last one, are #1276's:
+  the page has to choose what it draws in place of the mosaic, and for how many objects.
+
+#### 4.10.3 Failure modes
+
+FM-14 (the recipe's turns do not change), FM-20 (ASCII words), FM-98, FM-162 (the photograph waits for words, never for a fixed time), FM-188 (a
+channel the stand reads otherwise is the visit's problem), FM-236 (a resume from the checkpoint), FM-350 (the done screen says what the run
+did).
+
+#### 4.10.4 What this does not do
+
+No LiLiTTool tracker, worker or timeout (#32); no budget (#869); no live frames (#1276); no channel put back after the time-lapse (#1033); no suggestion for
+the real Zeiss; no change of what the image of a demo channel looks like.
+
 ## 5. Tests (by issue)
 
 - **#989** `tests/unit/test_timelapse_plan.py` (validators, `plane_offsets_um`, `wait_before` with an overrun,
@@ -1564,6 +1628,9 @@ smc, and the cost of the frame's read there. When the frame is in doubt because 
 - **#1233** `tests/test_timelapse_demo.py` (D85, D86, D88's fields), `tests/unit/test_recipe_plate_to_timelapse.py`,
   `tests/unit/test_tool_page.py`, `tests/test_recipe_rough_zeiss_demo.py` (the walk in doubt to the refusal at the marks, and
   with the frame absolute to the images), `tests/test_dev_ui_snap.py` (`tool-lapse-plate`, `tool-lapse-end`).
+- **#1073** `tests/test_recipe_timelapse_demo.py` (two channels, a stack and a drift on `demo-zeiss`; a STOP and the press that
+  continues), `tests/unit/test_profile.py`, `tests/test_timelapse_demo.py` and `tests/unit/test_recipe_plate_to_timelapse.py` (D95's words),
+  `tests/contracts/` (the channels of `demo-zeiss`), `tests/test_dev_ui_snap.py` (`tool-lapse-imaging`).
 
 ## 6. Failure modes
 

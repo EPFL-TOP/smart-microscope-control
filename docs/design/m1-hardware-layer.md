@@ -2171,6 +2171,8 @@ OnCameraCCDXSize,1200`, `...YSize,1200`, `Property,Camera,PixelType,16bit` and
 `#py Property,Colibri,LED,475nm` (one of `FakeMTB`'s six, the LED
 `zeiss_fake_microscope` chooses). A test keeps its `#py pyDevice` lines equal
 to `zeiss-observer7.cfg`'s, so the demo follows the stand.
+Since #1073 it ends with a `Channel` group, `BF` and `GFP`, in `FakeMTB`'s labels
+([timelapse](timelapse.md) §4.10 D93).
 
 **`profiles/demo-zeiss.toml`**: `[roles.assign]`, `[light_source]` and
 `[safety]` copied from `zeiss-observer7.toml`, plus demo-sample's
@@ -2182,7 +2184,8 @@ each, labelled assumed until #862 measures them; `[holder]` as
 `map_objective = "Fluar 10x/0.50"`, `scan_objective =
 "Plan-Apochromat 40x/0.95"`; `[sample] plate = "24-well"`, the other keys
 `demo-sample`'s; `[suggest.cells] detector=blobs` and a `[suggest.scan-plan]`
-whose coverage keeps a well's scan at the 40× to at most 25 fields. The
+whose coverage keeps a well's scan at the 40× to at most 25 fields. Since #1073
+a `[suggest.timelapse]` too (timelapse §4.10 D94). The
 objective labels are `FakeMTB`'s; the stand's 5× (#882) waits for #862.
 
 **Tests.** The section's refusals and the `[sample]` rule (unit); the open
